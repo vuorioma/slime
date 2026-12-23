@@ -14,7 +14,7 @@ You'll need Windows, a graphics adapter with Vulkan or DirectX 12 support, stabl
 
 Double-click **`run.cmd`** in the project directory. It runs the tests, builds the viewer and opens [session.slime](session.slime), a cube. Edit that file and save it to see your changes. The viewer resets `session.slime` to the cube every time it starts without a file argument, so save anything you want to keep under another name.
 
-To open the gallery shown above, run `.\run.cmd examples\gallery.slime` from PowerShell. Its three objects share one scene, one camera and one draw call. All six adjustable parameters are declared in the file's final function, `myshape`.
+To open the gallery shown above, run `.\run.cmd examples\gallery.slime` from PowerShell. Its three objects share one scene, one camera and one draw call. All six adjustable parameters are declared in the file's final function, `gallery`.
 
 | Input | Action |
 | --- | --- |
@@ -22,16 +22,52 @@ To open the gallery shown above, run `.\run.cmd examples\gallery.slime` from Pow
 | Drag with the right or middle button | Slide that point, and the view with it. |
 | Scroll | Move the camera nearer or farther. |
 | Double-click | Put the camera back at its start. |
-| M | Switch between the mesh view and the SDF view. |
-| B | In the SDF view, show or hide the bounding boxes: the whole model's, and one for every hard union of solids. Their colour shows nesting: blue for the whole model, then cyan, green, yellow, orange and red for unions inside unions. |
+| M | Switch between the Mesh view and the SDF view. |
+| B | Switch between the SDF + Box view and the SDF view. SDF + Box draws the bounding boxes: the whole model's, and one for every hard union of solids. Their colour shows nesting: blue for the whole model, then cyan, green, yellow, orange and red for unions inside unions. |
 | R | Reload the file and put the parameters back to their defaults. |
 | Esc | Close the viewer. |
 
-The **Parameters** window has a slider for every numeric parameter of `myshape`. A slider runs from zero to twice the parameter's default; type into the number box to go further. **reset** restores the default. It also has the view switch, the mesh resolution, the bounding-box switch and **Reload**. A second window, **Export**, has **Export glTF**, which writes the mesh beside the `.slime` file with the extension `.glb`. **Parameters** sits in the bottom left corner and **Export** in the bottom right. Both start folded; click the arrow in a title to open it. The time the last frame took to draw is in the top right corner.
+The **Parameters** window has a slider for every numeric parameter of the function being drawn. A slider runs from zero to twice the parameter's default; type into the number box to go further. The shape follows a slider when you release the mouse button, not while you drag. **reset** restores the default. It also has the mesh resolution and **Reload**. The dropdown in the top left corner picks the view: **SDF**, **SDF + Box**, **SDF + UV**, **SDF + Material**, **Mesh**, **Wireframe** or **Mesh + UV**. A second window, **Export**, has **Export glTF**, which writes the mesh beside the `.slime` file with the extension `.glb`. **Parameters** sits in the bottom left corner and **Export** in the bottom right. Both start folded; click the arrow in a title to open it. The time the last frame took to draw is in the top right corner.
 
-The viewer has two views of the model. The **mesh view**, which it starts in, draws triangles and stays fast while you move the camera. The GPU interpreter samples distances on a grid over the model's box, and a surface-nets mesher turns them into triangles. **Mesh resolution** is the number of grid cells along the model's longest side, 96 unless you change it; parts thinner than a cell are lost and sharp edges come out slightly rounded. The mesh is made again when the model or the resolution changes. The **SDF view** sphere-traces the exact surface. It is slower, so it draws one picture when something changes and keeps showing it until the next change.
+The viewer shows the model as a mesh or as a distance field. The **Mesh** view draws triangles and stays fast while you move the camera. The GPU interpreter samples distances on a grid over the model's box, and a surface-nets mesher turns them into triangles. **Mesh resolution** is the number of grid cells along the model's longest side, 96 unless you change it; parts thinner than a cell are lost and sharp edges come out slightly rounded. The mesh is made again when the model or the resolution changes. **Wireframe** draws the edges of the same triangles, hidden where a triangle covers them. **Mesh + UV** draws the mesh under a checkerboard of its texture coordinates. The **SDF** view, which the viewer starts in, sphere-traces the exact surface. **SDF + Box** draws the bounding boxes over it, **SDF + UV** a checkerboard of the texture coordinates, and **SDF + Material** a colour for each material slot. It is slower, so it draws one picture when something changes and keeps showing it until the next change.
 
 To export without opening a window, run `slime --export out.glb [--resolution n] file.slime`.
+
+### Texture coordinates
+
+Every point of the surface has texture coordinates. The interpreter works them out beside the distance, the **SDF + UV** view draws them, every mesh vertex has them, and the exported glTF carries them as `TEXCOORD_0`. They follow the primitive that owns the surface and are measured in units of length, so a texture one unit wide repeats along u and v at the same size everywhere. They are not unique: two points a unit apart share a place in the texture.
+
+| Surface | u | v |
+| --- | --- | --- |
+| `box` | Across the face | Up the face |
+| `sphere` | Along the equator, from the front | Along a meridian |
+| Wall of an `extrude` | Along the extrusion | Around the profile's outline |
+| Cap of an `extrude` | The profile's x | The profile's y |
+| `revolve` | Around the Y axis | Around the profile's outline |
+
+A turn around a `revolve` is as long in the texture as the circle through the middle of its profile, or through the profile's far side when the profile reaches the axis. A hard `union`, `intersection` or `difference` keeps the coordinates of the operand that owns the surface. A `smooth-union` blends the coordinates of its two operands across the blend. `--render out.png --uv` draws the checkerboard without a window.
+
+On the mesh, a triangle whose corners lie on both sides of a jump in the coordinates, at the line where a turn closes or where one primitive meets another, smears the texture across itself.
+
+### Materials
+
+`(paint slot shape)` gives a solid one of four material slots, numbered 0 to 3. Name them with `def`:
+
+```clojure
+(def stone 0)
+(def moss 1)
+
+(defn rock []
+  (smooth-union 0.3
+    (paint stone (sphere :r 0.8))
+    (paint moss (translate [0 0.7 0] (sphere :r 0.5)))))
+```
+
+The interpreter keeps a weight for each slot beside the distance. A hard `union`, `intersection` or `difference` keeps the weights of the operand that owns the surface, so a painted cutter colours the cut it leaves. A `smooth-union` blends the weights of its operands across the blend, half of each where they meet.
+
+The inner paint wins. `paint` gives its slot only the weight that nothing inside has claimed, so `(paint moss (union (paint stone a) b))` leaves `a` stone and makes `b` moss. What no paint reaches is slot 0. `paint` takes a solid, not a profile.
+
+The **SDF + Material** view and `--render out.png --paint` show slot 0 in grey, 1 in orange, 2 in blue and 3 in green. The mesh and the glTF export do not carry materials yet.
 
 The viewer also reloads the file by itself whenever you save it. The sliders keep their values then.
 
@@ -41,34 +77,42 @@ If a reload fails, the previous model stays visible. The panel shows the error i
 
 ## Build a shape
 
-A file defines one entry function, `myshape`, that returns a solid. This example cuts six holes in a circular profile and extrudes it into a tilted disk.
+The viewer draws the solid returned by the function that has the file's name, so `disk.slime` needs a function called `disk`. This example cuts six holes in a circular profile and extrudes it into a tilted disk.
 
 ```clojure
 (def count 6)
 
 (defn cutter [angle radius]
-  (rotate angle (translate [0.6 0] (circle radius))))
+  (rotate angle (translate [0.6 0] (circle :radius radius))))
 
-(defn myshape [(hole 0.12) (depth 0.3)]
+(defn disk [(hole 0.12) (depth 0.3)]
   (let [step (/ tau count)
         cuts (for [i (range count)]
-               (cutter :angle (* step i) :radius hole))]
+               (cutter (* step i) hole))]
     (rotate [-0.28 0.45 0]
-      (extrude depth (difference (circle 1) cuts)))))
+      (extrude depth (difference (circle :radius 1) cuts)))))
 ```
 
 Save it as `disk.slime` beside `run.cmd`. From PowerShell in that directory, run `.\run.cmd disk.slime`.
 
 Try moving the **`hole`** slider. The holes grow or shrink. Now change **`count`** in the file from 6 to 8 and press **R**. Both edits make the encoder produce the program again. The first comes from the panel and lasts until you press **R**. The second is in the file.
 
-A bare parameter of `myshape` starts at 1. Write a default as `(name default)`. Numeric parameters are adjustable in the viewer, and their values are written into the instructions like any other number, so a parameter can also set a loop count. Strings and vectors are fixed in the file. Use `[]` for no parameters.
+A parameter written as `(name default)` is optional: a call gives it by name, as `:name value`, or leaves it out. A bare parameter is required, and a call gives it by position. The primitives follow the same rule, so a radius or a size is always named: `(sphere :radius 0.4)`, `(box :size [1 2 3])`. Nothing calls the function being drawn, so each of its parameters needs a default. Numeric parameters are adjustable in the viewer, and their values are written into the instructions like any other number, so a parameter can also set a loop count. Strings and vectors are fixed in the file. Use `[]` for no parameters.
+
+To draw another function of the file, name it with `--shape`. It must return a solid, and each of its parameters needs a default; the numeric ones become the sliders. This draws only the roof of the gallery's lantern:
+
+```powershell
+.\run.cmd --shape roof examples\gallery.slime
+```
+
+`--shape` works the same way with `--dump`, `--render` and `--export`. If the file has no function of that name, the error lists the ones it has.
 
 ### Geometry vocabulary
 
 | Category | Type rule | Forms |
 | --- | --- | --- |
 | Primitives | Create a solid or a profile from values | `box`, `sphere` · `circle`, `rectangle`, `polygon` |
-| Operations | Take one or more shapes of the same type and return that type | `translate`, `rotate`, `scale`, `union`, `intersection`, `difference`, `smooth-union`, `offset`, `shell` |
+| Operations | Take one or more shapes of the same type and return that type | `translate`, `rotate`, `scale`, `union`, `intersection`, `difference`, `smooth-union`, `offset`, `shell`, and `paint` for solids |
 | Conversions | Change a profile into a solid | `extrude` along Z, `revolve` around Y |
 
 The [compact language reference](web/slime.html) covers syntax, arguments, vector arithmetic and dimensions. Open it locally in a browser.
@@ -90,13 +134,22 @@ Every solid answers a question about a point in space. A negative value means th
 | When | Work |
 | --- | --- |
 | On load, reload or a parameter change | The [Rust evaluator](src/slime/eval.rs) expands functions and loops and folds constants. The [encoder](src/slime.rs) emits instructions in evaluation order and checks both stack depths. |
-| At each sample | The [WGSL interpreter](src/trace.wgsl) runs the instructions. A position stack saves sampling points across branches. A distance stack holds results until an operation combines them. |
+| At each sample | The [WGSL interpreter](src/interpreter.wgsl) runs the instructions. A position stack saves sampling points across branches. A distance stack holds results until an operation combines them. |
 
-The [viewer](src/main.rs) uses winit for the window and [wgpu](src/gpu.rs) for rendering. It draws with Vulkan and falls back to Direct3D 12 when no Vulkan adapter is available. The gallery currently encodes to 296 records, or 4,736 bytes. It needs two saved positions and four distance slots.
+The [viewer](src/main.rs) uses winit for the window and [wgpu](src/gpu.rs) for rendering. It draws with Vulkan and falls back to Direct3D 12 when no Vulkan adapter is available. The gallery currently encodes to 347 records, or 5,552 bytes. It needs two saved positions and four distance slots.
 
 ### Inspect the instructions
 
-The console prints the encoding at startup and after a successful reload. After building, you can also inspect a file without opening a window.
+Every load prints a summary: the size of the program, a box around the model on the world's axes, the box that rays are clipped to, which turns with a rotated model, and the parameters. The viewer prints it at startup and after a successful reload, and `--render` and `--export` print it too.
+
+```text
+session.slime: ok
+  program    2 records, 32 bytes, stacks 0 position / 1 distance
+  world box  x -1.035 to 1.035, y -0.882 to 0.882, z -1.095 to 1.095
+  clip box   centre 0 0 0, half size 0.651 0.651 0.651, turned 0.5 0.6 0
+```
+
+To see the instructions as well, add `--dump`, which prints them after the summary and exits without opening a window.
 
 ```powershell
 cargo run -- --dump session.slime
@@ -109,7 +162,7 @@ cargo run -q -- --dump examples\gallery.slime > gallery.txt
 0001  00000002 3f266666 3f266666 3f266666  BOX_HALF_EXTENTS 0.65 0.65 0.65
 ```
 
-Each record contains four 32-bit words. Multiply the record index by 16 for its byte offset. The first word selects the instruction. Numeric operands store float bits. A polygon stores an integer count followed by vertex records. The [disassembler](src/slime/dump.rs) lists the parameters and their current values above the instructions.
+Each record contains four 32-bit words. Multiply the record index by 16 for its byte offset. The first word selects the instruction. Numeric operands store float bits. A polygon stores an integer count followed by vertex records. The summary and the listing both come from the [disassembler](src/slime/dump.rs).
 
 ### Render a preview image
 
@@ -118,9 +171,10 @@ To check a model without opening a window, write it to a PNG.
 ```powershell
 cargo run -q -- --render preview.png session.slime
 cargo run -q -- --render wide.png --set hole=0.2 --set depth=0.5 disk.slime
+cargo run -q -- --render corner.png --camera-position 4,3,-6 --camera-target 1,0,0 session.slime
 ```
 
-The image is 768 pixels square and holds four views, with the camera a quarter turn further around the model in each: front and right on top, back and left below. Parameters keep their defaults unless `--set name=value` gives one a value; `--set` works the same way with `--dump` and when opening the viewer. Add `--bounds` to draw the bounding boxes of the model and of every hard union in each view. Add `--no-cull` to encode without `SKIP` records or a bounding box, which is useful for comparing pictures. After the first run, a render takes about a quarter of a second.
+The image is 768 pixels square and holds four views, with the camera a quarter turn further around the model in each: front and right on top, back and left below. Parameters keep their defaults unless `--set name=value` gives one a value; `--set` works the same way with `--dump` and when opening the viewer. Add `--shape name` to render one function of the file by itself, which shows what a part looks like without the rest of the model. Add `--camera-position x,y,z`, `--camera-target x,y,z` or both to fill the image with one view instead: the camera stands at the position, 0,0,−5 unless given, and looks at the target, the origin unless given. The view always keeps +y up; there is no roll. Add `--bounds` to draw the bounding boxes of the model and of every hard union in each view. Add `--uv` to draw a checkerboard of the texture coordinates, or `--paint` to colour the material slots. Add `--no-cull` to encode without `SKIP` records or a bounding box, which is useful for comparing pictures. After the first run, a render takes about a quarter of a second.
 
 ### Current limits
 

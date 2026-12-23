@@ -4,7 +4,7 @@
 
 (defn roof []
   (revolve
-    (polygon :points [[-0.02 0] [0.64 0] [0.64 0.045] [0.55 0.075]
+    (polygon [[-0.02 0] [0.64 0] [0.64 0.045] [0.55 0.075]
                       [0.20 0.30] [0.14 0.30] [0.14 0.36] [-0.02 0.36]])))
 
 (defn cap [y]
@@ -12,17 +12,17 @@
     (offset 0.018 (box :size [0.92 0.09 0.92]))))
 
 (defn post [x z h]
-  (translate :offset [x 0 z]
+  (translate [x 0 z]
     (rotate [quarter-turn 0 0]
-      (extrude :height h (circle :r rail-radius)))))
+      (extrude h (circle :r rail-radius)))))
 
 (defn handle [r]
   (rotate [0 0 quarter-turn]
-    (revolve (translate [r 0] (circle 0.028)))))
+    (revolve (translate [r 0] (circle :radius 0.028)))))
 
 (def rotation 0.55)
 
-(defn myshape [(height 1.1) (ring 0.16)]
+(defn lantern [(height 1.1) (ring 0.16)]
   (let [top (/ height 2)
         bottom (- top)
         lid (+ top 0.055)]
@@ -33,7 +33,7 @@
         (translate [0 lid 0] (roof))
         (translate [0 (+ lid 0.35 ring) 0] (handle ring))
         (for [x [-0.39 0.39] z [-0.39 0.39]]
-          (post :x x :z z :h height))
-        (offset :amount 0.04 (box [0.55 (- height 0.06) 0.55]))
+          (post x z height))
+        (offset 0.04 (box :size [0.55 (- height 0.06) 0.55]))
         (translate [0 (- bottom 0.10) 0]
-          (revolve (rectangle [0.77 0.11])))))))
+          (revolve (rectangle :size [0.77 0.11])))))))

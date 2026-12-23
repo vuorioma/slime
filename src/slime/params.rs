@@ -1,4 +1,4 @@
-//! The inputs of `myshape` that the viewer can adjust, and the arithmetic
+//! The inputs of the entry function that the viewer can adjust, and the arithmetic
 //! that construction does with numbers.
 use super::Result;
 

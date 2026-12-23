@@ -39,6 +39,12 @@ const REVOLVE: u32 = 21;
 const SKIP: u32 = 22;
 const CENTRE: u32 = 23;
 const HALF_SIZE: u32 = 24;
+/// Follows the profile of a REVOLVE, to finish its texture coordinates.
+const REVOLVED: u32 = 25;
+/// Gives a material slot the weight that no paint inside has claimed.
+const PAINT: u32 = 26;
+/// How many material slots there are.
+pub const SLOTS: usize = 4;
 /// A run of records shorter than this is cheaper to execute than to test.
 const MIN_SKIPPED: usize = 8;
 /// A rotation gets its own test when the box around the turned shape
@@ -65,12 +71,14 @@ pub struct Program {
     /// is how deeply the union is nested: 0 for the whole model, 1 for an
     /// outermost union.
     pub outlines: Vec<[[f32; 4]; 4]>,
-    /// The numeric inputs of `myshape`. Their values are written into the
+    /// The numeric inputs of the entry function. Their values are written into the
     /// records, so call `refresh` after changing one.
     pub params: Vec<Parameter>,
     /// The lowest and highest corner of a box around the model on the
     /// world's axes. Meshing samples this box.
     pub span: [[f32; 3]; 2],
+    /// The name of the function that was built.
+    pub entry: String,
     source: String,
 }
 
@@ -103,7 +111,7 @@ impl Program {
     /// Encodes the source again with the parameters' current values. On an
     /// error the program is left as it was.
     pub fn refresh(&mut self) -> Result<()> {
-        *self = build(&self.source, &self.params)?;
+        *self = build(&self.source, &self.entry, &self.params)?;
         Ok(())
     }
 }
@@ -245,6 +253,9 @@ impl Node {
                 if code == SCALE {
                     ops.push([SCALE_DISTANCE, op[1], op[2], op[3]]);
                 }
+                if code == REVOLVE {
+                    ops.push(simple(REVOLVED));
+                }
                 if preserve {
                     ops.push(simple(POP_POSITION))
                 }
@@ -298,7 +309,7 @@ fn stack_depths(ops: &[Instruction]) -> Result<(usize, usize)> {
             POP_POSITION if p > 0 => p -= 1,
             BOX | SPHERE | CIRCLE | RECTANGLE | POLYGON | SLAB => d += 1,
             UNION | INTERSECTION | DIFFERENCE | SMOOTH | EXTRUDE if d >= 2 => d -= 1,
-            OFFSET | SHELL | SCALE_DISTANCE if d > 0 => {}
+            OFFSET | SHELL | SCALE_DISTANCE | REVOLVED | PAINT if d > 0 => {}
             ROTATE | TRANSLATE | SCALE | REVOLVE | VERTEX | CENTRE | HALF_SIZE => {}
             // SKIP reads the distance below it and jumps over a balanced run.
             SKIP if d > 0 => {}
@@ -318,22 +329,26 @@ fn stack_depths(ops: &[Instruction]) -> Result<(usize, usize)> {
     Ok((positions, distances))
 }
 
+/// Tests call their entry function `myshape`.
 #[cfg(test)]
 pub fn encode(source: &str) -> Result<Program> {
-    build(source, &[])
+    build(source, "myshape", &[])
 }
 
-/// Encodes with chosen values: a parameter of `myshape` takes its value
-/// from the entry in `chosen` that has its name, if there is one.
-pub fn encode_with(source: &str, chosen: &[Parameter]) -> Result<Program> {
-    build(source, chosen)
+/// Encodes the solid that the function named `entry` returns. A parameter
+/// of that function takes its value from the one in `chosen` that has its
+/// name, if there is one.
+pub fn encode_with(source: &str, entry: &str, chosen: &[Parameter]) -> Result<Program> {
+    build(source, entry, chosen)
 }
 
-fn build(source: &str, chosen: &[Parameter]) -> Result<Program> {
+fn build(source: &str, entry: &str, chosen: &[Parameter]) -> Result<Program> {
     let forms = syntax::parse(source)?;
-    let (shape, params) = eval::construct(&forms, chosen)?;
+    let (shape, params) = eval::construct(&forms, entry, chosen)?;
     if shape.dim != 3 {
-        return Err("myshape returns a profile. Use extrude or revolve to make a solid".into());
+        return Err(format!(
+            "{entry} returns a profile. Use extrude or revolve to make a solid"
+        ));
     }
     let mut ops = Vec::new();
     shape.emit(&mut ops, false, false)?;
@@ -369,6 +384,7 @@ fn build(source: &str, chosen: &[Parameter]) -> Result<Program> {
         outlines,
         params,
         span: [shape.bound.min, shape.bound.max],
+        entry: entry.to_owned(),
         source: source.to_owned(),
     })
 }

@@ -35,7 +35,9 @@ fn decode(op: Instruction) -> String {
             VERTEX => ("  VERTEX", 2),
             SLAB => ("SLAB", 1),
             EXTRUDE => ("EXTRUDE", 0),
-            REVOLVE => ("REVOLVE", 0),
+            REVOLVE => ("REVOLVE", 1),
+            REVOLVED => ("REVOLVED", 0),
+            PAINT => ("PAINT", 1),
             _ => return "UNKNOWN".into(),
         };
         let mut text = name.to_owned();
@@ -47,25 +49,70 @@ fn decode(op: Instruction) -> String {
     }
 }
 
+/// A number to three decimals, without trailing zeros.
+fn short(x: f32) -> String {
+    let text = format!("{x:.3}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    if text == "-0" { "0" } else { text }.to_owned()
+}
+
+fn triple(v: [f32; 3]) -> String {
+    v.map(short).join(" ")
+}
+
+/// What a model came to: its size, its boxes and its parameters, a line each.
 impl fmt::Display for Program {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(
             f,
-            "{} records, {} bytes, stack depths {} position / {} distance",
+            "  program    {} records, {} bytes, stacks {} position / {} distance",
             self.ops.len(),
             std::mem::size_of_val(self.ops.as_slice()),
             self.positions,
             self.distances
         )?;
+        let [min, max] = self.span.map(|corner| corner.map(short));
+        writeln!(
+            f,
+            "  world box  x {} to {}, y {} to {}, z {} to {}",
+            min[0], max[0], min[1], max[1], min[2], max[2]
+        )?;
         if let Some(b) = &self.bound {
-            let ([x, y, z], [w, h, d]) = (b.centre, b.half);
-            writeln!(f, "  bound = box at {x} {y} {z} half size {w} {h} {d}")?;
+            write!(
+                f,
+                "  clip box   centre {}, half size {}",
+                triple(b.centre),
+                triple(b.half)
+            )?;
+            if b.turn != [0.0; 3] {
+                write!(f, ", turned {}", triple(b.turn))?;
+            }
+            writeln!(f)?;
         }
         for p in &self.params {
-            writeln!(f, "  {} = {} (default {})", p.name, p.value, p.default)?;
+            writeln!(
+                f,
+                "  parameter  {} = {} (default {})",
+                p.name, p.value, p.default
+            )?;
         }
+        Ok(())
+    }
+}
+
+/// The records as the shader gets them, one a line.
+pub struct Listing<'a>(&'a Program);
+
+impl Program {
+    pub fn listing(&self) -> Listing<'_> {
+        Listing(self)
+    }
+}
+
+impl fmt::Display for Listing<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "  PC  OPCODE   ARG0     ARG1     ARG2      DECODED")?;
-        for (pc, op) in self.ops.iter().enumerate() {
+        for (pc, op) in self.0.ops.iter().enumerate() {
             writeln!(
                 f,
                 "{pc:04}  {:08x} {:08x} {:08x} {:08x}  {}",

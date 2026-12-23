@@ -1,0 +1,33 @@
+; A rubber duck built only from boxes. It faces +x.
+(defn part [size at] (translate at (box :size size)))
+
+(defn duck [(tail 0.5) (beak 0.4)]
+  (translate [-0.1 0 0]
+    (union
+      ; body: a wide hull on a narrower keel, with a raised chest
+      (part [1.7 0.7 1.1] [0 -0.35 0])
+      (part [1.4 0.2 0.8] [0 -0.78 0])
+      (translate [0.6 -0.05 0] (rotate [0 0 -0.6] (box :size [0.7 0.5 1.1])))
+      (part [1.5 0.12 0.9] [-0.05 0.04 0])
+      ; tail, tipped up at the back
+      (translate [-0.85 -0.1 0]
+        (rotate [0 0 (- tail)]
+          (union (part [0.6 0.3 0.8] [-0.1 0.1 0])
+                 (part [0.3 0.18 0.45] [-0.5 0.16 0]))))
+      ; wings
+      (for [side [-1 1]]
+        (translate [-0.15 -0.3 (* side 0.58)]
+          (rotate [0 0 -0.2]
+            (union (box :size [0.9 0.45 0.14])
+                   (part [0.5 0.28 0.2] [-0.1 0 0])
+                   (part [0.4 0.2 0.14] [-0.55 0.12 0])))))
+      ; head
+      (part [0.85 0.8 0.85] [0.6 0.6 0])
+      (part [0.65 0.12 0.65] [0.6 1.04 0])
+      ; beak: upper and lower bill
+      (part [beak 0.1 0.5] [(+ 1.02 (/ beak 2)) 0.5 0])
+      (part [0.1 0.08 0.5] [(+ 0.97 beak) 0.56 0])
+      (part [(* beak 0.8) 0.07 0.42] [(+ 1.02 (* beak 0.4)) 0.4 0])
+      ; eyes
+      (for [side [-1 1]]
+        (part [0.18 0.2 0.08] [0.78 0.75 (* side 0.44)])))))

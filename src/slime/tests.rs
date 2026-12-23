@@ -4,9 +4,9 @@ use super::*;
 fn defaults_keep_their_types_and_can_be_overridden() {
     let p = encode(
         r#"
-        (defn block [(size [2 4 6]) (label "a; b [c], \"d\"")] (box size))
+        (defn block [(size [2 4 6]) (label "a; b [c], \"d\"")] (box :size size))
         (defn myshape [(name "Brass ring") (r 2)]
-            (union (block) (block :label name :size [6 4 2]) (sphere r)))"#,
+            (union (block) (block :label name :size [6 4 2]) (sphere :radius r)))"#,
     )
     .unwrap();
     assert_eq!(p.params.len(), 1);
@@ -14,14 +14,14 @@ fn defaults_keep_their_types_and_can_be_overridden() {
     assert_eq!(p.ops[0][1], 1f32.to_bits());
     assert_eq!(p.ops[1][1], 3f32.to_bits());
     assert_eq!(p.ops[3], [SPHERE, 2f32.to_bits(), 0, 0]);
-    let err = encode(r#"(defn myshape [(label "a ; b")] (sphere label))"#).unwrap_err();
+    let err = encode(r#"(defn myshape [(label "a ; b")] (sphere :radius label))"#).unwrap_err();
     assert!(err.contains("a ; b"));
     assert!(encode(r#"(defn myshape [(label "unfinished)] (box))"#).is_err());
 }
 
 #[test]
 fn defaults_have_no_parameter_bounds() {
-    assert!(encode("(defn myshape [(r 1 0 2)] (sphere r))").is_err());
+    assert!(encode("(defn myshape [(r 1 0 2)] (sphere :radius r))").is_err());
     let mut p = encode("(defn myshape [(x 1)] (translate [x 0 0] (box)))").unwrap();
     p.params[0].value = 200.;
     p.refresh().unwrap();
@@ -30,13 +30,13 @@ fn defaults_have_no_parameter_bounds() {
 
 #[test]
 fn chosen_values_replace_defaults_by_name() {
-    let source = "(defn myshape [(r 2) (lift 1)] (translate [0 lift 0] (sphere r)))";
+    let source = "(defn myshape [(r 2) (lift 1)] (translate [0 lift 0] (sphere :radius r)))";
     let chosen = [Parameter {
         name: "lift".into(),
         value: 3.,
         default: 0.,
     }];
-    let p = encode_with(source, &chosen).unwrap();
+    let p = encode_with(source, "myshape", &chosen).unwrap();
     assert_eq!(p.ops[0], [TRANSLATE, 0, 3f32.to_bits(), 0]);
     assert_eq!(p.ops[1], [SPHERE, 2f32.to_bits(), 0, 0]);
     // The default stays the file's, so a reset goes back to it.
@@ -44,12 +44,81 @@ fn chosen_values_replace_defaults_by_name() {
 }
 
 #[test]
+fn any_function_of_the_file_can_be_built() {
+    let source = "(defn ball [(r 2)] (sphere :radius r))\n(defn pair [] (union (ball) (box)))";
+    let mut p = encode_with(source, "ball", &[]).unwrap();
+    assert_eq!(p.ops, [[SPHERE, 2f32.to_bits(), 0, 0]]);
+    assert_eq!(p.params[0].name, "r");
+    // A refresh builds the same function again.
+    p.params[0].value = 3.;
+    p.refresh().unwrap();
+    assert_eq!(p.ops, [[SPHERE, 3f32.to_bits(), 0, 0]]);
+    assert_eq!(encode_with(source, "pair", &[]).unwrap().ops.len(), 3);
+    let err = encode_with(source, "duck", &[]).unwrap_err();
+    assert!(
+        err.contains("(defn duck") && err.contains("ball, pair"),
+        "{err}"
+    );
+    let err = encode_with("(defn flat [] (circle))", "flat", &[]).unwrap_err();
+    assert!(err.starts_with("flat returns a profile"), "{err}");
+}
+
+#[test]
+fn defaults_decide_how_an_argument_is_given() {
+    let with = |call: &str| {
+        encode(&format!(
+            "(defn ball [x (r 2)] (translate [x 0 0] (sphere :radius r)))\n(defn myshape [] {call})"
+        ))
+    };
+    // Without a default: by position or by name, and never left out.
+    assert_eq!(with("(ball 5)").unwrap().ops[0][1], 5f32.to_bits());
+    assert_eq!(with("(ball :x 5)").unwrap().ops[0][1], 5f32.to_bits());
+    assert!(with("(ball)").unwrap_err().contains("missing x"));
+    // With a default: by name or left out, and never by position.
+    assert_eq!(with("(ball 5 :r 3)").unwrap().ops[1][1], 3f32.to_bits());
+    assert_eq!(with("(ball 5)").unwrap().ops[1][1], 2f32.to_bits());
+    assert!(with("(ball 5 3)").unwrap_err().contains("by name"));
+    // The primitives follow the same rule.
+    assert!(with("(sphere 3)").unwrap_err().contains("by name"));
+    assert!(with("(box [1 2 3])").unwrap_err().contains("by name"));
+    // Nothing calls the function that is drawn, so it needs every default.
+    let err = encode_with("(defn ball [r] (sphere :radius r))", "ball", &[]).unwrap_err();
+    assert!(err.contains("parameter r has no default"), "{err}");
+}
+
+#[test]
+fn a_function_cannot_take_a_built_in_name() {
+    // The operators are refused before that, as names no definition can have.
+    for name in super::eval::BUILT_IN {
+        let err = encode(&format!("(defn {name} [] (box))\n(defn myshape [] (box))")).unwrap_err();
+        assert!(
+            err.contains("is built in") || err.contains("invalid name"),
+            "{name}: {err}"
+        );
+    }
+    // Each geometry and arithmetic name in the list is one the evaluator has.
+    for name in &super::eval::BUILT_IN[4..] {
+        if let Err(err) = encode(&format!("(defn myshape [] (union (box) ({name})))")) {
+            assert!(!err.contains("unknown function"), "{name}: {err}");
+        }
+    }
+    assert!(encode("(defn cube [] (box))\n(defn myshape [] (cube))").is_ok());
+}
+
+#[test]
 fn dump_shows_raw_words_parameters_and_inline_vertices() {
-    let listing = body("(rotate [0 a 0] (extrude (* 2 a) (polygon [[0 0] [1 0] [0 1]])))")
-        .unwrap()
-        .to_string();
+    let program = body("(rotate [0 a 0] (extrude (* 2 a) (polygon [[0 0] [1 0] [0 1]])))").unwrap();
+    let summary = program.to_string();
+    assert!(summary.contains("parameter  a = 1 (default 1)"));
+    // The world box holds the turned model. The clip box is on the model's
+    // own axes, a little larger than the model.
+    assert!(summary.contains("world box  x -0.841 to 1.382, y 0 to 1, z -1.382 to 0.54"));
+    assert!(
+        summary.contains("clip box   centre 0.5 0.5 0, half size 0.501 0.501 1.001, turned 0 1 0")
+    );
+    assert!(!summary.contains("ROTATE"));
+    let listing = program.listing().to_string();
     assert!(listing.contains("0000  00000001 00000000 3f800000 00000000  ROTATE 0 1 0"));
-    assert!(listing.contains("a = 1 (default 1)"));
     assert!(listing.contains("SLAB 2"));
     assert!(listing.contains("POLYGON 3 vertices"));
     assert_eq!(listing.matches("VERTEX").count(), 3);
@@ -59,13 +128,13 @@ fn dump_shows_raw_words_parameters_and_inline_vertices() {
 #[test]
 fn wide_union_folds_pairwise() {
     let p =
-        body("(union (translate [-3 0 0] (sphere 1)) (sphere 2) (translate [3 0 0] (sphere 1)))")
+        body("(union (translate [-3 0 0] (sphere :radius 1)) (sphere :radius 2) (translate [3 0 0] (sphere :radius 1)))")
             .unwrap();
     assert_eq!(p.ops.iter().filter(|op| op[0] == UNION).count(), 2);
 }
 
 fn body(expr: &str) -> Result<Program> {
-    encode(&format!("(defn myshape [a] {expr})"))
+    encode(&format!("(defn myshape [(a 1)] {expr})"))
 }
 
 #[test]
@@ -108,8 +177,8 @@ fn vector_math_and_named_calls() {
 #[test]
 fn parameter_values_are_written_into_the_records() {
     let mut p = encode(
-        "(defn myshape [angle (width 2) (factor 0.5) (count 2)]
-       (rotate [0 (* 2 angle) 0] (union (for [i (range count)] (box [(* width factor) 1 1])))))",
+        "(defn myshape [(angle 1) (width 2) (factor 0.5) (count 2)]
+       (rotate [0 (* 2 angle) 0] (union (for [i (range count)] (box :size [(* width factor) 1 1])))))",
     )
     .unwrap();
     assert_eq!(p.ops[0], [ROTATE, 0, 2f32.to_bits(), 0]);
@@ -143,17 +212,17 @@ fn errors_are_caught_before_upload() {
         "(scale 0 (box))",
         "(scale [1 2 3] (box))",
         "(shell -1 (box))",
-        "(box [2 1])",
+        "(box :size [2 1])",
         "(sphere :r 1 :r 2)",
         "(difference (box))",
         "(circle)",
         "(extrude 1 (polygon [[0 0] [1 0]]))",
-        "(sphere (/ 1 0))",
+        "(sphere :radius (/ 1 0))",
         "(union (for [x (range 0 5 0)] (box)))",
     ] {
         assert!(body(expr).is_err(), "{expr}");
     }
-    let mut p = body("(sphere (- 2 a))").unwrap();
+    let mut p = body("(sphere :radius (- 2 a))").unwrap();
     p.params[0].value = 3.;
     assert!(p.refresh().is_err());
 }
@@ -216,7 +285,7 @@ fn stack_limits() {
 
 #[test]
 fn sample_matches_gpu_layout() {
-    let ops = encode("(defn myshape [rotation] (rotate [0 rotation 0] (box)))")
+    let ops = encode("(defn myshape [(rotation 1)] (rotate [0 rotation 0] (box)))")
         .unwrap()
         .ops;
     assert_eq!(ops[0], [1, 0, 1f32.to_bits(), 0]);
@@ -230,7 +299,7 @@ fn sample_matches_gpu_layout() {
 #[test]
 fn nested_transforms_keep_outer_to_inner_order() {
     let ops = encode(
-        "; hello\n(defn myshape [a]
+        "; hello\n(defn myshape [(a 1)]
             (rotate (vec3 a, -1.5, a) (rotate [0 0 1] (sphere))))",
     )
     .unwrap()
@@ -252,17 +321,17 @@ fn rejects_bad_programs() {
         "(rotate [x 0 0] (box))",
         "(rotate [0 a] (box))",
         "(rotate [0 NaN 0] (box))",
-        "(sphere -1)",
+        "(sphere :radius -1)",
         "(cube)",
         "(box",
         "(box) (sphere)",
     ] {
         assert!(
-            encode(&format!("(defn myshape [a] {body})")).is_err(),
+            encode(&format!("(defn myshape [(a 1)] {body})")).is_err(),
             "{body}"
         );
     }
-    assert!(encode("(defn myshape [a] (sphere)) extra").is_err());
+    assert!(encode("(defn myshape [(a 1)] (sphere)) extra").is_err());
 }
 
 fn skips(p: &Program) -> Vec<usize> {
@@ -276,7 +345,7 @@ fn near(a: [f32; 3], b: [f32; 3]) -> bool {
 }
 
 const PART: &str =
-    "(union (box 0.2) (translate [0.3 0 0] (box 0.2)) (translate [0 0.3 0] (sphere 0.1)) (sphere 0.05) (sphere 0.04))";
+    "(union (box :size 0.2) (translate [0.3 0 0] (box :size 0.2)) (translate [0 0.3 0] (sphere :radius 0.1)) (sphere :radius 0.05) (sphere :radius 0.04))";
 
 #[test]
 fn hard_unions_skip_fixed_operands() {
@@ -330,7 +399,7 @@ fn hard_unions_skip_fixed_operands() {
 
 #[test]
 fn turned_operand_is_tested_on_its_own_axes() {
-    let beam = "(union (box [4 0.1 0.1]) (sphere 0.2) (sphere 0.21) (sphere 0.22) (sphere 0.23) (sphere 0.24))";
+    let beam = "(union (box :size [4 0.1 0.1]) (sphere :radius 0.2) (sphere :radius 0.21) (sphere :radius 0.22) (sphere :radius 0.23) (sphere :radius 0.24))";
     let p = encode(&format!(
         "(defn myshape [] (union (box) (rotate [0 0 0.7853982] {beam})))"
     ))
@@ -353,7 +422,7 @@ fn turned_operand_is_tested_on_its_own_axes() {
 
 #[test]
 fn whole_model_rotation_turns_the_bound() {
-    let p = encode("(defn myshape [(a 0.3)] (rotate [0 a 0] (box [1 2 3])))").unwrap();
+    let p = encode("(defn myshape [(a 0.3)] (rotate [0 a 0] (box :size [1 2 3])))").unwrap();
     let bound = p.bound.unwrap();
     assert!(near(bound.half, [0.5, 1.0, 1.5]));
     let mut frame = p.frame(8, 8, true);
@@ -380,14 +449,14 @@ fn boxes_follow_each_operation() {
         assert!(near(c, centre) && near(h, size), "{expr}: {c:?} {h:?}");
     };
     for (expr, centre, size) in [
-        ("(sphere 2)", [0.; 3], [2., 2., 2.]),
+        ("(sphere :radius 2)", [0.; 3], [2., 2., 2.]),
         (
-            "(translate [1 2 3] (scale 2 (box [1 2 3])))",
+            "(translate [1 2 3] (scale 2 (box :size [1 2 3])))",
             [1., 2., 3.],
             [1., 2., 3.],
         ),
         (
-            "(extrude 2 (translate [1 0] (rectangle [1 3])))",
+            "(extrude 2 (translate [1 0] (rectangle :size [1 3])))",
             [1., 0., 0.],
             [0.5, 1.5, 1.],
         ),
@@ -397,34 +466,57 @@ fn boxes_follow_each_operation() {
             [2., 1., 1.],
         ),
         (
-            "(revolve (translate [2 1] (circle 0.5)))",
+            "(revolve (translate [2 1] (circle :radius 0.5)))",
             [0., 1., 0.],
             [2.5, 0.5, 2.5],
         ),
-        ("(offset 0.5 (box [1 1 1]))", [0.; 3], [1., 1., 1.]),
-        ("(shell 0.2 (box [1 1 1]))", [0.; 3], [0.6, 0.6, 0.6]),
+        ("(offset 0.5 (box :size [1 1 1]))", [0.; 3], [1., 1., 1.]),
+        ("(shell 0.2 (box :size [1 1 1]))", [0.; 3], [0.6, 0.6, 0.6]),
         (
-            "(difference (box [1 2 3]) (sphere 9))",
+            "(difference (box :size [1 2 3]) (sphere :radius 9))",
             [0.; 3],
             [0.5, 1., 1.5],
         ),
         (
-            "(intersection (sphere 9) (box [1 2 3]))",
+            "(intersection (sphere :radius 9) (box :size [1 2 3]))",
             [0.; 3],
             [0.5, 1., 1.5],
         ),
         (
-            "(smooth-union 0.4 (box [1 1 1]) (translate [2 0 0] (box [1 1 1])))",
+            "(smooth-union 0.4 (box :size [1 1 1]) (translate [2 0 0] (box :size [1 1 1])))",
             [1., 0., 0.],
             [1.6, 0.6, 0.6],
         ),
         // A quarter turn about z swaps the box's x and y.
         (
-            "(union (sphere 0.1) (rotate [0 0 1.5707964] (box [1 2 3])))",
+            "(union (sphere :radius 0.1) (rotate [0 0 1.5707964] (box :size [1 2 3])))",
             [0.; 3],
             [1., 0.5, 1.5],
         ),
     ] {
         is(expr, centre, size);
     }
+}
+
+#[test]
+fn paint_marks_a_solid_with_a_material_slot() {
+    let p =
+        encode("(def stone 2) (defn myshape [] (paint stone (translate [1 0 0] (box :size 1))))")
+            .unwrap();
+    assert_eq!(p.ops.last(), Some(&[PAINT, 2f32.to_bits(), 0, 0]));
+    // Paint changes neither the shape nor its box.
+    assert_eq!(p.span, [[0.5, -0.5, -0.5], [1.5, 0.5, 0.5]]);
+    assert!(p.listing().to_string().contains("PAINT 2"));
+    for (body, why) in [
+        ("(paint 4 (box))", "from 0 to 3"),
+        ("(paint -1 (box))", "from 0 to 3"),
+        ("(paint 0.5 (box))", "from 0 to 3"),
+        ("(extrude 1 (paint 1 (circle)))", "needs a solid"),
+        ("(paint (box))", "expected a scalar"),
+        ("(paint 1)", "missing argument"),
+    ] {
+        let err = encode(&format!("(defn myshape [] {body})")).unwrap_err();
+        assert!(err.contains(why), "{body}: {err}");
+    }
+    assert!(encode("(defn paint [] (box)) (defn myshape [] (paint))").is_err());
 }

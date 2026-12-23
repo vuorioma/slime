@@ -1,7 +1,8 @@
 // One instruction = four words: an opcode and three operands.
 @group(0) @binding(0) var<storage, read> code: array<vec4<u32>>;
 struct Frame {
-    // Width, height, unused, number of outlines to draw.
+    // Width, height, 1 to draw a checkerboard of the texture coordinates or
+    // 2 to colour the material slots, number of outlines to draw.
     view: vec4f,
     // A box around the whole model, on the model's own axes.
     // Centre. w: 1 when the model has a box.
@@ -142,109 +143,115 @@ fn outline_at(eye: vec3f, ray: vec3f) -> vec4f {
     return vec4f(colour, strength);
 }
 
-fn distance_at(world: vec3f) -> f32 {
-    var p = world;
-    // Rust checks both high-water marks and stack balance before upload.
-    var positions: array<vec3f, STACK_SIZE>;
-    var distances: array<f32, STACK_SIZE>;
-    var sp = 0u;
-    var sd = 0u;
-    for (var pc = 0u; pc < arrayLength(&code); pc++) {
-        let inst = code[pc];
-        let args = operands(inst);
-        switch inst.x {
-            case 1u: { // ROTATE
-                p = unrotate(p, args);
-            }
-            case 2u: { // BOX: half extents
-                distances[sd] = box(abs(p) - args);
-                sd++;
-            }
-            case 3u: { // SPHERE: radius
-                distances[sd] = length(p) - args.x;
-                sd++;
-            }
-            case 4u: { // TRANSLATE
-                p -= args;
-            }
-            case 5u: { // PUSH_POSITION
-                positions[sp] = p;
-                sp++;
-            }
-            case 6u: { // POP_POSITION
-                sp--;
-                p = positions[sp];
-            }
-            case 7u: { // UNION
-                sd--;
-                distances[sd - 1u] = min(distances[sd - 1u], distances[sd]);
-            }
-            case 8u: { // INTERSECTION
-                sd--;
-                distances[sd - 1u] = max(distances[sd - 1u], distances[sd]);
-            }
-            case 9u: { // DIFFERENCE
-                sd--;
-                distances[sd - 1u] = max(distances[sd - 1u], -distances[sd]);
-            }
-            case 10u: { // SMOOTH UNION
-                sd--;
-                let a = distances[sd - 1u];
-                let b = distances[sd];
-                let h = max(args.x - abs(a - b), 0.0);
-                distances[sd - 1u] = min(a,b) - 0.25 * h * (h / args.x);
-            }
-            case 11u: { distances[sd - 1u] -= args.x; } // OFFSET
-            case 12u: { distances[sd - 1u] = abs(distances[sd - 1u]) - 0.5 * args.x; } // SHELL
-            case 13u: { p /= args.x; } // SCALE
-            case 14u: { distances[sd - 1u] *= args.x; } // SCALE_DISTANCE
-            case 15u: { // CIRCLE
-                distances[sd] = length(p.xy) - args.x;
-                sd++;
-            }
-            case 16u: { // RECTANGLE
-                distances[sd] = corner(abs(p.xy) - args.xy);
-                sd++;
-            }
-            case 17u: { // POLYGON followed by vertex records (18)
-                distances[sd] = polygon(p.xy, pc + 1u, inst.y);
-                sd++;
-                pc += inst.y;
-            }
-            case 19u: { // SLAB
-                distances[sd] = abs(p.z) - 0.5 * args.x;
-                sd++;
-            }
-            case 20u: { // EXTRUDE
-                sd--;
-                distances[sd - 1u] = corner(vec2f(distances[sd - 1u], distances[sd]));
-            }
-            case 21u: { // REVOLVE around Y
-                p = vec3f(length(p.xz), p.y, 0.0);
-            }
-            case 22u: { // SKIP: count, leave. Then a box: CENTRE and HALF_SIZE.
-                // The records ahead draw a shape inside this box, and a hard
-                // union will merge it into the distance on top of the stack.
-                // When that distance is already nearer than the box, the
-                // shape cannot change it.
-                let centre = bitcast<vec3f>(code[pc + 1u].yzw);
-                let half_size = bitcast<vec3f>(code[pc + 2u].yzw);
-                let away = box(abs(p - centre) - half_size);
-                pc += 2u;
-                if away > distances[sd - 1u] {
-                    // The jump either includes the UNION or stands in for
-                    // the shape with the box's distance, which loses to it.
-                    if inst.z == 1u {
-                        distances[sd] = away;
-                        sd++;
-                    }
-                    pc += inst.y;
-                }
-            }
-            default: { return 100.0; }
-        }
+// Texture coordinates on a box, in units of length. Each face is flat, with
+// u to the right and v up for someone who looks at it from outside.
+fn box_uv(p: vec3f, half: vec3f) -> vec3f {
+    let q = abs(p) - half;
+    if q.x >= q.y && q.x >= q.z { return vec3f(sign(p.x) * p.z, p.y, 0.0); }
+    if q.y >= q.z { return vec3f(p.x, sign(p.y) * p.z, 0.0); }
+    return vec3f(-sign(p.z) * p.x, p.y, 0.0);
+}
+
+// Longitude and latitude on a sphere, as lengths along its equator and a
+// meridian. u is zero at the front (-z) and jumps at the back.
+fn sphere_uv(p: vec3f, radius: f32) -> vec3f {
+    let up = clamp(p.y / max(length(p), 1e-9), -1.0, 1.0);
+    return vec3f(atan2(p.x, -p.z) * radius, asin(up) * radius, 0.0);
+}
+
+// How far the nearest point of a rectangle's outline is along a walk that
+// starts at the lower right corner and goes up first.
+fn rectangle_walk(p: vec2f, half: vec2f) -> f32 {
+    let q = abs(p) - half;
+    let c = clamp(p, -half, half);
+    if q.x >= q.y {
+        if p.x >= 0.0 { return c.y + half.y; }
+        return 3.0 * half.y + 2.0 * half.x - c.y;
     }
-    return distances[0];
+    if p.y >= 0.0 { return 2.0 * half.y + half.x - c.x; }
+    return 4.0 * half.y + 3.0 * half.x + c.x;
+}
+
+// How far the nearest point of a polygon's outline is along a walk that
+// starts at the last vertex and visits the vertices in their order.
+fn polygon_walk(p: vec2f, start: u32, count: u32) -> f32 {
+    var a = operands(code[start + count - 1u]).xy;
+    var closest = 1e30;
+    var walked = 0.0;
+    var at = 0.0;
+    for (var i = 0u; i < count; i++) {
+        let b = operands(code[start + i]).xy;
+        let edge = b - a;
+        let size2 = dot(edge, edge);
+        if size2 > 0.0 {
+            let along = clamp(dot(p - a, edge) / size2, 0.0, 1.0);
+            let v = p - a - edge * along;
+            let size = sqrt(size2);
+            if dot(v, v) < closest {
+                closest = dot(v, v);
+                at = walked + along * size;
+            }
+            walked += size;
+        }
+        a = b;
+    }
+    return at;
+}
+
+// The place on an extrusion. slab is the sample before the profile moved
+// it. On the wall, where the profile is the farther of the two, u runs along
+// the extrusion and v around the profile. On a cap the profile's plane is
+// the texture.
+fn extrude_uv(slab: vec3f, walked: f32, slab_distance: f32, profile_distance: f32) -> vec3f {
+    if profile_distance > slab_distance { return vec3f(slab.z, walked, 0.0); }
+    return vec3f(-sign(slab.z) * slab.x, slab.y, 0.0);
+}
+
+// The place under a smooth union. h is how deep the sample is in the blend:
+// 0 at its rim, 1 where both operands are equally near, and there the two
+// places count the same.
+fn blend_uv(a: vec3f, b: vec3f, a_nearer: bool, h: f32) -> vec3f {
+    let other = 0.5 * h * h;
+    if a_nearer { return mix(a, b, other); }
+    return mix(b, a, other);
+}
+
+// The weights under a smooth union, blended as the places are.
+fn blend_paint(a: vec4f, b: vec4f, a_nearer: bool, h: f32) -> vec4f {
+    let other = 0.5 * h * h;
+    if a_nearer { return mix(a, b, other); }
+    return mix(b, a, other);
+}
+
+// Gives the slot the weight that no paint has claimed yet.
+fn painted(weights: vec4f, slot: f32) -> vec4f {
+    let missing = max(1.0 - dot(weights, vec4f(1.0)), 0.0);
+    var out = weights;
+    out[u32(slot)] += missing;
+    return out;
+}
+
+// What surface_at finds: the texture coordinates in place.xy, the distance,
+// and the weight of each material slot. The weights add up to 1.
+struct Surface {
+    place: vec3f,
+    distance: f32,
+    paint: vec4f,
+}
+
+// A colour for each material slot, mixed by the weights: pale grey, orange,
+// blue and green.
+fn palette(weights: vec4f) -> vec3f {
+    return weights.x * vec3f(0.82, 0.82, 0.8) + weights.y * vec3f(0.95, 0.45, 0.15)
+        + weights.z * vec3f(0.2, 0.5, 0.95) + weights.w * vec3f(0.3, 0.8, 0.35);
+}
+
+// A checkerboard of eight squares to the unit, tinted red along u and green
+// along v so that a unit and its direction show.
+fn checker(uv: vec2f) -> vec3f {
+    let square = floor(uv * 8.0);
+    let odd = abs(square.x + square.y) % 2.0;
+    return mix(0.45, 1.0, odd) * mix(vec3f(1.0), vec3f(fract(uv), 0.4), 0.45);
 }
 
 fn normal_at(p: vec3f) -> vec3f {
@@ -300,6 +307,11 @@ fn fs(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
         if d < 0.00035 {
             let light = orbit(normalize(vec3f(-0.45, 1.0, -0.62)));
             color = vec3f(0.065 + 0.935 * max(dot(normal_at(p), light), 0.0));
+            if frame.view.z > 1.5 {
+                color *= palette(surface_at(p).paint);
+            } else if frame.view.z > 0.5 {
+                color *= checker(surface_at(p).place.xy);
+            }
             break;
         }
         t += d;

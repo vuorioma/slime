@@ -20,15 +20,19 @@ use winit::{
 
 struct App {
     path: PathBuf,
+    /// The function to draw, when --shape named one.
+    shape: Option<String>,
     program: slime::Program,
     renderer: Option<gpu::Renderer>,
     /// Turns window events into egui input. Made with the window.
     input: Option<egui_winit::State>,
     gui: egui::Context,
     camera: gpu::Camera,
-    show_bounds: bool,
-    /// Show the rasterised mesh. Otherwise the traced distance field.
-    as_mesh: bool,
+    /// What the dropdown in the top left corner chose.
+    view: gpu::View,
+    /// A slider moved and the program has not been encoded with its value
+    /// yet. That waits for the mouse button to come up.
+    unapplied: bool,
     /// Cells along the longest side of the model's box when meshing.
     resolution: u32,
     /// The mesh of the program, for the mesh view and for export.
@@ -51,7 +55,7 @@ struct App {
 }
 
 /// What session.slime holds each time the viewer starts without a file.
-const SESSION: &str = "(defn myshape []\n  (rotate [0.5 0.6 0] (box)))\n";
+const SESSION: &str = "(defn session []\n  (rotate [0.5 0.6 0] (box)))\n";
 
 /// The panel's only font. Its glyphs are 13 pixels tall when the em size,
 /// which is what egui takes, is 16. At other sizes it blurs.
@@ -115,19 +119,32 @@ fn modified(path: &std::path::Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
-/// Encodes the file. Parameters named in `chosen` take their values from it.
-fn load(path: &std::path::Path, chosen: &[slime::Parameter]) -> Result<slime::Program, String> {
+/// Encodes the file and prints what it came to. The function that is built
+/// is `shape`, or without one the function that has the file's name.
+/// Parameters named in `chosen` take their values from it.
+fn load(
+    path: &std::path::Path,
+    shape: Option<&str>,
+    chosen: &[slime::Parameter],
+) -> Result<slime::Program, String> {
     let source = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let program =
-        slime::encode_with(&source, chosen).map_err(|e| format!("{}: {e}", path.display()))?;
-    write!(std::io::stdout().lock(), "{}: {program}", path.display()).map_err(|e| e.to_string())?;
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let program = slime::encode_with(&source, shape.unwrap_or(&stem), chosen)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    write!(
+        std::io::stdout().lock(),
+        "{}: ok\n{program}",
+        path.display()
+    )
+    .map_err(|e| e.to_string())?;
     Ok(program)
 }
 
 /// What the user asked for in the panel this frame.
 #[derive(Default)]
 struct Requests {
-    /// A slider moved, so the program must be encoded again.
+    /// A parameter changed and the mouse is up, so the program must be
+    /// encoded again.
     refresh: bool,
     reload: bool,
     export: bool,
@@ -154,7 +171,7 @@ impl App {
         };
         self.modified = modified(&self.path);
         let chosen = if reset { &[][..] } else { &self.program.params };
-        match load(&self.path, chosen) {
+        match load(&self.path, self.shape.as_deref(), chosen) {
             Ok(program) => {
                 gpu.replace_program(&program);
                 self.program = program;
@@ -182,22 +199,17 @@ impl App {
                         let slider = egui::Slider::new(&mut p.value, span(p.default))
                             .clamping(egui::SliderClamping::Never)
                             .text(&p.name);
-                        asked.refresh |= ui.add(slider).changed();
+                        self.unapplied |= ui.add(slider).changed();
                         if ui.small_button("reset").clicked() {
                             p.value = p.default;
-                            asked.refresh = true;
+                            self.unapplied = true;
                         }
                     });
                 }
                 if self.program.params.is_empty() {
-                    ui.weak("myshape has no numeric parameters");
+                    ui.weak(format!("{} has no numeric parameters", self.program.entry));
                 }
                 ui.separator();
-                ui.horizontal(|ui| {
-                    ui.label("View (M)");
-                    ui.radio_value(&mut self.as_mesh, true, "Mesh");
-                    ui.radio_value(&mut self.as_mesh, false, "SDF");
-                });
                 let finest = mesh::MAX_RESOLUTION;
                 let resolution =
                     egui::Slider::new(&mut self.resolution, 16..=finest).text("mesh resolution");
@@ -205,11 +217,27 @@ impl App {
                 if let Some(meshed) = &self.meshed {
                     ui.weak(meshed);
                 }
-                ui.checkbox(&mut self.show_bounds, "Bounding boxes in the SDF view (B)");
                 asked.reload = ui.button("Reload (R)").clicked();
                 if let Some(message) = &self.message {
                     ui.colored_label(egui::Color32::LIGHT_RED, message);
                 }
+            });
+        // Dragging a slider only moves its number. The shape follows when
+        // the button comes up.
+        if self.unapplied && !ctx.input(|i| i.pointer.any_down()) {
+            self.unapplied = false;
+            asked.refresh = true;
+        }
+        egui::Area::new(egui::Id::new("view mode"))
+            .anchor(egui::Align2::LEFT_TOP, [8.0, 8.0])
+            .show(ctx, |ui| {
+                egui::ComboBox::from_id_salt("view mode")
+                    .selected_text(self.view.name())
+                    .show_ui(ui, |ui| {
+                        for view in gpu::View::ALL {
+                            ui.selectable_value(&mut self.view, view, view.name());
+                        }
+                    });
             });
         egui::Window::new("Export")
             .anchor(egui::Align2::RIGHT_BOTTOM, [-8.0, -8.0])
@@ -328,8 +356,18 @@ impl ApplicationHandler for App {
             {
                 match event.physical_key {
                     PhysicalKey::Code(KeyCode::Escape) => events.exit(),
-                    PhysicalKey::Code(KeyCode::KeyB) => self.show_bounds = !self.show_bounds,
-                    PhysicalKey::Code(KeyCode::KeyM) => self.as_mesh = !self.as_mesh,
+                    PhysicalKey::Code(KeyCode::KeyB) => {
+                        self.view = match self.view {
+                            gpu::View::SdfBox => gpu::View::Sdf,
+                            _ => gpu::View::SdfBox,
+                        }
+                    }
+                    PhysicalKey::Code(KeyCode::KeyM) => {
+                        self.view = match self.view {
+                            gpu::View::Mesh => gpu::View::Sdf,
+                            _ => gpu::View::Mesh,
+                        }
+                    }
                     PhysicalKey::Code(KeyCode::KeyR) => self.reload(true),
                     _ => {}
                 }
@@ -355,7 +393,7 @@ impl ApplicationHandler for App {
                     }
                 }
                 // Mesh when the mesh is looked at or exported, not before.
-                if self.mesh_stale && (self.as_mesh || asked.export) {
+                if self.mesh_stale && (self.view.meshed() || asked.export) {
                     self.mesh_stale = false;
                     let started = Instant::now();
                     match gpu.mesh(&self.program, self.resolution) {
@@ -387,9 +425,9 @@ impl ApplicationHandler for App {
                     gpu.window.request_redraw();
                 }
                 let shapes = ctx.tessellate(output.shapes, output.pixels_per_point);
-                gpu.update(&self.program, self.show_bounds, &self.camera);
+                gpu.update(&self.program, self.view, &self.camera);
                 let drawn = gpu.draw(
-                    self.as_mesh,
+                    self.view,
                     &shapes,
                     &output.textures_delta,
                     output.pixels_per_point,
@@ -416,14 +454,62 @@ impl ApplicationHandler for App {
     }
 }
 
+/// Reads the value of --camera-position or --camera-target.
+fn point_from(option: &str, given: &str) -> Result<[f32; 3], String> {
+    let numbers: Option<Vec<f32>> = given
+        .split(',')
+        .map(|n| n.trim().parse().ok().filter(|n: &f32| n.is_finite()))
+        .collect();
+    numbers
+        .and_then(|n| <[f32; 3]>::try_from(n).ok())
+        .ok_or_else(|| format!("{option} needs x,y,z, not '{given}'"))
+}
+
+/// The camera of a single rendered view, or none for the four views. A
+/// position that is not given is where the viewer starts, and a target
+/// that is not given is the origin. The view keeps +y up.
+fn aim(
+    position: Option<[f32; 3]>,
+    target: Option<[f32; 3]>,
+) -> Result<Option<gpu::Camera>, String> {
+    if position.is_none() && target.is_none() {
+        return Ok(None);
+    }
+    let position = position.unwrap_or([0.0, 0.0, -gpu::Camera::default().distance]);
+    let target = target.unwrap_or_default();
+    // The camera sits at target + distance * (-sin yaw cos pitch, sin pitch,
+    // -cos yaw cos pitch), as orbit in trace.wgsl has it.
+    let [x, y, z] = [0, 1, 2].map(|i| position[i] - target[i]);
+    let distance = (x * x + y * y + z * z).sqrt();
+    if distance < 1e-6 {
+        return Err("--camera-position and --camera-target are the same point".into());
+    }
+    // Straight up or down, the turn around Y is free: keep it zero.
+    let yaw = if x.hypot(z) < 1e-6 {
+        0.0
+    } else {
+        (-x).atan2(-z)
+    };
+    Ok(Some(gpu::Camera {
+        yaw,
+        pitch: (y / distance).clamp(-1.0, 1.0).asin(),
+        distance,
+        target,
+    }))
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let started = Instant::now();
     let mut dump = false;
     let mut bounds = false;
+    let mut overlay = gpu::Overlay::None;
     let mut render = None;
+    let mut position = None;
+    let mut target = None;
     let mut export_to = None;
     let mut resolution = RESOLUTION;
     let mut path = None;
+    let mut shape = None;
     let mut chosen = Vec::new();
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
@@ -431,6 +517,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             dump = true;
         } else if arg == "--bounds" {
             bounds = true;
+        } else if arg == "--uv" {
+            overlay = gpu::Overlay::Uv;
+        } else if arg == "--paint" {
+            overlay = gpu::Overlay::Paint;
         } else if arg == "--no-cull" {
             slime::CULL.store(false, std::sync::atomic::Ordering::Relaxed);
         } else if arg == "--set" {
@@ -445,9 +535,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 value,
                 default: value,
             });
+        } else if arg == "--shape" {
+            let name = args.next().ok_or("--shape needs the name of a function")?;
+            shape = Some(name.to_string_lossy().into_owned());
         } else if arg == "--render" {
             let out = args.next().ok_or("--render needs an output file")?;
             render = Some(PathBuf::from(out));
+        } else if arg == "--camera-position" {
+            let given = args.next().ok_or("--camera-position needs x,y,z")?;
+            position = Some(point_from("--camera-position", &given.to_string_lossy())?);
+        } else if arg == "--camera-target" {
+            let given = args.next().ok_or("--camera-target needs x,y,z")?;
+            target = Some(point_from("--camera-target", &given.to_string_lossy())?);
         } else if arg == "--export" {
             let out = args.next().ok_or("--export needs an output file")?;
             export_to = Some(PathBuf::from(out));
@@ -464,14 +563,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ))?;
         } else if arg == "--help" || arg == "-h" {
             println!(
-                "slime [--dump] [--render out.png [--bounds]] [--export out.glb] [--resolution n]\n      \
-                 [--set name=value]... [--no-cull] [file.slime]\n  \
+                "slime [--dump] [--render out.png [--bounds] [--uv | --paint] [--camera-position x,y,z]\n      \
+                 [--camera-target x,y,z]] [--export out.glb] [--resolution n] [--shape name] [--set name=value]... [--no-cull]\n      \
+                 [file.slime]\n  \
                  --dump    Print bytecode and exit without opening a window.\n  \
                  --render  Write four views of the model to a PNG and exit without opening a window.\n  \
                  --bounds  Draw the bounding boxes of the model and of every union in the rendered views.\n  \
+                 --uv      Draw a checkerboard of the texture coordinates in the rendered views.\n  \
+                 --paint   Colour the material slots in the rendered views: grey, orange, blue, green.\n  \
+                 --camera-position  Render one view from this position instead of four. 0,0,-5 unless given.\n  \
+                 --camera-target    Render one view that looks at this point. The origin unless given.\n  \
                  --export  Mesh the model, write it as binary glTF and exit without opening a window.\n  \
                  --resolution  Cells along the model's longest side when meshing. 96 unless given.\n  \
-                 --set     Give a parameter of myshape a value. Repeat it for more parameters.\n  \
+                 --shape   Draw the function with this name. Without it, the function named as the file is.\n  \
+                 --set     Give a parameter of that function a value. Repeat it for more parameters.\n  \
                  --no-cull Encode without SKIP records or a bounding box, for comparison."
             );
             return Ok(());
@@ -487,20 +592,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if session && !dump && render.is_none() && export_to.is_none() {
         std::fs::write(&path, SESSION).map_err(|e| format!("{}: {e}", path.display()))?;
     }
-    let program = load(&path, &chosen)?;
+    let program = load(&path, shape.as_deref(), &chosen)?;
     for set in &chosen {
         if !program.params.iter().any(|p| p.name == set.name) {
             let names: Vec<_> = program.params.iter().map(|p| p.name.as_str()).collect();
             return Err(format!(
-                "--set {}: myshape has no such numeric parameter. It has: {}",
+                "--set {}: {} has no such numeric parameter. It has: {}",
                 set.name,
+                program.entry,
                 names.join(", ")
             )
             .into());
         }
     }
+    if (position.is_some() || target.is_some()) && render.is_none() {
+        return Err("--camera-position and --camera-target need --render".into());
+    }
+    if overlay != gpu::Overlay::None && render.is_none() {
+        return Err("--uv and --paint need --render".into());
+    }
+    let camera = aim(position, target)?;
     if let Some(out) = render {
-        let image = pollster::block_on(gpu::render(&program, bounds))?;
+        let image = pollster::block_on(gpu::render(&program, bounds, overlay, camera))?;
         png::write(&out, image.width, image.height, &image.rgb)
             .map_err(|e| format!("{}: {e}", out.display()))?;
         println!("{}: rendered in {:.0?}", out.display(), started.elapsed());
@@ -512,6 +625,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if dump {
+        print!("{}", program.listing());
         return Ok(());
     }
     let mut app = App {
@@ -522,8 +636,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         camera: gpu::Camera::default(),
         message: None,
         frame_time: Duration::ZERO,
-        show_bounds: true,
-        as_mesh: true,
+        view: gpu::View::Sdf,
+        unapplied: false,
         resolution,
         mesh: None,
         mesh_stale: true,
@@ -534,6 +648,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         modified: modified(&path),
         last_poll: Instant::now(),
         path,
+        shape,
     };
     EventLoop::new()?.run_app(&mut app)?;
     if let Some(e) = app.error {

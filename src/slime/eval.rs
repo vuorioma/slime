@@ -64,16 +64,66 @@ impl Args {
         self.take(keys)
             .ok_or_else(|| format!("missing argument {}", keys.split('|').next().unwrap()))
     }
+    /// An argument that has a default: given by name or not at all.
+    fn option(&mut self, keys: &str) -> Option<Value> {
+        keys.split('|').find_map(|k| self.named.remove(k))
+    }
     fn finish(&self) -> Result<()> {
         if let Some(k) = self.named.keys().next() {
             return Err(format!("unexpected argument :{k}"));
         }
         if !self.pos.is_empty() {
-            return Err("too many arguments".into());
+            return Err(
+                "too many positional arguments. An argument that has a default is given by name, as :name value"
+                    .into(),
+            );
         }
         Ok(())
     }
 }
+
+/// Every name that `call` gives a meaning of its own. A file cannot define
+/// a function with one of them.
+pub(super) const BUILT_IN: &[&str] = &[
+    "def",
+    "defn",
+    "let",
+    "for",
+    "+",
+    "-",
+    "*",
+    "/",
+    "min",
+    "max",
+    "sqrt",
+    "abs",
+    "sin",
+    "cos",
+    "dot",
+    "length",
+    "normalize",
+    "cross",
+    "vec2",
+    "vec3",
+    "range",
+    "sphere",
+    "circle",
+    "box",
+    "rectangle",
+    "polygon",
+    "union",
+    "intersection",
+    "difference",
+    "smooth-union",
+    "translate",
+    "rotate",
+    "scale",
+    "offset",
+    "shell",
+    "extrude",
+    "revolve",
+    "paint",
+];
 
 type Env = HashMap<String, Value>;
 struct Function<'a> {
@@ -99,9 +149,14 @@ fn located<T>(line: usize, r: Result<T>) -> Result<T> {
     })
 }
 
-/// Builds the shape that `myshape` returns. A parameter takes its value
-/// from `chosen` when one there has its name, and otherwise its default.
-pub fn construct(forms: &[Form], chosen: &[Parameter]) -> Result<(Shape, Vec<Parameter>)> {
+/// Builds the shape that the function named `entry` returns. A parameter
+/// takes its value from `chosen` when one there has its name, and otherwise
+/// its default.
+pub fn construct(
+    forms: &[Form],
+    entry: &str,
+    chosen: &[Parameter],
+) -> Result<(Shape, Vec<Parameter>)> {
     let mut vm = Eval::default();
     for (key, n) in [("pi", std::f32::consts::PI), ("tau", std::f32::consts::TAU)] {
         vm.globals.insert(key.into(), Value::num(n));
@@ -109,18 +164,28 @@ pub fn construct(forms: &[Form], chosen: &[Parameter]) -> Result<(Shape, Vec<Par
     for form in forms {
         located(form.line, vm.define(form))?
     }
-    let f = vm
-        .funcs
-        .get("myshape")
-        .ok_or("missing (defn myshape [...] ...)")?;
+    let f = vm.funcs.get(entry).ok_or_else(|| {
+        let mut names: Vec<_> = vm.funcs.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        format!(
+            "missing (defn {entry} [...] ...). The file defines: {}",
+            names.join(", ")
+        )
+    })?;
     let (params, body) = (f.params, f.body);
     let mut env = Env::new();
     for p in params {
         let (name, spec) = located(p.line, param_parts(p))?;
-        let default = match spec {
-            Some(form) => vm.eval(form, &Env::new())?,
-            None => Value::num(1.0),
+        // Nothing calls this function, so nothing can give it an argument.
+        let Some(form) = spec else {
+            return located(
+                p.line,
+                Err(format!(
+                    "{entry} cannot be drawn by itself: its parameter {name} has no default. Write ({name} 1)"
+                )),
+            );
         };
+        let default = vm.eval(form, &Env::new())?;
         // Only numbers are adjustable in the viewer.
         let Value::Num(default) = default else {
             env.insert(name.into(), default);
@@ -154,6 +219,11 @@ impl<'a> Eval<'a> {
                 self.globals.insert(name.into(), value);
             }
             ("defn", [_, params, body]) => {
+                if BUILT_IN.contains(&name) {
+                    return Err(format!(
+                        "{name} is built in. Give the function another name"
+                    ));
+                }
                 let params = params.vector()?;
                 let mut seen = std::collections::HashSet::new();
                 for p in params {
@@ -247,10 +317,16 @@ impl<'a> Eval<'a> {
             let mut locals = Env::new();
             for param in params {
                 let (key, spec) = param_parts(param)?;
-                let v = match (args.take(key), spec) {
-                    (Some(v), _) => v,
-                    (None, Some(expr)) => self.eval(expr, &locals)?,
-                    (None, None) => return Err(format!("missing {key} in call to {name}")),
+                // A parameter without a default takes the next positional
+                // argument. One with a default is given by name or left out.
+                let v = match spec {
+                    None => args
+                        .take(key)
+                        .ok_or_else(|| format!("missing {key} in call to {name}"))?,
+                    Some(expr) => match args.option(key) {
+                        Some(v) => v,
+                        None => self.eval(expr, &locals)?,
+                    },
                 };
                 locals.insert(key.into(), v);
             }
@@ -419,7 +495,7 @@ impl<'a> Eval<'a> {
                 } else {
                     (2, CIRCLE)
                 };
-                let r = a.take("r|radius").unwrap_or(Value::num(0.8)).scalar()?;
+                let r = a.option("r|radius").unwrap_or(Value::num(0.8)).scalar()?;
                 positive(r, "radius")?;
                 Node::new(dim, r, Kind::Leaf(instruction(op, &[r])))
             }
@@ -429,7 +505,7 @@ impl<'a> Eval<'a> {
                 } else {
                     (2, RECTANGLE)
                 };
-                let size = a.take("size").unwrap_or(Value::num(1.3));
+                let size = a.option("size").unwrap_or(Value::num(1.3));
                 let mut half = match size {
                     Value::Num(x) => vec![x; dim as usize],
                     _ => size.vector(dim as usize)?,
@@ -552,12 +628,38 @@ impl<'a> Eval<'a> {
                     }
                 }
             }
+            "paint" => {
+                let slot = a.need("slot|material")?.scalar()?;
+                let s = a.need("shape")?.shape()?;
+                if slot.fract() != 0.0 || !(0.0..SLOTS as f32).contains(&slot) {
+                    return Err(format!(
+                        "paint needs a material slot from 0 to {}, not {slot}",
+                        SLOTS - 1
+                    ));
+                }
+                if s.dim != 3 {
+                    return Err(
+                        "paint needs a solid. Paint the profile after extrude or revolve".into(),
+                    );
+                }
+                Node::new(3, s.radius, Kind::Modifier(instruction(PAINT, &[slot]), s))
+            }
             "revolve" => {
                 let profile = a.need("profile")?.shape()?;
                 if profile.dim != 2 {
                     return Err("revolve needs a 2D profile".into());
                 }
-                Node::new(3, profile.radius, Kind::Transform(simple(REVOLVE), profile))
+                // A turn around the axis is as long in the texture as the
+                // circle through the middle of the profile, or through its
+                // far side when the profile reaches the axis.
+                let (near, far) = (profile.bound.min[0], profile.bound.max[0]);
+                let turn = if near > 0.0 {
+                    (near + far) / 2.0
+                } else {
+                    near.abs().max(far.abs())
+                };
+                let revolve = instruction(REVOLVE, &[turn]);
+                Node::new(3, profile.radius, Kind::Transform(revolve, profile))
             }
             _ => Err(format!("unknown function '{name}'")),
         }

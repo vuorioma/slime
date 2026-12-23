@@ -5,7 +5,29 @@ use std::time::{Duration, Instant};
 use wgpu::util::DeviceExt;
 use winit::{dpi::PhysicalSize, window::Window};
 
-const SHADER: &str = include_str!("trace.wgsl");
+const TRACE: &str = include_str!("trace.wgsl");
+const INTERPRETER: &str = include_str!("interpreter.wgsl");
+
+/// The interpreter without the lines that end in this mark.
+fn interpreter(without: &str) -> String {
+    let kept = INTERPRETER
+        .lines()
+        .filter(|line| !line.trim_end().ends_with(without));
+    kept.flat_map(|line| [line, "\n"]).collect()
+}
+
+/// The tracer and both forms of the interpreter: distance_at, which only
+/// measures, and surface_at, which also finds the texture coordinates.
+pub fn shader() -> &'static str {
+    static SHADER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SHADER.get_or_init(|| {
+        format!(
+            "{TRACE}\n{}\n{}",
+            interpreter("// uv"),
+            interpreter("// distance")
+        )
+    })
+}
 
 /// Appended to the interpreter for its frame data and camera. Draws the
 /// mesh with the camera and light that the tracer uses, so that the two
@@ -14,10 +36,12 @@ const SOLID: &str = r#"
 struct Vertex {
     @location(0) position: vec3f,
     @location(1) normal: vec3f,
+    @location(2) uv: vec2f,
 }
 struct Lit {
     @builtin(position) clip: vec4f,
     @location(0) normal: vec3f,
+    @location(1) uv: vec2f,
 }
 @vertex
 fn vs_mesh(vertex: Vertex) -> Lit {
@@ -35,15 +59,94 @@ fn vs_mesh(vertex: Vertex) -> Lit {
     let far = 200.0;
     return Lit(
         vec4f(seen.xy * focal, (seen.z - near) * far / (far - near), seen.z),
-        vertex.normal
+        vertex.normal,
+        vertex.uv
     );
+}
+// How bright the light of the tracer makes a surface that faces this way.
+fn shade(normal: vec3f) -> f32 {
+    let light = orbit(normalize(vec3f(-0.45, 1.0, -0.62)));
+    return 0.065 + 0.935 * max(dot(normalize(normal), light), 0.0);
 }
 @fragment
 fn fs_mesh(lit: Lit) -> @location(0) vec4f {
-    let light = orbit(normalize(vec3f(-0.45, 1.0, -0.62)));
-    return vec4f(vec3f(0.065 + 0.935 * max(dot(normalize(lit.normal), light), 0.0)), 1.0);
+    return vec4f(vec3f(shade(lit.normal)), 1.0);
+}
+// The lit mesh under a checkerboard of its texture coordinates.
+@fragment
+fn fs_uv(lit: Lit) -> @location(0) vec4f {
+    return vec4f(shade(lit.normal) * checker(lit.uv), 1.0);
+}
+// Fills the triangles with the background, so that they hide the edges
+// behind them in the wireframe view.
+@fragment
+fn fs_hide(lit: Lit) -> @location(0) vec4f {
+    return vec4f(0.0, 0.0, 0.0, 1.0);
 }
 "#;
+
+/// What the viewer shows of the model.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum View {
+    /// The traced distance field.
+    Sdf,
+    /// The traced distance field with the bounding boxes over it.
+    SdfBox,
+    /// The mesh as lit triangles.
+    Mesh,
+    /// The traced distance field under a checkerboard of its texture
+    /// coordinates.
+    SdfUv,
+    /// The traced distance field, each material slot in its own colour.
+    SdfPaint,
+    /// The edges of the mesh's triangles, hidden where a triangle covers them.
+    Wireframe,
+    /// The mesh under a checkerboard of its texture coordinates.
+    MeshUv,
+}
+
+/// What the tracer draws over the lit surface.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Overlay {
+    None,
+    /// A checkerboard of the texture coordinates.
+    Uv,
+    /// A colour for each material slot.
+    Paint,
+}
+
+impl Overlay {
+    fn write(self, frame: &mut Frame) {
+        frame[0][2] = self as u8 as f32;
+    }
+}
+
+impl View {
+    pub const ALL: [View; 7] = [
+        View::Sdf,
+        View::SdfBox,
+        View::SdfUv,
+        View::SdfPaint,
+        View::Mesh,
+        View::Wireframe,
+        View::MeshUv,
+    ];
+    pub fn name(self) -> &'static str {
+        match self {
+            View::Sdf => "SDF",
+            View::SdfBox => "SDF + Box",
+            View::Mesh => "Mesh",
+            View::Wireframe => "Wireframe",
+            View::MeshUv => "Mesh + UV",
+            View::SdfUv => "SDF + UV",
+            View::SdfPaint => "SDF + Material",
+        }
+    }
+    /// Whether the view draws the mesh, and so needs one.
+    pub fn meshed(self) -> bool {
+        matches!(self, View::Mesh | View::Wireframe | View::MeshUv)
+    }
+}
 
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
@@ -142,11 +245,14 @@ pub struct Renderer {
     /// The frame data last given to `update`, which the next trace uses.
     pending: Option<Frame>,
     field: field::Field,
-    solid: wgpu::RenderPipeline,
-    solid_bindings: wgpu::BindGroup,
+    solid: MeshPipeline,
+    /// The wireframe view draws `hide` and then `wire` over it.
+    hide: MeshPipeline,
+    wire: MeshPipeline,
+    checked: MeshPipeline,
     depth: wgpu::TextureView,
-    /// The mesh on the GPU: vertices, indices and how many indices.
-    mesh: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
+    /// The mesh on the GPU.
+    mesh: Option<MeshBuffers>,
 }
 
 fn depth(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> wgpu::TextureView {
@@ -167,37 +273,98 @@ fn depth(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> wgpu::Te
     texture.create_view(&Default::default())
 }
 
-fn solid(device: &wgpu::Device, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
+struct MeshBuffers {
+    vertices: wgpu::Buffer,
+    /// Three indices for each triangle, and how many there are.
+    triangles: wgpu::Buffer,
+    triangle_indices: u32,
+    /// Two indices for each edge of each triangle, and how many there are.
+    edges: wgpu::Buffer,
+    edge_indices: u32,
+}
+
+/// A pipeline that draws the mesh, with the camera bound for it.
+struct MeshPipeline {
+    pipeline: wgpu::RenderPipeline,
+    bindings: wgpu::BindGroup,
+}
+
+/// The four pipelines that draw the mesh: lit triangles, triangles in the
+/// background colour, edges, and triangles under a checkerboard.
+fn mesh_pipelines(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    frame: &wgpu::Buffer,
+) -> [MeshPipeline; 4] {
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Mesh"),
-        source: wgpu::ShaderSource::Wgsl(format!("{SHADER}\n{SOLID}").into()),
+        source: wgpu::ShaderSource::Wgsl(format!("{}\n{SOLID}", shader()).into()),
     });
+    let triangles = wgpu::PrimitiveTopology::TriangleList;
+    let lines = wgpu::PrimitiveTopology::LineList;
+    // The hiding triangles sit a little behind their own edges.
+    [
+        ("fs_mesh", triangles, 0, wgpu::CompareFunction::Less),
+        ("fs_hide", triangles, 2, wgpu::CompareFunction::Less),
+        ("fs_mesh", lines, 0, wgpu::CompareFunction::LessEqual),
+        ("fs_uv", triangles, 0, wgpu::CompareFunction::Less),
+    ]
+    .map(|(fragment, topology, bias, compare)| {
+        let pipeline = solid(device, format, &module, fragment, topology, bias, compare);
+        let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Camera"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry {
+                binding: 1,
+                resource: frame.as_entire_binding(),
+            }],
+        });
+        MeshPipeline { pipeline, bindings }
+    })
+}
+
+fn solid(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    module: &wgpu::ShaderModule,
+    fragment: &str,
+    topology: wgpu::PrimitiveTopology,
+    bias: i32,
+    depth_compare: wgpu::CompareFunction,
+) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("Mesh"),
         layout: None,
         vertex: wgpu::VertexState {
-            module: &module,
+            module,
             entry_point: Some("vs_mesh"),
             compilation_options: Default::default(),
             buffers: &[wgpu::VertexBufferLayout {
-                array_stride: 24,
+                array_stride: 32,
                 step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2],
             }],
         },
         fragment: Some(wgpu::FragmentState {
-            module: &module,
-            entry_point: Some("fs_mesh"),
+            module,
+            entry_point: Some(fragment),
             compilation_options: Default::default(),
             targets: &[Some(format.into())],
         }),
-        primitive: Default::default(),
+        primitive: wgpu::PrimitiveState {
+            topology,
+            ..Default::default()
+        },
         depth_stencil: Some(wgpu::DepthStencilState {
             format: DEPTH,
             depth_write_enabled: true,
-            depth_compare: wgpu::CompareFunction::Less,
+            depth_compare,
             stencil: Default::default(),
-            bias: Default::default(),
+            bias: wgpu::DepthBiasState {
+                constant: bias,
+                slope_scale: bias as f32,
+                clamp: 0.0,
+            },
         }),
         multisample: Default::default(),
         multiview: None,
@@ -205,7 +372,8 @@ fn solid(device: &wgpu::Device, format: wgpu::TextureFormat) -> wgpu::RenderPipe
     })
 }
 
-/// Samples the program on a grid over its box and meshes the result.
+/// Samples the program on a grid over its box and meshes the result, then
+/// asks the interpreter for the texture coordinates at each vertex.
 /// `resolution` is the number of cells along the box's longest side.
 fn mesh(
     field: &field::Field,
@@ -217,7 +385,9 @@ fn mesh(
     let [low, high] = program.span;
     let grid = Grid::around(low, high, resolution);
     let distances = field.distances(device, queue, program, &grid)?;
-    Ok(crate::mesh::surface_nets(&grid, &distances))
+    let mut mesh = crate::mesh::surface_nets(&grid, &distances);
+    mesh.uvs = field.uvs(device, queue, program, &mesh.positions)?;
+    Ok(mesh)
 }
 
 /// Meshes the program without a window.
@@ -302,15 +472,7 @@ impl Renderer {
         let show = fullscreen(&device, config.format, SHOW, "Show the picture");
         let picture = picture(&device, &config, &show);
         let field = field::Field::new(&device);
-        let solid = solid(&device, config.format);
-        let solid_bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Camera"),
-            layout: &solid.get_bind_group_layout(0),
-            entries: &[wgpu::BindGroupEntry {
-                binding: 1,
-                resource: frame.as_entire_binding(),
-            }],
-        });
+        let [solid, hide, wire, checked] = mesh_pipelines(&device, config.format, &frame);
         let depth = depth(&device, &config);
 
         Ok(Self {
@@ -329,7 +491,9 @@ impl Renderer {
             pending: None,
             field,
             solid,
-            solid_bindings,
+            hide,
+            wire,
+            checked,
             depth,
             mesh: None,
         })
@@ -359,12 +523,14 @@ impl Renderer {
 
     /// Makes this the mesh that the mesh view draws.
     pub fn show_mesh(&mut self, mesh: &Mesh) {
-        let both: Vec<[f32; 3]> = mesh
-            .positions
-            .iter()
-            .zip(&mesh.normals)
-            .flat_map(|(p, n)| [*p, *n])
-            .collect();
+        // Position, normal and texture coordinates: eight numbers a vertex.
+        let mut both = Vec::with_capacity(mesh.positions.len() * 8);
+        for (i, (p, n)) in mesh.positions.iter().zip(&mesh.normals).enumerate() {
+            both.extend(p);
+            both.extend(n);
+            both.extend(mesh.uvs.get(i).copied().unwrap_or_default());
+        }
+        let both: Vec<f32> = both;
         let buffer = |label, contents: &[u8], usage| {
             self.device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -373,27 +539,45 @@ impl Renderer {
                     usage,
                 })
         };
-        self.mesh = (!mesh.indices.is_empty()).then(|| {
-            (
-                buffer(
-                    "Mesh vertices",
-                    bytemuck::cast_slice(&both),
-                    wgpu::BufferUsages::VERTEX,
-                ),
-                buffer(
-                    "Mesh triangles",
-                    bytemuck::cast_slice(&mesh.indices),
-                    wgpu::BufferUsages::INDEX,
-                ),
-                mesh.indices.len() as u32,
-            )
+        let edges: Vec<u32> = mesh
+            .indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|t| [t[0], t[1], t[1], t[2], t[2], t[0]])
+            .collect();
+        self.mesh = (!mesh.indices.is_empty()).then(|| MeshBuffers {
+            vertices: buffer(
+                "Mesh vertices",
+                bytemuck::cast_slice(&both),
+                wgpu::BufferUsages::VERTEX,
+            ),
+            triangles: buffer(
+                "Mesh triangles",
+                bytemuck::cast_slice(&mesh.indices),
+                wgpu::BufferUsages::INDEX,
+            ),
+            triangle_indices: mesh.indices.len() as u32,
+            edges: buffer(
+                "Mesh edges",
+                bytemuck::cast_slice(&edges),
+                wgpu::BufferUsages::INDEX,
+            ),
+            edge_indices: edges.len() as u32,
         });
     }
 
     /// Says what the next picture should show. Returns whether that differs
     /// from the picture there is, so that `draw` will trace.
-    pub fn update(&mut self, program: &Program, show_bounds: bool, camera: &Camera) -> bool {
-        let mut frame = program.frame(self.config.width, self.config.height, show_bounds);
+    pub fn update(&mut self, program: &Program, view: View, camera: &Camera) -> bool {
+        let (width, height) = (self.config.width, self.config.height);
+        let mut frame = program.frame(width, height, view == View::SdfBox);
+        let overlay = match view {
+            View::SdfUv => Overlay::Uv,
+            View::SdfPaint => Overlay::Paint,
+            _ => Overlay::None,
+        };
+        overlay.write(&mut frame);
         camera.write(&mut frame);
         if self.traced == Some(frame) {
             return false;
@@ -405,13 +589,14 @@ impl Renderer {
         true
     }
 
-    /// Shows the model with the panel over it: the mesh when `as_mesh`, and
-    /// otherwise the traced picture, tracing it first if it is out of date.
+    /// Shows the model with the panel over it: the mesh or its edges in the
+    /// mesh views, and otherwise the traced picture, tracing it first if it
+    /// is out of date.
     /// Returns how long the frame took, from the first command to the GPU
     /// finishing the last, unless it only showed the stored picture.
     pub fn draw(
         &mut self,
-        as_mesh: bool,
+        view_mode: View,
         panel: &[egui::ClippedPrimitive],
         textures: &egui::TexturesDelta,
         pixels_per_point: f32,
@@ -429,6 +614,7 @@ impl Renderer {
         }
 
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        let as_mesh = view_mode.meshed();
         let tracing = !as_mesh && self.traced.is_none();
         if as_mesh {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -452,12 +638,23 @@ impl Renderer {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            if let Some((vertices, indices, count)) = &self.mesh {
-                pass.set_pipeline(&self.solid);
-                pass.set_bind_group(0, &self.solid_bindings, &[]);
-                pass.set_vertex_buffer(0, vertices.slice(..));
-                pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..*count, 0, 0..1);
+            if let Some(mesh) = &self.mesh {
+                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                let filled = match view_mode {
+                    View::Wireframe => &self.hide,
+                    View::MeshUv => &self.checked,
+                    _ => &self.solid,
+                };
+                pass.set_pipeline(&filled.pipeline);
+                pass.set_bind_group(0, &filled.bindings, &[]);
+                pass.set_index_buffer(mesh.triangles.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..mesh.triangle_indices, 0, 0..1);
+                if view_mode == View::Wireframe {
+                    pass.set_pipeline(&self.wire.pipeline);
+                    pass.set_bind_group(0, &self.wire.bindings, &[]);
+                    pass.set_index_buffer(mesh.edges.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..mesh.edge_indices, 0, 0..1);
+                }
             }
         } else {
             if tracing {
@@ -538,7 +735,7 @@ async fn adapter(
 }
 
 fn pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
-    fullscreen(device, format, SHADER, "Sphere tracing")
+    fullscreen(device, format, shader(), "Sphere tracing")
 }
 
 /// A pipeline that runs the shader's `fs` over every pixel of its target.
@@ -613,13 +810,27 @@ pub struct Image {
     pub rgb: Vec<u8>,
 }
 
-/// Draws the program without a window. The image holds four views in a
-/// two-by-two grid, with the camera a quarter turn further around the Y axis
-/// in each: front and right on top, back and left below.
+/// Draws the program without a window. Given a camera, the image is the one
+/// view from it. Without one, the image holds four views in a two-by-two
+/// grid, with the camera a quarter turn further around the Y axis in each:
+/// front and right on top, back and left below.
 pub async fn render(
     program: &Program,
     show_bounds: bool,
+    overlay: Overlay,
+    camera: Option<Camera>,
 ) -> Result<Image, Box<dyn std::error::Error>> {
+    // The image has the same size either way.
+    let (cameras, across, size) = match camera {
+        Some(camera) => (vec![camera], 1, 2 * TILE),
+        None => {
+            let quarter = |i: u8| Camera {
+                yaw: i as f32 * std::f32::consts::FRAC_PI_2,
+                ..Default::default()
+            };
+            ((0..4).map(quarter).collect(), 2, TILE)
+        }
+    };
     let (_, adapter) = adapter(None).await?;
     let (device, queue) = adapter.request_device(&Default::default(), None).await?;
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -632,8 +843,8 @@ pub async fn render(
     });
     let bindings = bind(&device, &pipeline, &frame, program);
     let extent = wgpu::Extent3d {
-        width: TILE,
-        height: TILE,
+        width: size,
+        height: size,
         depth_or_array_layers: 1,
     };
     let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -650,17 +861,14 @@ pub async fn render(
 
     let (sender, mapped) = std::sync::mpsc::channel();
     let mut tiles = Vec::new();
-    for quarter in 0..4 {
-        let mut values = program.frame(TILE, TILE, show_bounds);
-        let camera = Camera {
-            yaw: quarter as f32 * std::f32::consts::FRAC_PI_2,
-            ..Default::default()
-        };
+    for camera in &cameras {
+        let mut values = program.frame(size, size, show_bounds);
+        overlay.write(&mut values);
         camera.write(&mut values);
         queue.write_buffer(&frame, 0, bytemuck::cast_slice(&values));
         let tile = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Preview pixels"),
-            size: (TILE * TILE * 4) as u64,
+            size: (size * size * 4) as u64,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -672,7 +880,7 @@ pub async fn render(
                 buffer: &tile,
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(TILE * 4),
+                    bytes_per_row: Some(size * 4),
                     rows_per_image: None,
                 },
             },
@@ -691,11 +899,11 @@ pub async fn render(
         mapped.recv()??;
     }
 
-    let (tile, side) = (TILE as usize, 2 * TILE as usize);
+    let (tile, side) = (size as usize, 2 * TILE as usize);
     let mut rgb = vec![0; side * side * 3];
     for (i, pixels) in tiles.iter().enumerate() {
         let pixels = pixels.slice(..).get_mapped_range();
-        let (left, top) = (i % 2 * tile, i / 2 * tile);
+        let (left, top) = (i % across * tile, i / across * tile);
         for (y, row) in pixels.chunks_exact(tile * 4).enumerate() {
             let start = ((top + y) * side + left) * 3;
             let out = &mut rgb[start..start + tile * 3];

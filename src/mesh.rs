@@ -40,6 +40,9 @@ pub struct Mesh {
     pub positions: Vec<[f32; 3]>,
     /// One per position, pointing out of the solid.
     pub normals: Vec<[f32; 3]>,
+    /// One per position, or none: the texture coordinates, in units of
+    /// length, so that a texture one unit wide repeats along u and v.
+    pub uvs: Vec<[f32; 2]>,
     /// Three per triangle. Seen from outside, a triangle's corners run
     /// anticlockwise when x is right, y is up and z points at the viewer.
     pub indices: Vec<u32>,
@@ -191,7 +194,8 @@ pub fn surface_nets(grid: &Grid, distances: &[f32]) -> Mesh {
 ///
 /// glTF has z pointing at the viewer where Slime has it pointing away, so z
 /// is negated and each triangle turned over. The model then looks the same
-/// in a glTF viewer as in Slime's, instead of mirrored.
+/// in a glTF viewer as in Slime's, instead of mirrored. glTF also has v
+/// pointing down the picture, so v is negated.
 pub fn glb(mesh: &Mesh, name: &str) -> Result<Vec<u8>, String> {
     if mesh.indices.is_empty() {
         return Err("the mesh is empty, so there is nothing to export".into());
@@ -206,13 +210,36 @@ pub fn glb(mesh: &Mesh, name: &str) -> Result<Vec<u8>, String> {
             data.extend(x.to_le_bytes());
         }
     }
+    let (vertices, corners) = (mesh.positions.len(), mesh.indices.len());
+    let textured = mesh.uvs.len() == vertices;
+    if textured {
+        for [u, v] in &mesh.uvs {
+            data.extend(u.to_le_bytes());
+            data.extend((-v).to_le_bytes());
+        }
+    }
     for triangle in mesh.indices.as_chunks::<3>().0 {
         for corner in [triangle[0], triangle[2], triangle[1]] {
             data.extend(corner.to_le_bytes());
         }
     }
-    let (vertices, corners) = (mesh.positions.len(), mesh.indices.len());
     let bytes = vertices * 12;
+    // The texture coordinates, when there are any, sit between the normals
+    // and the triangles and are attribute 2.
+    let uv_bytes = if textured { vertices * 8 } else { 0 };
+    let (uv_attribute, uv_view, uv_accessor) = if textured {
+        (
+            r#","TEXCOORD_0":2"#.to_owned(),
+            format!(
+                r#"{{"buffer":0,"byteOffset":{},"byteLength":{uv_bytes},"target":34962}},"#,
+                2 * bytes
+            ),
+            format!(r#"{{"bufferView":2,"componentType":5126,"count":{vertices},"type":"VEC2"}},"#),
+        )
+    } else {
+        Default::default()
+    };
+    let last = 2 + textured as usize;
     let mut low = [f32::MAX; 3];
     let mut high = [f32::MIN; 3];
     for v in &mesh.positions {
@@ -230,15 +257,15 @@ pub fn glb(mesh: &Mesh, name: &str) -> Result<Vec<u8>, String> {
         concat!(
             r#"{{"asset":{{"version":"2.0","generator":"Slime"}},"scene":0,"#,
             r#""scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0,"name":"{name}"}}],"#,
-            r#""meshes":[{{"primitives":[{{"attributes":{{"POSITION":0,"NORMAL":1}},"indices":2}}]}}],"#,
+            r#""meshes":[{{"primitives":[{{"attributes":{{"POSITION":0,"NORMAL":1{uv_attribute}}},"indices":{last}}}]}}],"#,
             r#""buffers":[{{"byteLength":{total}}}],"#,
             r#""bufferViews":[{{"buffer":0,"byteOffset":0,"byteLength":{bytes},"target":34962}},"#,
-            r#"{{"buffer":0,"byteOffset":{bytes},"byteLength":{bytes},"target":34962}},"#,
+            r#"{{"buffer":0,"byteOffset":{bytes},"byteLength":{bytes},"target":34962}},{uv_view}"#,
             r#"{{"buffer":0,"byteOffset":{indices_at},"byteLength":{index_bytes},"target":34963}}],"#,
             r#""accessors":[{{"bufferView":0,"componentType":5126,"count":{vertices},"type":"VEC3","#,
             r#""min":[{},{},{}],"max":[{},{},{}]}},"#,
-            r#"{{"bufferView":1,"componentType":5126,"count":{vertices},"type":"VEC3"}},"#,
-            r#"{{"bufferView":2,"componentType":5125,"count":{corners},"type":"SCALAR"}}]}}"#
+            r#"{{"bufferView":1,"componentType":5126,"count":{vertices},"type":"VEC3"}},{uv_accessor}"#,
+            r#"{{"bufferView":{last},"componentType":5125,"count":{corners},"type":"SCALAR"}}]}}"#
         ),
         low[0],
         low[1],
@@ -249,7 +276,11 @@ pub fn glb(mesh: &Mesh, name: &str) -> Result<Vec<u8>, String> {
         name = name,
         total = data.len(),
         bytes = bytes,
-        indices_at = 2 * bytes,
+        indices_at = 2 * bytes + uv_bytes,
+        uv_attribute = uv_attribute,
+        uv_view = uv_view,
+        uv_accessor = uv_accessor,
+        last = last,
         index_bytes = corners * 4,
         vertices = vertices,
         corners = corners,
@@ -320,6 +351,29 @@ mod tests {
     }
 
     #[test]
+    fn glb_carries_texture_coordinates() {
+        let (_, mut mesh) = ball(1.0, 8);
+        mesh.uvs = mesh.positions.iter().map(|p| [p[0], p[1]]).collect();
+        let file = glb(&mesh, "ball").unwrap();
+        let word = |at: usize| u32::from_le_bytes(file[at..at + 4].try_into().unwrap()) as usize;
+        let json = word(12);
+        let text = std::str::from_utf8(&file[20..20 + json]).unwrap();
+        assert!(text.contains(r#""TEXCOORD_0":2},"indices":3"#), "{text}");
+        let data = 20 + json;
+        assert_eq!(
+            word(data),
+            mesh.positions.len() * 32 + mesh.indices.len() * 4
+        );
+        // The first pair follows the positions and the normals. v is negated.
+        let at = data + 8 + mesh.positions.len() * 24;
+        let number = |at: usize| f32::from_le_bytes(file[at..at + 4].try_into().unwrap());
+        assert_eq!(
+            [number(at), number(at + 4)],
+            [mesh.uvs[0][0], -mesh.uvs[0][1]]
+        );
+    }
+
+    #[test]
     fn nothing_inside_gives_no_triangles() {
         let grid = Grid::around([-1.0; 3], [1.0; 3], 8);
         let mesh = surface_nets(&grid, &vec![1.0; grid.samples()]);
@@ -354,6 +408,8 @@ mod tests {
             mesh.positions.len() * 24 + mesh.indices.len() * 4
         );
         assert_eq!(data + 8 + word(data), file.len());
+        // No texture coordinates, so there is no attribute for them.
+        assert!(!text.contains("TEXCOORD_0"));
         // The first position, with z turned round.
         let z = f32::from_le_bytes(file[data + 16..data + 20].try_into().unwrap());
         assert_eq!(z, -mesh.positions[0][2]);

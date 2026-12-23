@@ -132,6 +132,7 @@ pub fn of(dim: u8, radius: f32, kind: &Kind) -> Aabb {
         Kind::Modifier(op, s) => match op[0] {
             OFFSET => s.bound.grow(n(op, 1).max(0.0)),
             SHELL => s.bound.grow(n(op, 1) / 2.0),
+            PAINT => s.bound,
             _ => loose,
         },
         Kind::Extrude(slab, s) => {

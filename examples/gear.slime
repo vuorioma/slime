@@ -5,16 +5,16 @@
     (rotate (* tau (/ i n))
       (translate [radius 0] shape))))
 
-(defn gear [bore]
+(defn profile [bore]
   (difference
-    (union (circle 0.88)
+    (union (circle :radius 0.88)
       (radial teeth 0.90
         (polygon [[-0.12 -0.15] [0.16 -0.08] [0.16 0.08] [-0.12 0.15]])))
-    (circle bore)
-    (radial 6 0.56 (circle 0.16))))
+    (circle :radius bore)
+    (radial 6 0.56 (circle :radius 0.16))))
 
 (def rotation 0.55)
 
-(defn myshape [(bore 0.22) (depth 0.3)]
+(defn gear [(bore 0.22) (depth 0.3)]
   (rotate [-0.28 0.45 rotation]
-    (extrude depth (gear bore))))
+    (extrude depth (profile bore))))
