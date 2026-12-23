@@ -1,0 +1,2 @@
+(defn myshape [rotation]
+  (rotate [0.0 rotation 0] (box)))

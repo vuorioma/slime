@@ -1,0 +1,14 @@
+[package]
+name = "slime"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+bytemuck = "1.21"
+pollster = "0.4"
+wgpu = { version = "24.0.5", default-features = false, features = ["dx12", "wgsl"] }
+winit = "0.30.12"
+
+[dev-dependencies]
+naga = { version = "24", features = ["wgsl-in"] }

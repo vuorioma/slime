@@ -1,0 +1,6 @@
+(defn myshape [rotation]
+  (rotate [0.0 rotation 0]
+    (union
+      (box)
+      (translate [0 0.5 1.5] (box))
+      (translate [0 2.0 2.5] (box)))))

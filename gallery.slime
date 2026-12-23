@@ -1,0 +1,82 @@
+; A lantern. The two adjustable parameters control the cage and hanging ring.
+(def quarter-turn (/ pi 2))
+(def rail-radius 0.045)
+
+(defn roof []
+  (revolve
+    (polygon :points [[-0.02 0] [0.64 0] [0.64 0.045] [0.55 0.075]
+                      [0.20 0.30] [0.14 0.30] [0.14 0.36] [-0.02 0.36]])))
+
+(defn cap [y]
+  (translate [0 y 0]
+    (offset 0.018 (box :size [0.92 0.09 0.92]))))
+
+(defn post [x z h]
+  (translate :offset [x 0 z]
+    (rotate [quarter-turn 0 0]
+      (extrude :height h (circle :r rail-radius)))))
+
+(defn handle [r]
+  (rotate [0 0 quarter-turn]
+    (revolve (translate [r 0] (circle 0.028)))))
+
+(defn lantern [rotation height ring]
+  (let [top (/ height 2)
+        bottom (- top)
+        lid (+ top 0.055)]
+    (rotate [0 rotation 0]
+      (union
+        (cap top)
+        (cap bottom)
+        (translate [0 lid 0] (roof))
+        (translate [0 (+ lid 0.35 ring) 0] (handle ring))
+        (for [x [-0.39 0.39] z [-0.39 0.39]]
+          (post :x x :z z :h height))
+        (offset :amount 0.04 (box [0.55 (- height 0.06) 0.55]))
+        (translate [0 (- bottom 0.10) 0]
+          (revolve (rectangle [0.77 0.11])))))))
+
+; All cuts and teeth are combined in 2D before extrusion.
+(def teeth 12)
+(defn radial [n radius shape]
+  (for [i (range n)]
+    (rotate (* tau (/ i n))
+      (translate [radius 0] shape))))
+
+(defn gear [bore]
+  (difference
+    (union (circle 0.88)
+      (radial teeth 0.90
+        (polygon [[-0.12 -0.15] [0.16 -0.08] [0.16 0.08] [-0.12 0.15]])))
+    (circle bore)
+    (radial 6 0.56 (circle 0.16))))
+
+(defn wheel [rotation bore depth]
+  (rotate [-0.28 0.45 rotation]
+    (extrude depth (gear bore))))
+
+; A hollow rounded block with six openings and four knobs.
+(defn body [wall]
+  (difference
+    (shell :thickness wall
+      (intersection (box :size [1.4 1.4 1.4]) (sphere :radius 1.02)))
+    (for [axis [[1 0 0] [0 1 0] [0 0 1]] sign [-1 1]]
+      (translate (* sign 0.70 axis) (sphere 0.4)))))
+
+(defn block [rotation wall blend]
+  (rotate [0 rotation 0]
+    (scale :factor 0.9
+      (smooth-union :k blend
+        (body wall)
+        (for [x [-0.46 0.46] z [-0.46 0.46]]
+          (translate [x 0.74 z] (sphere 0.15)))))))
+
+; One world-space field. Each object rotates about its own local origin.
+(defn myshape [rotation
+              (height 1.1) (ring 0.16)
+              (bore 0.22) (depth 0.3)
+              (wall 0.11) (blend 0.12)]
+  (union
+    (translate [-2.35 0 0] (lantern rotation height ring))
+    (wheel rotation bore depth)
+    (translate [2.35 0 0] (block rotation wall blend))))
