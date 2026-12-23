@@ -38,6 +38,15 @@ fn decode(op: Instruction) -> String {
             REVOLVE => ("REVOLVE", 1),
             REVOLVED => ("REVOLVED", 0),
             PAINT => ("PAINT", 1),
+            ARRAY => {
+                let which = if f32::from_bits(op[2]) > 0.5 {
+                    "second nearest"
+                } else {
+                    "nearest"
+                };
+                return format!("ARRAY {} copies, the {which}", f32::from_bits(op[1]));
+            }
+            STEP => ("  STEP", 3),
             _ => return "UNKNOWN".into(),
         };
         let mut text = name.to_owned();
@@ -86,6 +95,26 @@ impl fmt::Display for Program {
             )?;
             if b.turn != [0.0; 3] {
                 write!(f, ", turned {}", triple(b.turn))?;
+            }
+            writeln!(f)?;
+        }
+        // The default material is always there and always the same.
+        for (slot, m) in self.materials.iter().enumerate().skip(1) {
+            let color = match (&m.color, &self.images[slot]) {
+                (Color::Texture(path), Some(image)) => {
+                    format!("texture {path}, {} x {}", image.width, image.height)
+                }
+                (Color::Texture(path), None) => format!("texture {path}"),
+                (Color::Rgb(rgb), _) => format!("color {}", triple(*rgb)),
+            };
+            write!(
+                f,
+                "  material   {slot}: {color}, roughness {}, metallic {}",
+                short(m.roughness),
+                short(m.metallic)
+            )?;
+            if m.scale != 1.0 {
+                write!(f, ", scale {}", short(m.scale))?;
             }
             writeln!(f)?;
         }

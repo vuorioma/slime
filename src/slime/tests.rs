@@ -36,7 +36,7 @@ fn chosen_values_replace_defaults_by_name() {
         value: 3.,
         default: 0.,
     }];
-    let p = encode_with(source, "myshape", &chosen).unwrap();
+    let p = encode_with(source, "myshape", &chosen, Path::new("")).unwrap();
     assert_eq!(p.ops[0], [TRANSLATE, 0, 3f32.to_bits(), 0]);
     assert_eq!(p.ops[1], [SPHERE, 2f32.to_bits(), 0, 0]);
     // The default stays the file's, so a reset goes back to it.
@@ -46,20 +46,26 @@ fn chosen_values_replace_defaults_by_name() {
 #[test]
 fn any_function_of_the_file_can_be_built() {
     let source = "(defn ball [(r 2)] (sphere :radius r))\n(defn pair [] (union (ball) (box)))";
-    let mut p = encode_with(source, "ball", &[]).unwrap();
+    let mut p = encode_with(source, "ball", &[], Path::new("")).unwrap();
     assert_eq!(p.ops, [[SPHERE, 2f32.to_bits(), 0, 0]]);
     assert_eq!(p.params[0].name, "r");
     // A refresh builds the same function again.
     p.params[0].value = 3.;
     p.refresh().unwrap();
     assert_eq!(p.ops, [[SPHERE, 3f32.to_bits(), 0, 0]]);
-    assert_eq!(encode_with(source, "pair", &[]).unwrap().ops.len(), 3);
-    let err = encode_with(source, "duck", &[]).unwrap_err();
+    assert_eq!(
+        encode_with(source, "pair", &[], Path::new(""))
+            .unwrap()
+            .ops
+            .len(),
+        3
+    );
+    let err = encode_with(source, "duck", &[], Path::new("")).unwrap_err();
     assert!(
         err.contains("(defn duck") && err.contains("ball, pair"),
         "{err}"
     );
-    let err = encode_with("(defn flat [] (circle))", "flat", &[]).unwrap_err();
+    let err = encode_with("(defn flat [] (circle))", "flat", &[], Path::new("")).unwrap_err();
     assert!(err.starts_with("flat returns a profile"), "{err}");
 }
 
@@ -82,7 +88,13 @@ fn defaults_decide_how_an_argument_is_given() {
     assert!(with("(sphere 3)").unwrap_err().contains("by name"));
     assert!(with("(box [1 2 3])").unwrap_err().contains("by name"));
     // Nothing calls the function that is drawn, so it needs every default.
-    let err = encode_with("(defn ball [r] (sphere :radius r))", "ball", &[]).unwrap_err();
+    let err = encode_with(
+        "(defn ball [r] (sphere :radius r))",
+        "ball",
+        &[],
+        Path::new(""),
+    )
+    .unwrap_err();
     assert!(err.contains("parameter r has no default"), "{err}");
 }
 
@@ -500,23 +512,139 @@ fn boxes_follow_each_operation() {
 
 #[test]
 fn paint_marks_a_solid_with_a_material_slot() {
-    let p =
-        encode("(def stone 2) (defn myshape [] (paint stone (translate [1 0 0] (box :size 1))))")
-            .unwrap();
-    assert_eq!(p.ops.last(), Some(&[PAINT, 2f32.to_bits(), 0, 0]));
-    // Paint changes neither the shape nor its box.
-    assert_eq!(p.span, [[0.5, -0.5, -0.5], [1.5, 0.5, 0.5]]);
+    let p = encode(
+        "(def moss (material :color [0.2 0.5 0.1] :roughness 0.9))
+         (def stone (material :color [0.5 0.5 0.5] :metallic 0.25))
+         (defn myshape []
+           (union (paint moss (box)) (paint stone (translate [1 0 0] (box :size 1)))))",
+    )
+    .unwrap();
+    // The interpreter gets the number of the slot: 2 for the second material.
+    assert_eq!(p.ops[p.ops.len() - 2], [PAINT, 2f32.to_bits(), 0, 0]);
     assert!(p.listing().to_string().contains("PAINT 2"));
+    let moss = Material {
+        color: Color::Rgb([0.2, 0.5, 0.1]),
+        roughness: 0.9,
+        ..Material::default()
+    };
+    let stone = Material {
+        color: Color::Rgb([0.5; 3]),
+        metallic: 0.25,
+        ..Material::default()
+    };
+    assert_eq!(p.materials, [Material::default(), moss, stone]);
+    assert!(p
+        .to_string()
+        .contains("material   1: color 0.2 0.5 0.1, roughness 0.9, metallic 0"));
+    // Paint changes neither the shape nor its box.
+    let p = encode("(defn myshape [] (paint (material) (translate [1 0 0] (box :size 1))))");
+    let p = p.unwrap();
+    assert_eq!(p.span, [[0.5, -0.5, -0.5], [1.5, 0.5, 0.5]]);
+    // A material that equals one in use shares its slot, the default too.
+    assert_eq!(p.ops.last(), Some(&[PAINT, 0, 0, 0]));
+    let p = encode(
+        "(defn tile [x] (paint (material :color [1 0 0]) (translate [x 0 0] (box))))
+         (defn myshape [] (union (for [x (range 8)] (tile x))))",
+    );
+    assert_eq!(p.unwrap().materials.len(), 2);
+    let four = "(union (for [i (range 256)] (paint (material :roughness (/ i 600)) (box))))";
     for (body, why) in [
-        ("(paint 4 (box))", "from 0 to 3"),
-        ("(paint -1 (box))", "from 0 to 3"),
-        ("(paint 0.5 (box))", "from 0 to 3"),
-        ("(extrude 1 (paint 1 (circle)))", "needs a solid"),
-        ("(paint (box))", "expected a scalar"),
-        ("(paint 1)", "missing argument"),
+        ("(paint 1 (box))", "not a slot number"),
+        ("(paint [1 0 0] (box))", "needs a material"),
+        ("(extrude 1 (paint (material) (circle)))", "needs a solid"),
+        ("(paint (box))", "needs a material"),
+        ("(paint (material))", "missing argument"),
+        (
+            "(paint (material :color [1 0]) (box))",
+            "color needs [r g b]",
+        ),
+        ("(paint (material :color [1 0 2]) (box))", "from 0 to 1"),
+        ("(paint (material :color \"\") (box))", "empty"),
+        (
+            "(paint (material :roughness 1.5) (box))",
+            "roughness goes from 0 to 1",
+        ),
+        (
+            "(paint (material :metallic -1) (box))",
+            "metallic goes from 0 to 1",
+        ),
+        (
+            "(paint (material :shine 1) (box))",
+            "unexpected argument :shine",
+        ),
+        (
+            "(paint (material :color [1 0 0] :color [0 1 0]) (box))",
+            "duplicate argument :color",
+        ),
+        ("(paint (material [1 0 0]) (box))", "too many positional"),
+        (
+            "(paint (material :color \"missing.png\") (box))",
+            "cannot read the texture",
+        ),
+        (four, "255 materials besides the default"),
+        ("(paint (material :scale 0) (box))", "scale"),
     ] {
         let err = encode(&format!("(defn myshape [] {body})")).unwrap_err();
         assert!(err.contains(why), "{body}: {err}");
     }
     assert!(encode("(defn paint [] (box)) (defn myshape [] (paint))").is_err());
+    assert!(encode("(defn material [] (box)) (defn myshape [] (material))").is_err());
+}
+
+#[test]
+fn array_repeats_a_shape_along_a_step() {
+    let p = encode("(defn myshape [] (array :count 4 :axis [2 0 0] (box :size 1)))").unwrap();
+    // From the first copy to the fourth.
+    assert_eq!(p.span, [[-0.5, -0.5, -0.5], [6.5, 0.5, 0.5]]);
+    // The shape is there twice, whatever the count.
+    let listing = p.listing().to_string();
+    assert_eq!(listing.matches("BOX_HALF_EXTENTS").count(), 2);
+    assert!(listing.contains("ARRAY 4 copies, the nearest"));
+    assert!(listing.contains("ARRAY 4 copies, the second nearest"));
+    let far = encode("(defn myshape [] (array 1000000 [0 3 0] (box :size 1)))").unwrap();
+    assert_eq!(far.ops.len(), p.ops.len());
+    // The fraction of a count is dropped.
+    let p = encode("(defn myshape [] (array 2.9 [2 0 0] (box :size 1)))").unwrap();
+    assert_eq!(p.span[1][0], 2.5);
+    // One copy is the shape itself.
+    let one = encode("(defn myshape [] (array :count 1 :axis [2 0 0] (box :size 1)))").unwrap();
+    assert_eq!(one.ops.len(), 1);
+    // A shape off its origin is as wide as it is, not as far as it reaches.
+    encode("(defn myshape [] (array 3 [1 0 0] (translate [5 0 0] (box :size 1))))").unwrap();
+    // Profiles repeat too, and arrays nest into grids.
+    let grid = "(array 3 [0 0 2] (array 3 [2 0 0] (extrude 1 (array 2 [0.5 0] (circle :r 0.2)))))";
+    let p = encode(&format!("(defn myshape [] {grid})")).unwrap();
+    assert_eq!(p.span, [[-0.2, -0.2, -0.5], [4.7, 0.2, 4.5]]);
+    for (body, why) in [
+        ("(array 0.5 [1 0 0] (box))", "count from 1"),
+        ("(array 2000000 [1 0 0] (box))", "count from 1"),
+        ("(array 2 [0 0 0] (box))", "axis"),
+        ("(array 2 [1 0] (box))", "3 vector components"),
+        ("(array 2 [1 0 0] (box :size 1.5))", "overlap"),
+        ("(array 2 [1 0 0])", "missing argument"),
+    ] {
+        let err = encode(&format!("(defn myshape [] {body})")).unwrap_err();
+        assert!(err.contains(why), "{body}: {err}");
+    }
+}
+
+#[test]
+fn a_string_for_a_color_is_the_path_of_an_image() {
+    let folder = std::env::temp_dir().join(format!("slime-texture-{}", std::process::id()));
+    std::fs::create_dir_all(folder.join("images")).unwrap();
+    // Two pixels: red, then blue.
+    let png = crate::png::bytes(2, 1, &[255, 0, 0, 0, 0, 255]);
+    std::fs::write(folder.join("images/stripes.png"), png).unwrap();
+    let source = "(defn myshape [] (paint (material :color \"images/stripes.png\") (box)))";
+    let p = encode_with(source, "myshape", &[], &folder);
+    std::fs::remove_dir_all(&folder).unwrap();
+    let p = p.unwrap();
+    assert_eq!(
+        p.materials[1].color,
+        Color::Texture("images/stripes.png".into())
+    );
+    let image = p.images[1].as_ref().unwrap();
+    assert_eq!((image.width, image.height), (2, 1));
+    assert_eq!(image.rgba, [255, 0, 0, 255, 0, 0, 255, 255]);
+    assert!(p.to_string().contains("texture images/stripes.png, 2 x 1"));
 }

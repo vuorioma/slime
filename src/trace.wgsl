@@ -1,8 +1,8 @@
 // One instruction = four words: an opcode and three operands.
 @group(0) @binding(0) var<storage, read> code: array<vec4<u32>>;
 struct Frame {
-    // Width, height, 1 to draw a checkerboard of the texture coordinates or
-    // 2 to colour the material slots, number of outlines to draw.
+    // Width, height, 1 to draw a checkerboard of the texture coordinates
+    // instead of the materials, number of outlines to draw.
     view: vec4f,
     // A box around the whole model, on the model's own axes.
     // Centre. w: 1 when the model has a box.
@@ -25,6 +25,20 @@ struct Outline {
     z: vec4f,
 }
 @group(0) @binding(2) var<storage, read> outlines: array<Outline>;
+// What one material is made of.
+struct Material {
+    // Red, green and blue. A textured material is white here. w: the layer
+    // of its image in `images`, or -1 without one.
+    colour: vec4f,
+    // Roughness and metalness, each from 0 to 1, and how many units wide
+    // and high the image is on the surface.
+    finish: vec4f,
+}
+// Every material of the model. PAINT names one by its place in this list.
+@group(0) @binding(4) var<storage, read> materials: array<Material>;
+// The images of the textured materials, all of one size, a layer each.
+@group(0) @binding(5) var images: texture_2d_array<f32>;
+@group(0) @binding(6) var tiling: sampler;
 const STACK_SIZE = 16;
 
 fn operands(op: vec4u) -> vec3f {
@@ -216,34 +230,109 @@ fn blend_uv(a: vec3f, b: vec3f, a_nearer: bool, h: f32) -> vec3f {
     return mix(b, a, other);
 }
 
-// The weights under a smooth union, blended as the places are.
-fn blend_paint(a: vec4f, b: vec4f, a_nearer: bool, h: f32) -> vec4f {
-    let other = 0.5 * h * h;
-    if a_nearer { return mix(a, b, other); }
-    return mix(b, a, other);
+// What a point of the surface is painted with: up to four materials. The
+// first column holds their numbers and the second their weights. An entry
+// without weight is free.
+
+// The weights of a primitive: nothing has painted it.
+const NO_PAINT = mat2x4f(vec4f(0.0), vec4f(0.0));
+
+fn painted_share(paint: mat2x4f) -> f32 {
+    return dot(paint[1], vec4f(1.0));
 }
 
-// Gives the slot the weight that no paint has claimed yet.
-fn painted(weights: vec4f, slot: f32) -> vec4f {
-    let missing = max(1.0 - dot(weights, vec4f(1.0)), 0.0);
-    var out = weights;
-    out[u32(slot)] += missing;
+// Gives a material more weight. A fifth material takes the place of the
+// lightest of the four, or is left out if it is lighter still.
+fn weigh(paint: mat2x4f, material: f32, weight: f32) -> mat2x4f {
+    if weight <= 0.0 { return paint; }
+    var ids = paint[0];
+    var weights = paint[1];
+    var least = 0u;
+    for (var i = 0u; i < 4u; i++) {
+        if weights[i] > 0.0 && ids[i] == material {
+            weights[i] += weight;
+            return mat2x4f(ids, weights);
+        }
+        if weights[i] < weights[least] { least = i; }
+    }
+    if weight > weights[least] {
+        ids[least] = material;
+        weights[least] = weight;
+    }
+    return mat2x4f(ids, weights);
+}
+
+// The paint under a smooth union, blended as the places are. What a fifth
+// material loses goes to the four that stay, so that nothing reads as
+// unpainted that was painted.
+fn blend_paint(a: mat2x4f, b: mat2x4f, a_nearer: bool, h: f32) -> mat2x4f {
+    let other = 0.5 * h * h;
+    var near = a;
+    var far = b;
+    if !a_nearer {
+        near = b;
+        far = a;
+    }
+    let whole = (1.0 - other) * painted_share(near) + other * painted_share(far);
+    var out = mat2x4f(near[0], near[1] * (1.0 - other));
+    var ids = far[0];
+    var weights = far[1];
+    for (var i = 0u; i < 4u; i++) {
+        out = weigh(out, ids[i], weights[i] * other);
+    }
+    let kept = painted_share(out);
+    if kept > 0.0 { out = mat2x4f(out[0], out[1] * (whole / kept)); }
     return out;
 }
 
+// Gives the material the weight that no paint has claimed yet.
+fn painted(paint: mat2x4f, material: f32) -> mat2x4f {
+    return weigh(paint, material, max(1.0 - painted_share(paint), 0.0));
+}
+
 // What surface_at finds: the texture coordinates in place.xy, the distance,
-// and the weight of each material slot. The weights add up to 1.
+// and up to four materials with their weights. The weights add up to 1.
 struct Surface {
     place: vec3f,
     distance: f32,
-    paint: vec4f,
+    paint: mat2x4f,
 }
 
-// A colour for each material slot, mixed by the weights: pale grey, orange,
-// blue and green.
-fn palette(weights: vec4f) -> vec3f {
-    return weights.x * vec3f(0.82, 0.82, 0.8) + weights.y * vec3f(0.95, 0.45, 0.15)
-        + weights.z * vec3f(0.2, 0.5, 0.95) + weights.w * vec3f(0.3, 0.8, 0.35);
+// What the surface is made of there: its materials, mixed by their weights.
+// An image is as many units wide and high as its material's scale says,
+// tiles, and has its top up where v grows.
+fn material_at(surface: Surface) -> Material {
+    let at = vec2f(surface.place.x, -surface.place.y);
+    var ids = surface.paint[0];
+    var weights = surface.paint[1];
+    var colour = vec4f(0.0);
+    var finish = vec4f(0.0);
+    for (var i = 0u; i < 4u; i++) {
+        if weights[i] <= 0.0 { continue; }
+        let material = materials[u32(ids[i])];
+        var own = vec4f(material.colour.rgb, 1.0);
+        if material.colour.w >= 0.0 {
+            own *= textureSampleLevel(images, tiling, at / material.finish.z, i32(material.colour.w), 0.0);
+        }
+        colour += weights[i] * own;
+        finish += weights[i] * material.finish;
+    }
+    let all = max(painted_share(surface.paint), 0.000001);
+    return Material(colour / all, finish / all);
+}
+
+// The colour of a material under the one light. lit is how directly the
+// light falls on it. A rough surface spreads its highlight wide and faint,
+// and a metal gives the highlight its own colour and little else.
+fn finished(material: Material, normal: vec3f, light: vec3f, to_eye: vec3f, lit: f32) -> vec3f {
+    let base = material.colour.rgb;
+    let roughness = clamp(material.finish.x, 0.08, 1.0);
+    let metal = clamp(material.finish.y, 0.0, 1.0);
+    let sharpness = 2.0 / pow(roughness, 4.0) - 2.0 + 0.001;
+    let halfway = normalize(light + to_eye);
+    let glint = pow(max(dot(normal, halfway), 0.0001), sharpness) * (sharpness + 2.0) / 8.0 * lit;
+    let matte = base * (0.065 + 0.935 * lit) * (1.0 - 0.6 * metal);
+    return matte + mix(vec3f(0.04), base, metal) * min(glint, 8.0);
 }
 
 // A checkerboard of eight squares to the unit, tinted red along u and green
@@ -254,8 +343,10 @@ fn checker(uv: vec2f) -> vec3f {
     return mix(0.45, 1.0, odd) * mix(vec3f(1.0), vec3f(fract(uv), 0.4), 0.45);
 }
 
-fn normal_at(p: vec3f) -> vec3f {
-    let e = vec2f(0.0007, 0.0);
+// e is how far apart the samples are. Far from the eye a pixel is wide and
+// positions are coarse, so the samples spread with the distance.
+fn normal_at(p: vec3f, spread: f32) -> vec3f {
+    let e = vec2f(spread, 0.0);
     return normalize(vec3f(
         distance_at(p + e.xyy) - distance_at(p - e.xyy),
         distance_at(p + e.yxy) - distance_at(p - e.yxy),
@@ -285,7 +376,8 @@ fn fs(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
     // March only the part of the ray inside the model's bounding box.
     // The interpreter never runs for a ray that misses it.
     var t = 0.0;
-    var end = 100.0;
+    // How far a ray goes.
+    var end = 4000.0;
     if frame.centre.w > 0.0 {
         // Seen from the box, so that its faces are axis planes.
         let origin = unrotate(eye, frame.angles.xyz) - frame.centre.xyz;
@@ -299,18 +391,23 @@ fn fs(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
         }
     }
     let outline = outline_at(eye, ray);
+    // The boxes are drawn by themselves, without the surface.
+    if frame.view.w > 0.5 { end = -1.0; }
 
     var color = vec3f(0.0);
-    for (var step_idx = 0; step_idx < 96 && t <= end; step_idx++) {
+    for (var step_idx = 0; step_idx < 256 && t <= end; step_idx++) {
         let p = eye + ray * t;
         let d = distance_at(p);
-        if d < 0.00035 {
+        // Near enough to count as a hit: a fraction of a pixel.
+        if d < max(0.00035, 0.00015 * t) {
             let light = orbit(normalize(vec3f(-0.45, 1.0, -0.62)));
-            color = vec3f(0.065 + 0.935 * max(dot(normal_at(p), light), 0.0));
-            if frame.view.z > 1.5 {
-                color *= palette(surface_at(p).paint);
-            } else if frame.view.z > 0.5 {
-                color *= checker(surface_at(p).place.xy);
+            let normal = normal_at(p, max(0.0007, 0.0003 * t));
+            let lit = max(dot(normal, light), 0.0);
+            let surface = surface_at(p);
+            if frame.view.z > 0.5 {
+                color = (0.065 + 0.935 * lit) * checker(surface.place.xy);
+            } else {
+                color = finished(material_at(surface), normal, light, -ray, lit);
             }
             break;
         }

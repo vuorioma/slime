@@ -1,5 +1,5 @@
 use crate::mesh::{Grid, Mesh};
-use crate::slime::{Frame, Program};
+use crate::slime::{Color, Frame, Program};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use wgpu::util::DeviceExt;
@@ -37,16 +37,26 @@ struct Vertex {
     @location(0) position: vec3f,
     @location(1) normal: vec3f,
     @location(2) uv: vec2f,
+    // The numbers of up to four materials, then the weight of each.
+    @location(3) paint0: vec4f,
+    @location(4) paint1: vec4f,
+    // Where this copy of the mesh stands.
+    @location(5) offset: vec3f,
 }
 struct Lit {
     @builtin(position) clip: vec4f,
     @location(0) normal: vec3f,
     @location(1) uv: vec2f,
+    // Every corner of a triangle names the same materials.
+    @location(2) @interpolate(flat) paint0: vec4f,
+    @location(3) world: vec3f,
+    @location(4) paint1: vec4f,
 }
 @vertex
 fn vs_mesh(vertex: Vertex) -> Lit {
     let eye = frame.look_at.xyz + orbit(vec3f(0.0, 0.0, -frame.camera.z));
-    let from_eye = vertex.position - eye;
+    let position = vertex.position + vertex.offset;
+    let from_eye = position - eye;
     // Along the camera's right, up and forward.
     let seen = vec3f(
         dot(from_eye, orbit(vec3f(1.0, 0.0, 0.0))),
@@ -56,11 +66,14 @@ fn vs_mesh(vertex: Vertex) -> Lit {
     // 2.45 is the tracer's focal length, in half the view's shorter side.
     let focal = 2.45 * min(frame.view.x, frame.view.y) / frame.view.xy;
     let near = 0.02;
-    let far = 200.0;
+    let far = 5000.0;
     return Lit(
         vec4f(seen.xy * focal, (seen.z - near) * far / (far - near), seen.z),
         vertex.normal,
-        vertex.uv
+        vertex.uv,
+        vertex.paint0,
+        position,
+        vertex.paint1
     );
 }
 // How bright the light of the tracer makes a surface that faces this way.
@@ -68,8 +81,19 @@ fn shade(normal: vec3f) -> f32 {
     let light = orbit(normalize(vec3f(-0.45, 1.0, -0.62)));
     return 0.065 + 0.935 * max(dot(normalize(normal), light), 0.0);
 }
+// The mesh in its materials, as the tracer draws them.
 @fragment
 fn fs_mesh(lit: Lit) -> @location(0) vec4f {
+    let eye = frame.look_at.xyz + orbit(vec3f(0.0, 0.0, -frame.camera.z));
+    let light = orbit(normalize(vec3f(-0.45, 1.0, -0.62)));
+    let normal = normalize(lit.normal);
+    let material = material_at(Surface(vec3f(lit.uv, 0.0), 0.0, mat2x4f(lit.paint0, lit.paint1)));
+    let lit_by = max(dot(normal, light), 0.0);
+    return vec4f(finished(material, normal, light, normalize(eye - lit.world), lit_by), 1.0);
+}
+// The edges of the wireframe, lit and without a material.
+@fragment
+fn fs_wire(lit: Lit) -> @location(0) vec4f {
     return vec4f(vec3f(shade(lit.normal)), 1.0);
 }
 // The lit mesh under a checkerboard of its texture coordinates.
@@ -88,31 +112,28 @@ fn fs_hide(lit: Lit) -> @location(0) vec4f {
 /// What the viewer shows of the model.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum View {
-    /// The traced distance field.
+    /// The traced distance field in its materials.
     Sdf,
     /// The traced distance field with the bounding boxes over it.
-    SdfBox,
-    /// The mesh as lit triangles.
+    Boxes,
+    /// The mesh as lit triangles in their materials.
     Mesh,
     /// The traced distance field under a checkerboard of its texture
     /// coordinates.
     SdfUv,
-    /// The traced distance field, each material slot in its own colour.
-    SdfPaint,
     /// The edges of the mesh's triangles, hidden where a triangle covers them.
     Wireframe,
     /// The mesh under a checkerboard of its texture coordinates.
     MeshUv,
 }
 
-/// What the tracer draws over the lit surface.
+/// What the tracer draws on the surface.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Overlay {
+    /// The materials: their colours or textures, and their finish.
     None,
-    /// A checkerboard of the texture coordinates.
+    /// A checkerboard of the texture coordinates instead.
     Uv,
-    /// A colour for each material slot.
-    Paint,
 }
 
 impl Overlay {
@@ -122,11 +143,10 @@ impl Overlay {
 }
 
 impl View {
-    pub const ALL: [View; 7] = [
+    pub const ALL: [View; 6] = [
         View::Sdf,
-        View::SdfBox,
+        View::Boxes,
         View::SdfUv,
-        View::SdfPaint,
         View::Mesh,
         View::Wireframe,
         View::MeshUv,
@@ -134,12 +154,11 @@ impl View {
     pub fn name(self) -> &'static str {
         match self {
             View::Sdf => "SDF",
-            View::SdfBox => "SDF + Box",
+            View::Boxes => "Box",
             View::Mesh => "Mesh",
             View::Wireframe => "Wireframe",
             View::MeshUv => "Mesh + UV",
             View::SdfUv => "SDF + UV",
-            View::SdfPaint => "SDF + Material",
         }
     }
     /// Whether the view draws the mesh, and so needs one.
@@ -202,7 +221,7 @@ impl Camera {
     }
     /// Moves nearer for a positive scroll amount and away for a negative one.
     pub fn zoom(&mut self, scroll: f32) {
-        self.distance = (self.distance * (-scroll * 0.002).exp()).clamp(0.05, 80.0);
+        self.distance = (self.distance * (-scroll * 0.002).exp()).clamp(0.05, 3000.0);
     }
     /// Slides the target across the screen so that the model follows the
     /// pointer. `side` is the shorter side of the view, in the same units
@@ -273,14 +292,71 @@ fn depth(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> wgpu::Te
     texture.create_view(&Default::default())
 }
 
+/// The paint of a vertex without any: all of it the default material. Four
+/// numbers of materials, then the weight of each.
+const UNPAINTED: [f32; 8] = [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0];
+
+/// The paint of a vertex: up to four materials and the weight of each.
+type Paint = [(f32, f32); 4];
+
+/// The paint as the interpreter gave it, with the materials that have
+/// weight first, lowest number first, so that two vertices painted with the
+/// same materials name them in the same order.
+fn tidy(found: &[f32; 8]) -> Paint {
+    let mut paint: Paint = std::array::from_fn(|i| (found[i], found[4 + i].max(0.0)));
+    for entry in &mut paint {
+        if entry.1 == 0.0 {
+            entry.0 = f32::MAX;
+        }
+    }
+    paint.sort_by(|a, b| a.0.total_cmp(&b.0));
+    paint.map(|(material, weight)| (if weight > 0.0 { material } else { 0.0 }, weight))
+}
+
+/// The paints of a triangle's corners over one list of materials: the four
+/// that weigh most on the triangle. Each corner keeps its own weights for
+/// them, made to add up to what it had.
+fn shared(corners: [Paint; 3]) -> [Paint; 3] {
+    let mut all: Vec<(f32, f32)> = Vec::new();
+    for (material, weight) in corners.iter().flatten().filter(|(_, weight)| *weight > 0.0) {
+        match all.iter_mut().find(|(known, _)| known == material) {
+            Some(entry) => entry.1 += weight,
+            None => all.push((*material, *weight)),
+        }
+    }
+    all.sort_by(|a, b| b.1.total_cmp(&a.1));
+    all.truncate(4);
+    corners.map(|corner| {
+        let own = |material: f32| {
+            let found = corner.iter().find(|(m, w)| *m == material && *w > 0.0);
+            found.map_or(0.0, |(_, weight)| *weight)
+        };
+        let had: f32 = corner.iter().map(|(_, weight)| weight).sum();
+        let kept: f32 = all.iter().map(|(material, _)| own(*material)).sum();
+        let scale = if kept > 0.0 { had / kept } else { 0.0 };
+        std::array::from_fn(|i| match all.get(i) {
+            Some((material, _)) => (*material, own(*material) * scale),
+            None => (0.0, 0.0),
+        })
+    })
+}
+
 struct MeshBuffers {
     vertices: wgpu::Buffer,
-    /// Three indices for each triangle, and how many there are.
+    /// Three indices for each triangle.
     triangles: wgpu::Buffer,
-    triangle_indices: u32,
-    /// Two indices for each edge of each triangle, and how many there are.
+    /// Two indices for each edge of each triangle.
     edges: wgpu::Buffer,
-    edge_indices: u32,
+    /// Where each copy of each object stands.
+    offsets: wgpu::Buffer,
+    objects: Vec<Drawn>,
+}
+
+/// One object of the mesh: its part of each buffer.
+struct Drawn {
+    triangles: std::ops::Range<u32>,
+    edges: std::ops::Range<u32>,
+    copies: std::ops::Range<u32>,
 }
 
 /// A pipeline that draws the mesh, with the camera bound for it.
@@ -289,12 +365,36 @@ struct MeshPipeline {
     bindings: wgpu::BindGroup,
 }
 
-/// The four pipelines that draw the mesh: lit triangles, triangles in the
-/// background colour, edges, and triangles under a checkerboard.
+/// What a mesh pipeline reads: the camera, and the materials if it draws
+/// them.
+fn mesh_bind(
+    device: &wgpu::Device,
+    pipeline: &wgpu::RenderPipeline,
+    frame: &wgpu::Buffer,
+    materials: Option<&Materials>,
+) -> wgpu::BindGroup {
+    let mut entries = vec![wgpu::BindGroupEntry {
+        binding: 1,
+        resource: frame.as_entire_binding(),
+    }];
+    if let Some(materials) = materials {
+        entries.extend(materials.entries());
+    }
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("Camera"),
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &entries,
+    })
+}
+
+/// The four pipelines that draw the mesh: triangles in their materials,
+/// triangles in the background colour, edges, and triangles under a
+/// checkerboard. Only the first reads the materials.
 fn mesh_pipelines(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
     frame: &wgpu::Buffer,
+    materials: &Materials,
 ) -> [MeshPipeline; 4] {
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Mesh"),
@@ -306,19 +406,13 @@ fn mesh_pipelines(
     [
         ("fs_mesh", triangles, 0, wgpu::CompareFunction::Less),
         ("fs_hide", triangles, 2, wgpu::CompareFunction::Less),
-        ("fs_mesh", lines, 0, wgpu::CompareFunction::LessEqual),
+        ("fs_wire", lines, 0, wgpu::CompareFunction::LessEqual),
         ("fs_uv", triangles, 0, wgpu::CompareFunction::Less),
     ]
     .map(|(fragment, topology, bias, compare)| {
         let pipeline = solid(device, format, &module, fragment, topology, bias, compare);
-        let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Camera"),
-            layout: &pipeline.get_bind_group_layout(0),
-            entries: &[wgpu::BindGroupEntry {
-                binding: 1,
-                resource: frame.as_entire_binding(),
-            }],
-        });
+        let materials = (fragment == "fs_mesh").then_some(materials);
+        let bindings = mesh_bind(device, &pipeline, frame, materials);
         MeshPipeline { pipeline, bindings }
     })
 }
@@ -339,11 +433,18 @@ fn solid(
             module,
             entry_point: Some("vs_mesh"),
             compilation_options: Default::default(),
-            buffers: &[wgpu::VertexBufferLayout {
-                array_stride: 32,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2],
-            }],
+            buffers: &[
+                wgpu::VertexBufferLayout {
+                    array_stride: 64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x4, 4 => Float32x4],
+                },
+                wgpu::VertexBufferLayout {
+                    array_stride: 12,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &wgpu::vertex_attr_array![5 => Float32x3],
+                },
+            ],
         },
         fragment: Some(wgpu::FragmentState {
             module,
@@ -373,24 +474,113 @@ fn solid(
 }
 
 /// Samples the program on a grid over its box and meshes the result, then
-/// asks the interpreter for the texture coordinates at each vertex.
-/// `resolution` is the number of cells along the box's longest side.
+/// asks the interpreter for the texture coordinates and the material weights
+/// at each vertex.
+/// `cell` is the spacing of the grid.
 fn mesh(
     field: &field::Field,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     program: &Program,
-    resolution: u32,
+    cell: f32,
 ) -> Result<Mesh, String> {
     let [low, high] = program.span;
-    let grid = Grid::around(low, high, resolution);
-    let distances = field.distances(device, queue, program, &grid)?;
-    let mut mesh = crate::mesh::surface_nets(&grid, &distances);
-    mesh.uvs = field.uvs(device, queue, program, &mesh.positions)?;
+    let grid = Grid::with_cell(low, high, cell);
+    let mut crossings =
+        |edges: &[[f32; 4]], cell: f32| field.crossings(device, queue, program, edges, cell);
+    let mut mesh = crate::mesh::near_surface(
+        &grid,
+        |origins, spacing, side| field.blocks(device, queue, program, origins, spacing, side),
+        Some(&mut crossings),
+    )?;
+    // What each triangle is made of, asked at its middle. That finds the
+    // borders between materials, which the mesh is cut along.
+    let middles: Vec<[f32; 3]> = mesh
+        .indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|t| {
+            let [a, b, c] = t.map(|i| mesh.positions[i as usize]);
+            [0, 1, 2].map(|i| (a[i] + b[i] + c[i]) / 3.0)
+        })
+        .collect();
+    let about = field.surfaces(device, queue, program, &middles)?;
+    crate::simplify::finish(&mut mesh, &about, cell);
+    // A vertex on a border is asked about a little way into its side.
+    let found = field.surfaces(device, queue, program, &mesh.probes)?;
+    mesh.uvs = found.iter().map(|f| [f[0], f[1]]).collect();
+    // The paint where a vertex is on a blend of materials.
+    for (paint, f) in mesh.paints.iter_mut().zip(&found) {
+        if paint[0].is_nan() {
+            *paint = std::array::from_fn(|i| f[4 + i]);
+        }
+    }
     Ok(mesh)
 }
 
+/// A meshed object of the model and where its copies stand.
+pub type Meshed = (Mesh, Vec<[f32; 3]>);
+
+/// Meshes each object of the program by itself, all on grids of one
+/// spacing. A program that is one object gives one mesh.
+fn pieces(
+    field: &field::Field,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    program: &Program,
+    resolution: u32,
+) -> Result<Vec<Meshed>, String> {
+    // One grid spacing for every object: `resolution` cells along the longest
+    // side of a box around one copy of each.
+    let spans: Vec<[[f32; 3]; 2]> = match program.objects.len() {
+        0 => vec![program.span],
+        _ => program.objects.iter().map(|o| o.program.span).collect(),
+    };
+    let side = |i: usize| {
+        let low = spans.iter().map(|s| s[0][i]).fold(f32::MAX, f32::min);
+        let high = spans.iter().map(|s| s[1][i]).fold(f32::MIN, f32::max);
+        high - low
+    };
+    let longest = (0..3).map(side).fold(1e-6, f32::max);
+    let cell = longest / resolution.clamp(4, crate::mesh::MAX_RESOLUTION) as f32;
+    if program.objects.is_empty() {
+        let whole = mesh(field, device, queue, program, cell)?;
+        return Ok(vec![(whole, vec![[0.0; 3]])]);
+    }
+    let mut pieces = Vec::new();
+    for object in &program.objects {
+        // Before the work of meshing: too many copies is an error.
+        let mut offsets = object.offsets()?;
+        let mut part = mesh(field, device, queue, &object.program, cell)?;
+        // The object turns and scales around the middle of its own box in
+        // another program, not around the model's origin.
+        let [low, high] = object.program.span;
+        let middle: [f32; 3] = std::array::from_fn(|i| (low[i] + high[i]) / 2.0);
+        for at in &mut part.positions {
+            *at = std::array::from_fn(|i| at[i] - middle[i]);
+        }
+        for at in &mut offsets {
+            *at = std::array::from_fn(|i| at[i] + middle[i]);
+        }
+        pieces.push((part, offsets));
+    }
+    Ok(pieces)
+}
+
+/// Meshes the objects of the program without a window.
+pub async fn pieces_headless(
+    program: &Program,
+    resolution: u32,
+) -> Result<Vec<Meshed>, Box<dyn std::error::Error>> {
+    let (_, adapter) = adapter(None).await?;
+    let (device, queue) = adapter.request_device(&Default::default(), None).await?;
+    let field = field::Field::new(&device);
+    Ok(pieces(&field, &device, &queue, program, resolution)?)
+}
+
 /// Meshes the program without a window.
+#[cfg(test)]
 pub async fn mesh_headless(
     program: &Program,
     resolution: u32,
@@ -398,7 +588,15 @@ pub async fn mesh_headless(
     let (_, adapter) = adapter(None).await?;
     let (device, queue) = adapter.request_device(&Default::default(), None).await?;
     let field = field::Field::new(&device);
-    Ok(mesh(&field, &device, &queue, program, resolution)?)
+    let [low, high] = program.span;
+    let longest = (0..3).map(|i| high[i] - low[i]).fold(1e-6, f32::max);
+    Ok(mesh(
+        &field,
+        &device,
+        &queue,
+        program,
+        longest / resolution as f32,
+    )?)
 }
 
 struct Picture {
@@ -467,12 +665,14 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let bindings = bind(&device, &pipeline, &frame, program);
+        let materials = Materials::new(&device, &queue, program);
+        let bindings = bind(&device, &pipeline, &frame, program, &materials);
         let gui = egui_wgpu::Renderer::new(&device, config.format, None, 1, false);
         let show = fullscreen(&device, config.format, SHOW, "Show the picture");
         let picture = picture(&device, &config, &show);
         let field = field::Field::new(&device);
-        let [solid, hide, wire, checked] = mesh_pipelines(&device, config.format, &frame);
+        let [solid, hide, wire, checked] =
+            mesh_pipelines(&device, config.format, &frame, &materials);
         let depth = depth(&device, &config);
 
         Ok(Self {
@@ -500,7 +700,20 @@ impl Renderer {
     }
 
     pub fn replace_program(&mut self, program: &Program) {
-        self.bindings = bind(&self.device, &self.pipeline, &self.frame, program);
+        let materials = Materials::new(&self.device, &self.queue, program);
+        self.bindings = bind(
+            &self.device,
+            &self.pipeline,
+            &self.frame,
+            program,
+            &materials,
+        );
+        self.solid.bindings = mesh_bind(
+            &self.device,
+            &self.solid.pipeline,
+            &self.frame,
+            Some(&materials),
+        );
         self.traced = None;
     }
 
@@ -515,66 +728,26 @@ impl Renderer {
         }
     }
 
-    /// Meshes the program. `resolution` is the number of cells along the
-    /// longest side of the model's box.
-    pub fn mesh(&self, program: &Program, resolution: u32) -> Result<Mesh, String> {
-        mesh(&self.field, &self.device, &self.queue, program, resolution)
+    /// Meshes each object of the program by itself, for the mesh view and
+    /// for an export. `resolution` is the number of cells along the longest
+    /// side of a box around one copy of each object.
+    pub fn pieces(&self, program: &Program, resolution: u32) -> Result<Vec<Meshed>, String> {
+        pieces(&self.field, &self.device, &self.queue, program, resolution)
     }
 
-    /// Makes this the mesh that the mesh view draws.
-    pub fn show_mesh(&mut self, mesh: &Mesh) {
-        // Position, normal and texture coordinates: eight numbers a vertex.
-        let mut both = Vec::with_capacity(mesh.positions.len() * 8);
-        for (i, (p, n)) in mesh.positions.iter().zip(&mesh.normals).enumerate() {
-            both.extend(p);
-            both.extend(n);
-            both.extend(mesh.uvs.get(i).copied().unwrap_or_default());
-        }
-        let both: Vec<f32> = both;
-        let buffer = |label, contents: &[u8], usage| {
-            self.device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some(label),
-                    contents,
-                    usage,
-                })
-        };
-        let edges: Vec<u32> = mesh
-            .indices
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .flat_map(|t| [t[0], t[1], t[1], t[2], t[2], t[0]])
-            .collect();
-        self.mesh = (!mesh.indices.is_empty()).then(|| MeshBuffers {
-            vertices: buffer(
-                "Mesh vertices",
-                bytemuck::cast_slice(&both),
-                wgpu::BufferUsages::VERTEX,
-            ),
-            triangles: buffer(
-                "Mesh triangles",
-                bytemuck::cast_slice(&mesh.indices),
-                wgpu::BufferUsages::INDEX,
-            ),
-            triangle_indices: mesh.indices.len() as u32,
-            edges: buffer(
-                "Mesh edges",
-                bytemuck::cast_slice(&edges),
-                wgpu::BufferUsages::INDEX,
-            ),
-            edge_indices: edges.len() as u32,
-        });
+    /// Makes these the objects that the mesh view draws: each mesh once for
+    /// every place that a copy of it stands.
+    pub fn show_meshes(&mut self, meshed: &[Meshed]) {
+        self.mesh = mesh_buffers(&self.device, meshed);
     }
 
     /// Says what the next picture should show. Returns whether that differs
     /// from the picture there is, so that `draw` will trace.
     pub fn update(&mut self, program: &Program, view: View, camera: &Camera) -> bool {
         let (width, height) = (self.config.width, self.config.height);
-        let mut frame = program.frame(width, height, view == View::SdfBox);
+        let mut frame = program.frame(width, height, view == View::Boxes);
         let overlay = match view {
             View::SdfUv => Overlay::Uv,
-            View::SdfPaint => Overlay::Paint,
             _ => Overlay::None,
         };
         overlay.write(&mut frame);
@@ -617,45 +790,14 @@ impl Renderer {
         let as_mesh = view_mode.meshed();
         let tracing = !as_mesh && self.traced.is_none();
         if as_mesh {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Mesh"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.depth,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Discard,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-            });
-            if let Some(mesh) = &self.mesh {
-                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-                let filled = match view_mode {
-                    View::Wireframe => &self.hide,
-                    View::MeshUv => &self.checked,
-                    _ => &self.solid,
-                };
-                pass.set_pipeline(&filled.pipeline);
-                pass.set_bind_group(0, &filled.bindings, &[]);
-                pass.set_index_buffer(mesh.triangles.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..mesh.triangle_indices, 0, 0..1);
-                if view_mode == View::Wireframe {
-                    pass.set_pipeline(&self.wire.pipeline);
-                    pass.set_bind_group(0, &self.wire.bindings, &[]);
-                    pass.set_index_buffer(mesh.edges.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..mesh.edge_indices, 0, 0..1);
-                }
-            }
+            let filled = match view_mode {
+                View::Wireframe => &self.hide,
+                View::MeshUv => &self.checked,
+                _ => &self.solid,
+            };
+            let wire = (view_mode == View::Wireframe).then_some(&self.wire);
+            let mesh = self.mesh.as_ref();
+            draw_meshes(&mut encoder, &view, &self.depth, mesh, filled, wire);
         } else {
             if tracing {
                 paint(
@@ -810,15 +952,143 @@ pub struct Image {
     pub rgb: Vec<u8>,
 }
 
+/// The objects on the GPU, for drawing: each mesh once for every place that
+/// a copy of it stands. None without triangles.
+fn mesh_buffers(device: &wgpu::Device, meshed: &[Meshed]) -> Option<MeshBuffers> {
+    // Position, normal, texture coordinates and paint: sixteen numbers a
+    // vertex.
+    let mut both: Vec<f32> = Vec::new();
+    let mut triangles: Vec<u32> = Vec::new();
+    let mut edges: Vec<u32> = Vec::new();
+    let mut offsets: Vec<[f32; 3]> = Vec::new();
+    let mut objects = Vec::new();
+    for (mesh, places) in meshed {
+        let first = (both.len() / 16) as u32;
+        let starts = (
+            triangles.len() as u32,
+            edges.len() as u32,
+            offsets.len() as u32,
+        );
+        let vertex = |both: &mut Vec<f32>, i: usize, paint: Paint| {
+            both.extend(mesh.positions[i]);
+            both.extend(mesh.normals[i]);
+            both.extend(mesh.uvs.get(i).copied().unwrap_or_default());
+            both.extend(paint.map(|(material, _)| material));
+            both.extend(paint.map(|(_, weight)| weight));
+        };
+        let paints: Vec<Paint> = (0..mesh.positions.len())
+            .map(|i| tidy(mesh.paints.get(i).unwrap_or(&UNPAINTED)))
+            .collect();
+        for (i, paint) in paints.iter().enumerate() {
+            vertex(&mut both, i, *paint);
+        }
+        // The numbers of the materials cannot be mixed across a
+        // triangle, only their weights. A triangle whose corners are
+        // painted with different materials gets corners of its own,
+        // which all name the same materials in the same order.
+        for corners in mesh.indices.as_chunks::<3>().0 {
+            let [a, b, c] = corners.map(|i| paints[i as usize]);
+            let named = |paint: Paint| paint.map(|(material, weight)| (material, weight > 0.0));
+            if named(a) == named(b) && named(b) == named(c) {
+                triangles.extend(corners.map(|i| first + i));
+                continue;
+            }
+            for (corner, paint) in corners.iter().zip(shared([a, b, c])) {
+                triangles.push((both.len() / 16) as u32);
+                vertex(&mut both, *corner as usize, paint);
+            }
+        }
+        for t in mesh.indices.as_chunks::<3>().0 {
+            edges.extend([t[0], t[1], t[1], t[2], t[2], t[0]].map(|i| first + i));
+        }
+        offsets.extend(places);
+        objects.push(Drawn {
+            triangles: starts.0..triangles.len() as u32,
+            edges: starts.1..edges.len() as u32,
+            copies: starts.2..offsets.len() as u32,
+        });
+    }
+    let buffer = |label, contents: &[u8], usage| {
+        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some(label),
+            contents,
+            usage,
+        })
+    };
+    let vertex = wgpu::BufferUsages::VERTEX;
+    let index = wgpu::BufferUsages::INDEX;
+    (!triangles.is_empty()).then(|| MeshBuffers {
+        vertices: buffer("Mesh vertices", bytemuck::cast_slice(&both), vertex),
+        triangles: buffer("Mesh triangles", bytemuck::cast_slice(&triangles), index),
+        edges: buffer("Mesh edges", bytemuck::cast_slice(&edges), index),
+        offsets: buffer("Mesh copies", bytemuck::cast_slice(&offsets), vertex),
+        objects,
+    })
+}
+
+/// Draws the objects with a mesh pipeline, over black.
+fn draw_meshes(
+    encoder: &mut wgpu::CommandEncoder,
+    view: &wgpu::TextureView,
+    depth: &wgpu::TextureView,
+    mesh: Option<&MeshBuffers>,
+    filled: &MeshPipeline,
+    wire: Option<&MeshPipeline>,
+) {
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("Mesh"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: depth,
+            depth_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Clear(1.0),
+                store: wgpu::StoreOp::Discard,
+            }),
+            stencil_ops: None,
+        }),
+        timestamp_writes: None,
+        occlusion_query_set: None,
+    });
+    let Some(mesh) = mesh else {
+        return;
+    };
+    pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+    pass.set_vertex_buffer(1, mesh.offsets.slice(..));
+    pass.set_pipeline(&filled.pipeline);
+    pass.set_bind_group(0, &filled.bindings, &[]);
+    pass.set_index_buffer(mesh.triangles.slice(..), wgpu::IndexFormat::Uint32);
+    for object in &mesh.objects {
+        pass.draw_indexed(object.triangles.clone(), 0, object.copies.clone());
+    }
+    if let Some(wire) = wire {
+        pass.set_pipeline(&wire.pipeline);
+        pass.set_bind_group(0, &wire.bindings, &[]);
+        pass.set_index_buffer(mesh.edges.slice(..), wgpu::IndexFormat::Uint32);
+        for object in &mesh.objects {
+            pass.draw_indexed(object.edges.clone(), 0, object.copies.clone());
+        }
+    }
+}
+
 /// Draws the program without a window. Given a camera, the image is the one
 /// view from it. Without one, the image holds four views in a two-by-two
 /// grid, with the camera a quarter turn further around the Y axis in each:
-/// front and right on top, back and left below.
+/// front and right on top, back and left below. With `meshed` the image
+/// shows the mesh of that resolution instead of the traced surface, and
+/// the edges of its triangles if the flag is set.
 pub async fn render(
     program: &Program,
     show_bounds: bool,
     overlay: Overlay,
     camera: Option<Camera>,
+    meshed: Option<(u32, bool)>,
 ) -> Result<Image, Box<dyn std::error::Error>> {
     // The image has the same size either way.
     let (cameras, across, size) = match camera {
@@ -841,7 +1111,8 @@ pub async fn render(
         usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
-    let bindings = bind(&device, &pipeline, &frame, program);
+    let materials = Materials::new(&device, &queue, program);
+    let bindings = bind(&device, &pipeline, &frame, program, &materials);
     let extent = wgpu::Extent3d {
         width: size,
         height: size,
@@ -859,6 +1130,29 @@ pub async fn render(
     });
     let view = texture.create_view(&Default::default());
 
+    let mesh = match meshed {
+        Some((resolution, wire)) => {
+            let field = field::Field::new(&device);
+            let pieces = pieces(&field, &device, &queue, program, resolution)?;
+            let [solid, hide, edges, _] = mesh_pipelines(&device, format, &frame, &materials);
+            let depth = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("Preview depth"),
+                size: extent,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: DEPTH,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            });
+            let depth = depth.create_view(&Default::default());
+            let buffers = mesh_buffers(&device, &pieces);
+            let filled = if wire { hide } else { solid };
+            Some((buffers, depth, filled, wire.then_some(edges)))
+        }
+        None => None,
+    };
+
     let (sender, mapped) = std::sync::mpsc::channel();
     let mut tiles = Vec::new();
     for camera in &cameras {
@@ -873,7 +1167,13 @@ pub async fn render(
             mapped_at_creation: false,
         });
         let mut encoder = device.create_command_encoder(&Default::default());
-        paint(&mut encoder, &view, &pipeline, &bindings);
+        match &mesh {
+            Some((buffers, depth, filled, wire)) => {
+                let (buffers, wire) = (buffers.as_ref(), wire.as_ref());
+                draw_meshes(&mut encoder, &view, depth, buffers, filled, wire);
+            }
+            None => paint(&mut encoder, &view, &pipeline, &bindings),
+        }
         encoder.copy_texture_to_buffer(
             texture.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
@@ -920,11 +1220,152 @@ pub async fn render(
     })
 }
 
+/// Each material as the tracer reads it: red, green, blue and the layer of
+/// its image, or -1 without one; then roughness, metalness, the scale of the
+/// image and an unused number.
+fn material_data(program: &Program) -> Vec<[[f32; 4]; 2]> {
+    let mut layer = -1.0;
+    let mut data = Vec::new();
+    for (material, image) in program.materials.iter().zip(&program.images) {
+        // An image gives the colour by itself.
+        let (rgb, layer) = match (&material.color, image) {
+            (Color::Texture(_), Some(_)) => {
+                layer += 1.0;
+                ([1.0; 3], layer)
+            }
+            (Color::Rgb(rgb), _) => (*rgb, -1.0),
+            (Color::Texture(_), None) => ([1.0; 3], -1.0),
+        };
+        data.push([
+            [rgb[0], rgb[1], rgb[2], layer],
+            [material.roughness, material.metallic, material.scale, 0.0],
+        ]);
+    }
+    data
+}
+
+/// The side of every layer of the image array, in pixels. The layers of an
+/// array are all one size, so each image is brought to this one.
+const IMAGE_SIDE: u32 = 1024;
+
+/// The image at IMAGE_SIDE by IMAGE_SIDE pixels. A larger image is averaged
+/// down and a smaller one repeats its pixels.
+fn resized(image: &crate::texture::Image) -> Vec<u8> {
+    let side = IMAGE_SIDE as usize;
+    let (width, height) = (image.width as usize, image.height as usize);
+    if (width, height) == (side, side) {
+        return image.rgba.clone();
+    }
+    // The source pixels that one pixel of the result covers along an axis.
+    let covered = |at: usize, length: usize| {
+        let from = at * length / side;
+        from..((at + 1) * length / side).max(from + 1).min(length)
+    };
+    let mut out = Vec::with_capacity(side * side * 4);
+    for y in 0..side {
+        for x in 0..side {
+            let mut sum = [0u32; 4];
+            let mut count = 0;
+            for row in covered(y, height) {
+                for column in covered(x, width) {
+                    let at = (row * width + column) * 4;
+                    for (total, byte) in sum.iter_mut().zip(&image.rgba[at..at + 4]) {
+                        *total += *byte as u32;
+                    }
+                    count += 1;
+                }
+            }
+            out.extend(sum.map(|total| (total / count.max(1)) as u8));
+        }
+    }
+    out
+}
+
+/// The materials of a program on the GPU, for the tracer and the mesh.
+struct Materials {
+    data: wgpu::Buffer,
+    images: wgpu::TextureView,
+    tiling: wgpu::Sampler,
+}
+
+impl Materials {
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue, program: &Program) -> Self {
+        let data = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Materials"),
+            contents: bytemuck::cast_slice(&material_data(program)),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        // A layer for each image, in the order of material_data. An array
+        // cannot be empty, so without images there is one unused layer.
+        let mut pixels = Vec::new();
+        for image in program.images.iter().flatten() {
+            pixels.extend(resized(image));
+        }
+        let layer = (IMAGE_SIDE * IMAGE_SIDE * 4) as usize;
+        pixels.resize(pixels.len().max(layer), 255);
+        let texture = device.create_texture_with_data(
+            queue,
+            &wgpu::TextureDescriptor {
+                label: Some("Material images"),
+                size: wgpu::Extent3d {
+                    width: IMAGE_SIDE,
+                    height: IMAGE_SIDE,
+                    depth_or_array_layers: (pixels.len() / layer) as u32,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            &pixels,
+        );
+        let images = texture.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        let tiling = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Material images"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        Self {
+            data,
+            images,
+            tiling,
+        }
+    }
+
+    /// Bindings 4 to 6 of trace.wgsl.
+    fn entries(&self) -> Vec<wgpu::BindGroupEntry<'_>> {
+        vec![
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: self.data.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::TextureView(&self.images),
+            },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: wgpu::BindingResource::Sampler(&self.tiling),
+            },
+        ]
+    }
+}
+
 fn bind(
     device: &wgpu::Device,
     pipeline: &wgpu::RenderPipeline,
     frame: &wgpu::Buffer,
     program: &Program,
+    materials: &Materials,
 ) -> wgpu::BindGroup {
     let code = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("Slime instructions"),
@@ -943,23 +1384,17 @@ fn bind(
         }),
         usage: wgpu::BufferUsages::STORAGE,
     });
+    let mut entries = materials.entries();
+    for (binding, buffer) in [&code, frame, &outlines].into_iter().enumerate() {
+        entries.push(wgpu::BindGroupEntry {
+            binding: binding as u32,
+            resource: buffer.as_entire_binding(),
+        });
+    }
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Slime program"),
         layout: &pipeline.get_bind_group_layout(0),
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: code.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: frame.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: outlines.as_entire_binding(),
-            },
-        ],
+        entries: &entries,
     })
 }
 

@@ -7,9 +7,11 @@ mod syntax;
 #[cfg(test)]
 mod tests;
 
+use crate::texture::Image;
 use bounds::{Aabb, Placement};
 pub use params::Frame;
 pub use params::Parameter;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 type Result<T> = std::result::Result<T, String>;
@@ -41,10 +43,50 @@ const CENTRE: u32 = 23;
 const HALF_SIZE: u32 = 24;
 /// Follows the profile of a REVOLVE, to finish its texture coordinates.
 const REVOLVED: u32 = 25;
-/// Gives a material slot the weight that no paint inside has claimed.
+/// Gives a material the weight that no paint inside has claimed.
 const PAINT: u32 = 26;
-/// How many material slots there are.
-pub const SLOTS: usize = 4;
+/// How many materials a model can have, the default one included. `paint`
+/// turns every material into its number in the list, and the interpreter
+/// keeps the four that weigh most at each point of the surface.
+pub const MAX_MATERIALS: usize = 256;
+/// Folds space onto one copy of what follows: the count, 0 for the nearest
+/// copy or 1 for the second nearest, and where the shape's middle is along
+/// the step, in steps. A STEP follows it.
+const ARRAY: u32 = 27;
+/// The vector from one copy of an ARRAY to the next.
+const STEP: u32 = 28;
+
+/// What a painted surface is made of.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Material {
+    pub color: Color,
+    /// From 0, a mirror, to 1, matte.
+    pub roughness: f32,
+    /// From 0, not a metal, to 1, a metal.
+    pub metallic: f32,
+    /// How many units wide and high the image of a texture is.
+    pub scale: f32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Color {
+    /// Red, green and blue from 0 to 1.
+    Rgb([f32; 3]),
+    /// The path of an image, from the folder of the .slime file.
+    Texture(String),
+}
+
+/// The material of what nothing painted: slot 0.
+impl Default for Material {
+    fn default() -> Self {
+        Self {
+            color: Color::Rgb([0.8; 3]),
+            roughness: 0.5,
+            metallic: 0.0,
+            scale: 1.0,
+        }
+    }
+}
 /// A run of records shorter than this is cheaper to execute than to test.
 const MIN_SKIPPED: usize = 8;
 /// A rotation gets its own test when the box around the turned shape
@@ -55,7 +97,7 @@ const LOOSE: f32 = 1.5;
 pub static CULL: AtomicBool = AtomicBool::new(true);
 const STACK_SIZE: usize = 16;
 const MAX_NESTING: usize = 96;
-const MAX_WORDS: usize = 65536;
+const MAX_WORDS: usize = 1 << 20;
 /// The most boxes that the viewer draws.
 const MAX_OUTLINES: usize = 256;
 
@@ -77,9 +119,116 @@ pub struct Program {
     /// The lowest and highest corner of a box around the model on the
     /// world's axes. Meshing samples this box.
     pub span: [[f32; 3]; 2],
+    /// Every material that the model uses. PAINT names one by its place
+    /// here. The first is the default material, for what nothing painted.
+    pub materials: Vec<Material>,
+    /// The image of each material that has a texture for its colour.
+    pub images: Vec<Option<Image>>,
+    /// The parts that an export writes as objects of their own. Empty when
+    /// the model is one object.
+    pub objects: Vec<Object>,
     /// The name of the function that was built.
     pub entry: String,
     source: String,
+    /// Where the paths of textures start: the folder of the source file.
+    folder: PathBuf,
+}
+
+/// A part of the model that stands by itself: an operand of the model's
+/// outermost union, or what an array repeats.
+#[derive(Debug)]
+pub struct Object {
+    /// The part where its first copy stands. Only what meshing needs of a
+    /// program is filled in.
+    pub program: Program,
+    /// The rows of an array around the part, outermost last: how many
+    /// copies, and the step from one to the next in the world.
+    pub rows: Vec<(u32, [f32; 3])>,
+}
+
+/// The most copies of one object that an export writes.
+const MAX_COPIES: usize = 100_000;
+
+impl Object {
+    /// Where each copy stands, from the first.
+    pub fn offsets(&self) -> Result<Vec<[f32; 3]>> {
+        let copies: usize = self.rows.iter().map(|(count, _)| *count as usize).product();
+        if copies > MAX_COPIES {
+            return Err(format!(
+                "an array makes {copies} copies, and an export holds {MAX_COPIES} of one object"
+            ));
+        }
+        let mut offsets = vec![[0.0; 3]];
+        for (count, step) in &self.rows {
+            let row = |k: u32| step.map(|x| x * k as f32);
+            let at =
+                |from: &[f32; 3], by: [f32; 3]| [from[0] + by[0], from[1] + by[1], from[2] + by[2]];
+            offsets = (0..*count)
+                .flat_map(|k| offsets.iter().map(move |from| at(from, row(k))))
+                .collect();
+        }
+        Ok(offsets)
+    }
+}
+
+/// A part on its way to becoming an Object.
+struct Part {
+    shape: Shape,
+    rows: Vec<(u32, [f32; 3])>,
+}
+
+/// Splits a solid into the parts that stand by themselves. Moving, turning,
+/// scaling and painting a union is the same as doing it to each operand, and
+/// an array is its shape in a row, so the split looks through those for the
+/// outermost union and takes its operands. `whole` says no union has been
+/// split yet: the operands of the one that is split stay whole.
+fn split(shape: &Shape, whole: bool) -> Result<Vec<Part>> {
+    let number = |op: &Instruction| [1, 2, 3].map(|i| f32::from_bits(op[i]));
+    let rewrap = |inner: Vec<Part>, kind: &dyn Fn(Shape) -> Kind| -> Result<Vec<Part>> {
+        let wrapped = |part: Part| {
+            Ok(Part {
+                shape: Node::new(shape.dim, shape.radius, kind(part.shape))?,
+                rows: part.rows,
+            })
+        };
+        inner.into_iter().map(wrapped).collect()
+    };
+    match &shape.kind {
+        Kind::Fold(op, operands) if op[0] == UNION && whole => {
+            let mut parts = Vec::new();
+            for operand in operands {
+                parts.extend(split(operand, false)?);
+            }
+            Ok(parts)
+        }
+        Kind::Transform(op, child) if matches!(op[0], TRANSLATE | ROTATE | SCALE) => {
+            let mut parts = rewrap(split(child, whole)?, &|s| Kind::Transform(*op, s))?;
+            // A step inside the transform, as the world has it.
+            for (_, step) in parts.iter_mut().flat_map(|part| &mut part.rows) {
+                *step = match op[0] {
+                    ROTATE => bounds::rotated(*step, number(op)),
+                    SCALE => step.map(|x| x * number(op)[0]),
+                    _ => *step,
+                };
+            }
+            Ok(parts)
+        }
+        Kind::Modifier(op, child) if op[0] == PAINT => {
+            rewrap(split(child, whole)?, &|s| Kind::Modifier(*op, s))
+        }
+        Kind::Array(fold, step, child) if shape.dim == 3 => {
+            let mut parts = split(child, whole)?;
+            for part in &mut parts {
+                part.rows
+                    .push((f32::from_bits(fold[1]) as u32, number(step)));
+            }
+            Ok(parts)
+        }
+        _ => Ok(vec![Part {
+            shape: shape.clone(),
+            rows: Vec::new(),
+        }]),
+    }
 }
 
 /// The box that the sphere tracer clips rays to.
@@ -111,7 +260,7 @@ impl Program {
     /// Encodes the source again with the parameters' current values. On an
     /// error the program is left as it was.
     pub fn refresh(&mut self) -> Result<()> {
-        *self = build(&self.source, &self.entry, &self.params)?;
+        *self = build(&self.source, &self.entry, &self.params, &self.folder)?;
         Ok(())
     }
 }
@@ -133,6 +282,8 @@ enum Kind {
     Transform(Instruction, Shape),
     Modifier(Instruction, Shape),
     Extrude(Instruction, Shape),
+    /// Copies in a row: the ARRAY and STEP records, and the shape.
+    Array(Instruction, Instruction, Shape),
     Fold(Instruction, Vec<Shape>),
 }
 
@@ -152,6 +303,7 @@ impl Node {
         let depth = match &kind {
             Kind::Leaf(_) | Kind::Polygon(_) => 0,
             Kind::Transform(_, s) | Kind::Modifier(_, s) | Kind::Extrude(_, s) => s.depth + 1,
+            Kind::Array(_, _, s) => s.depth + 1,
             Kind::Fold(_, ss) => 1 + ss.iter().map(|s| s.depth).max().unwrap_or(0),
         };
         if depth > MAX_NESTING {
@@ -187,7 +339,8 @@ impl Node {
                     s.outline(at, level, out)
                 }
             }
-            Kind::Modifier(_, s) => s.outline(at, level, out),
+            // The boxes of the first copy.
+            Kind::Modifier(_, s) | Kind::Array(_, _, s) => s.outline(at, level, out),
             // Profiles are flat and their boxes have no depth to draw.
             Kind::Leaf(_) | Kind::Polygon(_) | Kind::Extrude(..) => {}
         }
@@ -264,6 +417,27 @@ impl Node {
                 child.emit(ops, preserve, false)?;
                 ops.push(*op);
             }
+            Kind::Array(fold, step, child) => {
+                // The nearest surface is on the copy the sample is nearest
+                // to or on the next one, so the shape is measured in those
+                // two and no others, however many copies there are.
+                if f32::from_bits(fold[1]) < 1.5 {
+                    return child.emit(ops, preserve, false);
+                }
+                ops.push(simple(PUSH_POSITION));
+                ops.extend([*fold, *step]);
+                child.emit(ops, false, false)?;
+                ops.push(simple(POP_POSITION));
+                if preserve {
+                    ops.push(simple(PUSH_POSITION))
+                }
+                ops.extend([[fold[0], fold[1], 1f32.to_bits(), fold[3]], *step]);
+                child.emit(ops, false, false)?;
+                ops.push(simple(UNION));
+                if preserve {
+                    ops.push(simple(POP_POSITION))
+                }
+            }
             Kind::Extrude(slab, child) => {
                 // Sample Z before any local profile transforms can change the point.
                 ops.push(*slab);
@@ -310,7 +484,7 @@ fn stack_depths(ops: &[Instruction]) -> Result<(usize, usize)> {
             BOX | SPHERE | CIRCLE | RECTANGLE | POLYGON | SLAB => d += 1,
             UNION | INTERSECTION | DIFFERENCE | SMOOTH | EXTRUDE if d >= 2 => d -= 1,
             OFFSET | SHELL | SCALE_DISTANCE | REVOLVED | PAINT if d > 0 => {}
-            ROTATE | TRANSLATE | SCALE | REVOLVE | VERTEX | CENTRE | HALF_SIZE => {}
+            ROTATE | TRANSLATE | SCALE | REVOLVE | VERTEX | CENTRE | HALF_SIZE | ARRAY | STEP => {}
             // SKIP reads the distance below it and jumps over a balanced run.
             SKIP if d > 0 => {}
             _ => return Err("invalid instruction or stack underflow".into()),
@@ -332,19 +506,29 @@ fn stack_depths(ops: &[Instruction]) -> Result<(usize, usize)> {
 /// Tests call their entry function `myshape`.
 #[cfg(test)]
 pub fn encode(source: &str) -> Result<Program> {
-    build(source, "myshape", &[])
+    build(source, "myshape", &[], Path::new(""))
 }
 
 /// Encodes the solid that the function named `entry` returns. A parameter
 /// of that function takes its value from the one in `chosen` that has its
-/// name, if there is one.
-pub fn encode_with(source: &str, entry: &str, chosen: &[Parameter]) -> Result<Program> {
-    build(source, entry, chosen)
+/// name, if there is one. The paths of textures start at `folder`.
+pub fn encode_with(
+    source: &str,
+    entry: &str,
+    chosen: &[Parameter],
+    folder: &Path,
+) -> Result<Program> {
+    build(source, entry, chosen, folder)
 }
 
-fn build(source: &str, entry: &str, chosen: &[Parameter]) -> Result<Program> {
+fn build(source: &str, entry: &str, chosen: &[Parameter], folder: &Path) -> Result<Program> {
     let forms = syntax::parse(source)?;
-    let (shape, params) = eval::construct(&forms, entry, chosen)?;
+    let (shape, params, materials) = eval::construct(&forms, entry, chosen)?;
+    let image = |material: &Material| match &material.color {
+        Color::Texture(path) => crate::texture::read(&folder.join(path)).map(Some),
+        Color::Rgb(_) => Ok(None),
+    };
+    let images = materials.iter().map(image).collect::<Result<Vec<_>>>()?;
     if shape.dim != 3 {
         return Err(format!(
             "{entry} returns a profile. Use extrude or revolve to make a solid"
@@ -353,6 +537,34 @@ fn build(source: &str, entry: &str, chosen: &[Parameter]) -> Result<Program> {
     let mut ops = Vec::new();
     shape.emit(&mut ops, false, false)?;
     let (positions, distances) = stack_depths(&ops)?;
+    let mut objects = Vec::new();
+    let parts = split(&shape, true)?;
+    if parts.len() > 1 || parts.iter().any(|part| !part.rows.is_empty()) {
+        for part in parts {
+            let mut ops = Vec::new();
+            part.shape.emit(&mut ops, false, false)?;
+            let (positions, distances) = stack_depths(&ops)?;
+            let program = Program {
+                ops,
+                positions,
+                distances,
+                bound: None,
+                outlines: Vec::new(),
+                params: Vec::new(),
+                span: [part.shape.bound.min, part.shape.bound.max],
+                materials: Vec::new(),
+                images: Vec::new(),
+                objects: Vec::new(),
+                entry: entry.to_owned(),
+                source: String::new(),
+                folder: PathBuf::new(),
+            };
+            objects.push(Object {
+                program,
+                rows: part.rows,
+            });
+        }
+    }
     let cull = CULL.load(Ordering::Relaxed);
     // Under a rotation of the whole model, the box of what is turned fits
     // better than a box around the turned shape.
@@ -384,7 +596,11 @@ fn build(source: &str, entry: &str, chosen: &[Parameter]) -> Result<Program> {
         outlines,
         params,
         span: [shape.bound.min, shape.bound.max],
+        materials,
+        images,
+        objects,
         entry: entry.to_owned(),
         source: source.to_owned(),
+        folder: folder.to_owned(),
     })
 }

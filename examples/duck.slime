@@ -1,9 +1,14 @@
 ; A rubber duck built only from boxes. It faces +x.
 (defn part [size at] (translate at (box :size size)))
 
+(def rubber (material :color [1 0.72 0.05] :roughness 0.35))
+(def bill (material :color [0.95 0.3 0.05] :roughness 0.4))
+(def pupil (material :color [0.02 0.02 0.02] :roughness 0.15))
+
 (defn duck [(tail 0.5) (beak 0.4)]
   (translate [-0.1 0 0]
-    (union
+    ; rubber is the outer paint, so it colours what bill and pupil leave
+    (paint rubber (union
       ; body: a wide hull on a narrower keel, with a raised chest
       (part [1.7 0.7 1.1] [0 -0.35 0])
       (part [1.4 0.2 0.8] [0 -0.78 0])
@@ -25,9 +30,10 @@
       (part [0.85 0.8 0.85] [0.6 0.6 0])
       (part [0.65 0.12 0.65] [0.6 1.04 0])
       ; beak: upper and lower bill
-      (part [beak 0.1 0.5] [(+ 1.02 (/ beak 2)) 0.5 0])
-      (part [0.1 0.08 0.5] [(+ 0.97 beak) 0.56 0])
-      (part [(* beak 0.8) 0.07 0.42] [(+ 1.02 (* beak 0.4)) 0.4 0])
+      (paint bill
+        (union (part [beak 0.1 0.5] [(+ 1.02 (/ beak 2)) 0.5 0])
+               (part [0.1 0.08 0.5] [(+ 0.97 beak) 0.56 0])
+               (part [(* beak 0.8) 0.07 0.42] [(+ 1.02 (* beak 0.4)) 0.4 0])))
       ; eyes
       (for [side [-1 1]]
-        (part [0.18 0.2 0.08] [0.78 0.75 (* side 0.44)])))))
+        (paint pupil (part [0.18 0.2 0.08] [0.78 0.75 (* side 0.44)])))))))

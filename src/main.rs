@@ -1,7 +1,10 @@
+mod drop;
 mod gpu;
 mod mesh;
 mod png;
+mod simplify;
 mod slime;
+mod texture;
 
 use std::{
     io::Write,
@@ -13,13 +16,16 @@ use winit::{
     application::ApplicationHandler,
     dpi::PhysicalSize,
     event::{ElementState, WindowEvent},
-    event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     keyboard::{KeyCode, PhysicalKey},
+    platform::windows::WindowAttributesExtWindows,
     window::{Window, WindowId},
 };
 
 struct App {
     path: PathBuf,
+    /// Brings dropped files to `user_event`.
+    dropped: EventLoopProxy<PathBuf>,
     /// The function to draw, when --shape named one.
     shape: Option<String>,
     program: slime::Program,
@@ -36,7 +42,7 @@ struct App {
     /// Cells along the longest side of the model's box when meshing.
     resolution: u32,
     /// The mesh of the program, for the mesh view and for export.
-    mesh: Option<mesh::Mesh>,
+    mesh: Option<Vec<gpu::Meshed>>,
     /// The program or the resolution changed since `mesh` was made.
     mesh_stale: bool,
     /// What the panel says about the last meshing and the last export.
@@ -54,8 +60,11 @@ struct App {
     last_poll: Instant,
 }
 
-/// What session.slime holds each time the viewer starts without a file.
-const SESSION: &str = "(defn session []\n  (rotate [0.5 0.6 0] (box)))\n";
+/// The file the viewer opens when it starts without one, from the project
+/// directory. It is build output, so git ignores it.
+const SESSION_FILE: &str = "target/session/my_shape.slime";
+/// What that file holds each time the viewer starts without a file.
+const SESSION: &str = "(defn my-shape []\n  (rotate [0.5 0.6 0] (box)))\n";
 
 /// The panel's only font. Its glyphs are 13 pixels tall when the em size,
 /// which is what egui takes, is 16. At other sizes it blurs.
@@ -98,16 +107,24 @@ fn gui() -> egui::Context {
 /// The mesh resolution until the slider or --resolution says otherwise.
 const RESOLUTION: u32 = 96;
 
-/// Writes the mesh as a binary glTF file and says what was written.
-fn export(out: &std::path::Path, mesh: &mesh::Mesh) -> Result<String, String> {
+/// Writes the meshed objects as a binary glTF scene and says what was
+/// written.
+fn export(out: &std::path::Path, meshed: &[gpu::Meshed]) -> Result<String, String> {
     let name = out.file_stem().unwrap_or_default().to_string_lossy();
-    let file = mesh::glb(mesh, &name)?;
+    let pieces: Vec<_> = meshed
+        .iter()
+        .map(|(mesh, offsets)| mesh::Piece { mesh, offsets })
+        .collect();
+    let file = mesh::scene(&pieces, &name)?;
     std::fs::write(out, &file).map_err(|e| format!("{}: {e}", out.display()))?;
+    let count = |of: &dyn Fn(&gpu::Meshed) -> usize| meshed.iter().map(of).sum::<usize>();
     Ok(format!(
-        "{}: {} vertices, {} triangles, {} bytes",
+        "{}: {} objects from {} meshes, {} vertices, {} triangles, {} bytes",
         out.display(),
-        mesh.positions.len(),
-        mesh.indices.len() / 3,
+        count(&|(_, offsets)| offsets.len()),
+        meshed.len(),
+        count(&|(mesh, _)| mesh.positions.len()),
+        count(&|(mesh, _)| mesh.indices.len() / 3),
         file.len()
     ))
 }
@@ -119,8 +136,15 @@ fn modified(path: &std::path::Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
+/// The window's title for a file.
+fn title(path: &std::path::Path) -> String {
+    let file = path.file_stem().unwrap_or_default().to_string_lossy();
+    format!("Slime  |  {file}")
+}
+
 /// Encodes the file and prints what it came to. The function that is built
-/// is `shape`, or without one the function that has the file's name.
+/// is `shape`, or without one the function that has the file's name, with
+/// a dash for each underscore: my_shape.slime draws `my-shape`.
 /// Parameters named in `chosen` take their values from it.
 fn load(
     path: &std::path::Path,
@@ -128,8 +152,13 @@ fn load(
     chosen: &[slime::Parameter],
 ) -> Result<slime::Program, String> {
     let source = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-    let program = slime::encode_with(&source, shape.unwrap_or(&stem), chosen)
+    let stem = path
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .replace('_', "-");
+    let folder = path.parent().unwrap_or(std::path::Path::new(""));
+    let program = slime::encode_with(&source, shape.unwrap_or(&stem), chosen, folder)
         .map_err(|e| format!("{}: {e}", path.display()))?;
     write!(
         std::io::stdout().lock(),
@@ -186,6 +215,20 @@ impl App {
         gpu.window.request_redraw();
     }
 
+    /// Shows a file dropped on the window in place of the current one. It is
+    /// drawn by the function that has its name, so --shape, which named a
+    /// function of the first file, no longer applies. If it fails to encode,
+    /// the old shape stays until the file is fixed.
+    fn open(&mut self, path: PathBuf) {
+        if let Some(gpu) = &self.renderer {
+            gpu.window.set_title(&title(&path));
+        }
+        self.path = path;
+        self.shape = None;
+        self.exported = None;
+        self.reload(true);
+    }
+
     /// Lays out the panel, the frame time and the area that moves the camera.
     fn panel(&mut self, ctx: &egui::Context) -> Requests {
         let mut asked = Requests::default();
@@ -213,7 +256,11 @@ impl App {
                 let finest = mesh::MAX_RESOLUTION;
                 let resolution =
                     egui::Slider::new(&mut self.resolution, 16..=finest).text("mesh resolution");
-                self.mesh_stale |= ui.add(resolution).changed();
+                // Meshing waits for the mouse button to come up. A number
+                // typed into the box counts at once.
+                let resolution = ui.add(resolution);
+                self.mesh_stale |=
+                    resolution.drag_stopped() || (resolution.changed() && !resolution.dragged());
                 if let Some(meshed) = &self.meshed {
                     ui.weak(meshed);
                 }
@@ -274,15 +321,16 @@ impl App {
                 if view.hovered() {
                     self.camera.zoom(ui.input(|i| i.smooth_scroll_delta.y));
                 }
-                if view.double_clicked() {
-                    self.camera = gpu::Camera::default();
-                }
             });
         asked
     }
 }
 
-impl ApplicationHandler for App {
+impl ApplicationHandler<PathBuf> for App {
+    fn user_event(&mut self, _: &ActiveEventLoop, dropped: PathBuf) {
+        self.open(dropped);
+    }
+
     // Reload when the file is saved. Polling the modification time needs no
     // file watcher.
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
@@ -301,10 +349,11 @@ impl ApplicationHandler for App {
         if self.renderer.is_some() {
             return;
         }
-        let file = self.path.file_stem().unwrap_or_default().to_string_lossy();
         let attrs = Window::default_attributes()
-            .with_title(format!("Slime  |  {file}"))
+            .with_title(title(&self.path))
             .with_inner_size(PhysicalSize::new(1280, 720))
+            // drop.rs takes the drops, since winit ignores those of editors.
+            .with_drag_and_drop(false)
             // Stay hidden while the shader compiles, so no blank window shows.
             .with_visible(false);
         let result = events
@@ -325,6 +374,9 @@ impl ApplicationHandler for App {
                     None,
                     None,
                 ));
+                if let Err(e) = drop::accept(&renderer.window, self.dropped.clone()) {
+                    eprintln!("Files cannot be dropped on the window: {e}");
+                }
                 renderer.window.set_visible(true);
                 renderer.window.request_redraw();
                 self.renderer = Some(renderer);
@@ -358,8 +410,8 @@ impl ApplicationHandler for App {
                     PhysicalKey::Code(KeyCode::Escape) => events.exit(),
                     PhysicalKey::Code(KeyCode::KeyB) => {
                         self.view = match self.view {
-                            gpu::View::SdfBox => gpu::View::Sdf,
-                            _ => gpu::View::SdfBox,
+                            gpu::View::Boxes => gpu::View::Sdf,
+                            _ => gpu::View::Boxes,
                         }
                     }
                     PhysicalKey::Code(KeyCode::KeyM) => {
@@ -392,28 +444,35 @@ impl ApplicationHandler for App {
                         Err(e) => self.message = Some(format!("{e}. The last valid shape stays.")),
                     }
                 }
-                // Mesh when the mesh is looked at or exported, not before.
-                if self.mesh_stale && (self.view.meshed() || asked.export) {
+                // Mesh when the mesh is looked at, not before.
+                if self.mesh_stale && self.view.meshed() {
                     self.mesh_stale = false;
                     let started = Instant::now();
-                    match gpu.mesh(&self.program, self.resolution) {
-                        Ok(mesh) => {
-                            gpu.show_mesh(&mesh);
+                    match gpu.pieces(&self.program, self.resolution) {
+                        Ok(meshed) => {
+                            gpu.show_meshes(&meshed);
+                            let triangles = |(mesh, _): &gpu::Meshed| mesh.indices.len() / 3;
+                            let drawn = |m: &gpu::Meshed| triangles(m) * m.1.len();
                             self.meshed = Some(format!(
-                                "{} triangles, meshed in {:.0?}",
-                                mesh.indices.len() / 3,
-                                started.elapsed()
+                                "{} triangles meshed in {:.0?}, {} drawn",
+                                meshed.iter().map(triangles).sum::<usize>(),
+                                started.elapsed(),
+                                meshed.iter().map(drawn).sum::<usize>()
                             ));
-                            self.mesh = Some(mesh);
+                            self.mesh = Some(meshed);
                         }
                         Err(e) => self.message = Some(e),
                     }
                 }
                 if asked.export {
                     let out = self.path.with_extension("glb");
+                    // The objects that the mesh view shows, if they are up
+                    // to date. Otherwise they are meshed for the export.
                     let written = match &self.mesh {
-                        Some(mesh) => export(&out, mesh),
-                        None => Err("there is no mesh to export".into()),
+                        Some(meshed) if !self.mesh_stale => export(&out, meshed),
+                        _ => gpu
+                            .pieces(&self.program, self.resolution)
+                            .and_then(|meshed| export(&out, &meshed)),
                     };
                     self.exported = Some(written.unwrap_or_else(|e| e));
                 }
@@ -502,6 +561,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let started = Instant::now();
     let mut dump = false;
     let mut bounds = false;
+    let mut as_mesh = None;
     let mut overlay = gpu::Overlay::None;
     let mut render = None;
     let mut position = None;
@@ -515,12 +575,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     while let Some(arg) = args.next() {
         if arg == "--dump" {
             dump = true;
+        } else if arg == "--mesh" {
+            as_mesh = Some(false);
+        } else if arg == "--wireframe" {
+            as_mesh = Some(true);
         } else if arg == "--bounds" {
             bounds = true;
         } else if arg == "--uv" {
             overlay = gpu::Overlay::Uv;
-        } else if arg == "--paint" {
-            overlay = gpu::Overlay::Paint;
         } else if arg == "--no-cull" {
             slime::CULL.store(false, std::sync::atomic::Ordering::Relaxed);
         } else if arg == "--set" {
@@ -563,19 +625,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ))?;
         } else if arg == "--help" || arg == "-h" {
             println!(
-                "slime [--dump] [--render out.png [--bounds] [--uv | --paint] [--camera-position x,y,z]\n      \
+                "slime [--dump] [--render out.png [--bounds] [--uv] [--mesh] [--wireframe] [--camera-position x,y,z]\n      \
                  [--camera-target x,y,z]] [--export out.glb] [--resolution n] [--shape name] [--set name=value]... [--no-cull]\n      \
                  [file.slime]\n  \
                  --dump    Print bytecode and exit without opening a window.\n  \
                  --render  Write four views of the model to a PNG and exit without opening a window.\n  \
-                 --bounds  Draw the bounding boxes of the model and of every union in the rendered views.\n  \
-                 --uv      Draw a checkerboard of the texture coordinates in the rendered views.\n  \
-                 --paint   Colour the material slots in the rendered views: grey, orange, blue, green.\n  \
+                 --bounds  Draw the bounding boxes of the model and of every union instead of the surface.\n  \
+                 --uv      Draw a checkerboard of the texture coordinates in the rendered views, instead of the materials.\n  \
+                 --mesh    Render the mesh of the model, at --resolution, instead of tracing its surface.\n  \
+                 --wireframe  Render the edges of that mesh.\n  \
                  --camera-position  Render one view from this position instead of four. 0,0,-5 unless given.\n  \
                  --camera-target    Render one view that looks at this point. The origin unless given.\n  \
                  --export  Mesh the model, write it as binary glTF and exit without opening a window.\n  \
                  --resolution  Cells along the model's longest side when meshing. 96 unless given.\n  \
-                 --shape   Draw the function with this name. Without it, the function named as the file is.\n  \
+                 --shape   Draw the function with this name. Without it, the function named as the file is, with - for each _.\n  \
                  --set     Give a parameter of that function a value. Repeat it for more parameters.\n  \
                  --no-cull Encode without SKIP records or a bounding box, for comparison."
             );
@@ -585,11 +648,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let session = path.is_none();
-    let path =
-        path.unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("session.slime"));
+    let path = path.unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(SESSION_FILE));
     // The viewer starts each session from the cube. --dump, --render and
     // --export read the file as it is, so they can use a session in progress.
     if session && !dump && render.is_none() && export_to.is_none() {
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+        }
         std::fs::write(&path, SESSION).map_err(|e| format!("{}: {e}", path.display()))?;
     }
     let program = load(&path, shape.as_deref(), &chosen)?;
@@ -609,26 +674,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("--camera-position and --camera-target need --render".into());
     }
     if overlay != gpu::Overlay::None && render.is_none() {
-        return Err("--uv and --paint need --render".into());
+        return Err("--uv needs --render".into());
     }
     let camera = aim(position, target)?;
     if let Some(out) = render {
-        let image = pollster::block_on(gpu::render(&program, bounds, overlay, camera))?;
+        let image = pollster::block_on(gpu::render(
+            &program,
+            bounds,
+            overlay,
+            camera,
+            as_mesh.map(|wire| (resolution, wire)),
+        ))?;
         png::write(&out, image.width, image.height, &image.rgb)
             .map_err(|e| format!("{}: {e}", out.display()))?;
         println!("{}: rendered in {:.0?}", out.display(), started.elapsed());
         return Ok(());
     }
     if let Some(out) = export_to {
-        let mesh = pollster::block_on(gpu::mesh_headless(&program, resolution))?;
-        println!("{} in {:.0?}", export(&out, &mesh)?, started.elapsed());
+        let meshed = pollster::block_on(gpu::pieces_headless(&program, resolution))?;
+        println!("{} in {:.0?}", export(&out, &meshed)?, started.elapsed());
         return Ok(());
     }
     if dump {
         print!("{}", program.listing());
         return Ok(());
     }
+    let events = EventLoop::<PathBuf>::with_user_event().build()?;
     let mut app = App {
+        dropped: events.create_proxy(),
         program,
         renderer: None,
         input: None,
@@ -650,7 +723,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         path,
         shape,
     };
-    EventLoop::new()?.run_app(&mut app)?;
+    events.run_app(&mut app)?;
     if let Some(e) = app.error {
         return Err(e.into());
     }

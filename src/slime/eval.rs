@@ -9,6 +9,7 @@ enum Value {
     Text(Rc<str>),
     List(Rc<Vec<Value>>),
     Shape(Shape),
+    Material(Rc<Material>),
 }
 impl Value {
     fn num(x: f32) -> Self {
@@ -123,6 +124,8 @@ pub(super) const BUILT_IN: &[&str] = &[
     "extrude",
     "revolve",
     "paint",
+    "material",
+    "array",
 ];
 
 type Env = HashMap<String, Value>;
@@ -135,6 +138,8 @@ struct Eval<'a> {
     globals: Env,
     funcs: HashMap<String, Function<'a>>,
     params: Vec<Parameter>,
+    /// Every material that a paint has used so far.
+    materials: Vec<Material>,
     depth: usize,
     work: usize,
 }
@@ -156,8 +161,10 @@ pub fn construct(
     forms: &[Form],
     entry: &str,
     chosen: &[Parameter],
-) -> Result<(Shape, Vec<Parameter>)> {
+) -> Result<(Shape, Vec<Parameter>, Vec<Material>)> {
     let mut vm = Eval::default();
+    // Slot 0 is what nothing painted.
+    vm.materials.push(Material::default());
     for (key, n) in [("pi", std::f32::consts::PI), ("tau", std::f32::consts::TAU)] {
         vm.globals.insert(key.into(), Value::num(n));
     }
@@ -203,7 +210,7 @@ pub fn construct(
         env.insert(name.into(), Value::Num(value));
     }
     let shape = vm.eval(body, &env)?.shape()?;
-    Ok((shape, vm.params))
+    Ok((shape, vm.params, vm.materials))
 }
 
 impl<'a> Eval<'a> {
@@ -240,7 +247,7 @@ impl<'a> Eval<'a> {
     }
     fn tick(&mut self, n: usize) -> Result<()> {
         self.work += n;
-        if self.work > 100_000 {
+        if self.work > 2_000_000 {
             return Err("construction expansion limit exceeded".into());
         }
         Ok(())
@@ -338,6 +345,7 @@ impl<'a> Eval<'a> {
             | "length" | "normalize" | "cross" | "vec2" | "vec3" | "range" => {
                 self.numeric(name, &mut args)?
             }
+            "material" => Value::Material(Rc::new(material(&mut args)?)),
             _ => Value::Shape(self.geometry(name, &mut args)?),
         };
         args.finish()?;
@@ -629,20 +637,79 @@ impl<'a> Eval<'a> {
                 }
             }
             "paint" => {
-                let slot = a.need("slot|material")?.scalar()?;
+                let material = match a.need("material")? {
+                    Value::Material(material) => material,
+                    Value::Num(_) => {
+                        return Err("paint takes a material, not a slot number. \
+                             Write (paint (material :color [1 0 0]) shape)"
+                            .into())
+                    }
+                    _ => {
+                        return Err("paint needs a material, made with \
+                             (material :color [1 0 0] :roughness 0.5 :metallic 0)"
+                            .into())
+                    }
+                };
                 let s = a.need("shape")?.shape()?;
-                if slot.fract() != 0.0 || !(0.0..SLOTS as f32).contains(&slot) {
-                    return Err(format!(
-                        "paint needs a material slot from 0 to {}, not {slot}",
-                        SLOTS - 1
-                    ));
-                }
                 if s.dim != 3 {
                     return Err(
                         "paint needs a solid. Paint the profile after extrude or revolve".into(),
                     );
                 }
-                Node::new(3, s.radius, Kind::Modifier(instruction(PAINT, &[slot]), s))
+                // The interpreter knows a material by the number of its slot.
+                // Painting with the same material again uses the same slot.
+                let taken = self.materials.iter().position(|m| *m == *material);
+                let slot = match taken {
+                    Some(slot) => slot,
+                    None if self.materials.len() == MAX_MATERIALS => {
+                        return Err(format!(
+                            "a model can use {} materials besides the default one",
+                            MAX_MATERIALS - 1
+                        ))
+                    }
+                    None => {
+                        self.materials.push((*material).clone());
+                        self.materials.len() - 1
+                    }
+                };
+                let paint = instruction(PAINT, &[slot as f32]);
+                Node::new(3, s.radius, Kind::Modifier(paint, s))
+            }
+            "array" => {
+                // A count from a slider has a fraction, which is dropped.
+                let count = a.need("count")?.scalar()?.floor();
+                let axis = a.need("axis")?;
+                let s = a.need("shape")?.shape()?;
+                if !(1.0..=1e6).contains(&count) {
+                    return Err(format!(
+                        "array needs a count from 1 to 1000000, not {count}"
+                    ));
+                }
+                let mut step = [0.0; 3];
+                step[..s.dim as usize].copy_from_slice(&axis.vector(s.dim as usize)?);
+                let apart = step.iter().fold(0.0_f32, |sum, x| sum.hypot(*x));
+                positive(apart, "the length of the axis")?;
+                // Where the shape starts and ends along the axis. A profile's
+                // box is endless along z, where its step is zero.
+                let along = s.bound.corners().map(|c| {
+                    let reach = |i: usize| if step[i] == 0.0 { 0.0 } else { c[i] * step[i] };
+                    (reach(0) + reach(1) + reach(2)) / apart
+                });
+                let low = along.iter().copied().fold(f32::MAX, f32::min);
+                let high = along.iter().copied().fold(f32::MIN, f32::max);
+                // The interpreter looks at two copies only, which finds the
+                // nearest surface as long as no copy reaches into the next.
+                if high - low > apart * 1.0001 {
+                    return Err(format!(
+                        "the copies of the array overlap: the shape is {} long along the axis \
+                         and the copies are {apart} apart",
+                        high - low
+                    ));
+                }
+                let middle = (low + high) / 2.0 / apart;
+                let reach = s.radius + (count - 1.0) * apart;
+                let fold = instruction(ARRAY, &[count, 0.0, middle]);
+                Node::new(s.dim, reach, Kind::Array(fold, instruction(STEP, &step), s))
             }
             "revolve" => {
                 let profile = a.need("profile")?.shape()?;
@@ -664,6 +731,50 @@ impl<'a> Eval<'a> {
             _ => Err(format!("unknown function '{name}'")),
         }
     }
+}
+
+/// A number from 0 to 1 that a material is made with.
+fn share(value: &Value, what: &str) -> Result<f32> {
+    let x = value.scalar()?;
+    if !(0.0..=1.0).contains(&x) {
+        return Err(format!("{what} goes from 0 to 1, not {x}"));
+    }
+    Ok(x)
+}
+
+/// (material :color c :roughness r :metallic m :scale s). What is left out is as in
+/// the default material.
+fn material(a: &mut Args) -> Result<Material> {
+    let mut material = Material::default();
+    if let Some(color) = a.option("color") {
+        material.color = match &color {
+            Value::Text(path) if path.trim().is_empty() => {
+                return Err("the path of the texture is empty".into())
+            }
+            Value::Text(path) => Color::Texture(path.to_string()),
+            _ => {
+                let rgb = color.vector(3).map_err(|_| {
+                    "color needs [r g b] or the path of an image in double quotes".to_owned()
+                })?;
+                let mut out = [0.0; 3];
+                for (to, from) in out.iter_mut().zip(&rgb) {
+                    *to = share(&Value::Num(*from), "a color component")?;
+                }
+                Color::Rgb(out)
+            }
+        };
+    }
+    if let Some(roughness) = a.option("roughness") {
+        material.roughness = share(&roughness, "roughness")?;
+    }
+    if let Some(scale) = a.option("scale") {
+        material.scale = scale.scalar()?;
+        positive(material.scale, "scale")?;
+    }
+    if let Some(metallic) = a.option("metallic") {
+        material.metallic = share(&metallic, "metallic")?;
+    }
+    Ok(material)
 }
 
 fn param_parts(p: &Form) -> Result<(&str, Option<&Form>)> {

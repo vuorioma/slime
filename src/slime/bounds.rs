@@ -46,7 +46,7 @@ impl Aabb {
     pub fn size(&self, dim: u8) -> f32 {
         self.half()[..dim as usize].iter().product()
     }
-    fn corners(&self) -> [[f32; 3]; 8] {
+    pub fn corners(&self) -> [[f32; 3]; 8] {
         let pick = |n: usize, i: usize| {
             if n >> i & 1 == 0 {
                 self.min[i]
@@ -135,6 +135,15 @@ pub fn of(dim: u8, radius: f32, kind: &Kind) -> Aabb {
             PAINT => s.bound,
             _ => loose,
         },
+        Kind::Array(fold, step, s) => {
+            // From the first copy to the last.
+            let last = n(fold, 1) - 1.0;
+            let moved = Aabb {
+                min: AXES.map(|i| s.bound.min[i] + last * n(step, 1 + i)),
+                max: AXES.map(|i| s.bound.max[i] + last * n(step, 1 + i)),
+            };
+            s.bound.join(moved)
+        }
         Kind::Extrude(slab, s) => {
             let (inner, half) = (s.bound, n(slab, 1) / 2.0);
             Aabb {

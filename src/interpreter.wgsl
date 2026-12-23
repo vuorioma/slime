@@ -7,9 +7,9 @@
 //   solid    u and v, the texture coordinates, in units of length.
 //   profile  the distance walked around the outline.
 //   SLAB     the sample itself, which EXTRUDE puts on a wall or a cap.
-// It also keeps four weights, one for each material slot. They are all zero
-// on a primitive: nothing has painted it. PAINT gives its slot the weight
-// that is still missing, so paint that is already there stays.
+// It also keeps the paint: up to four materials and the weight of each.
+// A primitive has none: nothing has painted it. PAINT gives its material
+// the weight that is still missing, so paint that is already there stays.
 // A hard operation keeps the place and the weights of the operand that gave
 // the distance. A smooth union blends the two. Lengths repeat: a texture one unit wide
 // tiles along u and v, and u jumps where a turn closes.
@@ -20,7 +20,7 @@ fn surface_at(world: vec3f) -> Surface { // uv
     var positions: array<vec3f, STACK_SIZE>;
     var distances: array<f32, STACK_SIZE>;
     var places: array<vec3f, STACK_SIZE>; // uv
-    var paints: array<vec4f, STACK_SIZE>; // uv
+    var paints: array<mat2x4f, STACK_SIZE>; // uv
     var around = 0.0; // uv
     var sp = 0u;
     var sd = 0u;
@@ -34,13 +34,13 @@ fn surface_at(world: vec3f) -> Surface { // uv
             case 2u: { // BOX: half extents
                 distances[sd] = box(abs(p) - args);
                 places[sd] = box_uv(p, args); // uv
-                paints[sd] = vec4f(0.0); // uv
+                paints[sd] = NO_PAINT; // uv
                 sd++;
             }
             case 3u: { // SPHERE: radius
                 distances[sd] = length(p) - args.x;
                 places[sd] = sphere_uv(p, args.x); // uv
-                paints[sd] = vec4f(0.0); // uv
+                paints[sd] = NO_PAINT; // uv
                 sd++;
             }
             case 4u: { // TRANSLATE
@@ -88,26 +88,26 @@ fn surface_at(world: vec3f) -> Surface { // uv
             case 15u: { // CIRCLE
                 distances[sd] = length(p.xy) - args.x;
                 places[sd] = vec3f(atan2(p.y, p.x) * args.x, 0.0, 0.0); // uv
-                paints[sd] = vec4f(0.0); // uv
+                paints[sd] = NO_PAINT; // uv
                 sd++;
             }
             case 16u: { // RECTANGLE
                 distances[sd] = corner(abs(p.xy) - args.xy);
                 places[sd] = vec3f(rectangle_walk(p.xy, args.xy), 0.0, 0.0); // uv
-                paints[sd] = vec4f(0.0); // uv
+                paints[sd] = NO_PAINT; // uv
                 sd++;
             }
             case 17u: { // POLYGON followed by vertex records (18)
                 distances[sd] = polygon(p.xy, pc + 1u, inst.y);
                 places[sd] = vec3f(polygon_walk(p.xy, pc + 1u, inst.y), 0.0, 0.0); // uv
-                paints[sd] = vec4f(0.0); // uv
+                paints[sd] = NO_PAINT; // uv
                 sd++;
                 pc += inst.y;
             }
             case 19u: { // SLAB
                 distances[sd] = abs(p.z) - 0.5 * args.x;
                 places[sd] = p; // uv
-                paints[sd] = vec4f(0.0); // uv
+                paints[sd] = NO_PAINT; // uv
                 sd++;
             }
             case 20u: { // EXTRUDE
@@ -134,7 +134,7 @@ fn surface_at(world: vec3f) -> Surface { // uv
                     if inst.z == 1u {
                         distances[sd] = away;
                         places[sd] = vec3f(0.0); // uv
-                        paints[sd] = vec4f(0.0); // uv
+                        paints[sd] = NO_PAINT; // uv
                         sd++;
                     }
                     pc += inst.y;
@@ -143,14 +143,25 @@ fn surface_at(world: vec3f) -> Surface { // uv
             case 25u: { // REVOLVED: the profile under a REVOLVE is finished
                 places[sd - 1u] = vec3f(around, places[sd - 1u].x, 0.0); // uv
             }
-            case 26u: { // PAINT: the material slot
+            case 27u: { // ARRAY: count, which copy, the shape's middle. Then a STEP.
+                // Moves the sample into the first copy's place, as seen
+                // from the copy it is nearest to or from the next nearest.
+                let step = operands(code[pc + 1u]);
+                pc += 1u;
+                let t = dot(p, step) / dot(step, step) - args.z;
+                let last = args.x - 1.0;
+                var k = clamp(round(t), 0.0, last);
+                if args.y > 0.5 { k = clamp(k + select(-1.0, 1.0, t > k), 0.0, last); }
+                p -= step * k;
+            }
+            case 26u: { // PAINT: the number of the material
                 paints[sd - 1u] = painted(paints[sd - 1u], args.x); // uv
             }
             default: { return 100.0; } // distance
-            default: { return Surface(vec3f(0.0), 100.0, vec4f(1.0, 0.0, 0.0, 0.0)); } // uv
+            default: { return Surface(vec3f(0.0), 100.0, painted(NO_PAINT, 0.0)); } // uv
         }
     }
     return distances[0]; // distance
-    // What nothing painted is the default material, slot 0.
+    // What nothing painted is the default material, number 0.
     return Surface(places[0], distances[0], painted(paints[0], 0.0)); // uv
 }

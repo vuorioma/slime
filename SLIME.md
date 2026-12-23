@@ -1,12 +1,12 @@
-# Modeling in session.slime
+# Modeling in my_shape.slime
 
-You are building a 3D shape in `session.slime` by editing the file and looking at rendered pictures of it. Do the three setup steps in order, then work in the loop.
+You are building a 3D shape in `target\session\my_shape.slime` by editing the file and looking at rendered pictures of it. Do the three setup steps in order, then work in the loop.
 
 ## Read the language reference
 
 Read `web/slime.html`. It is one page and it is the whole language. Skim over the `examples/` to see the style.
 
-- The renderer draws the function that has the file's name. In `session.slime` that is `session`.
+- The renderer draws the function that has the file's name. An underscore in the file's name is a dash in the function's. In `my_shape.slime` that is `my-shape`.
 - Nothing calls the function being drawn, so each of its parameters needs a default. A function with a bare parameter cannot be drawn by itself, and the error says which parameter.
 - The function being drawn must return a solid. A profile has to go through `extrude` or `revolve` first.
 
