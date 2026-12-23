@@ -72,8 +72,9 @@
           (translate [x 0.74 z] (sphere 0.15)))))))
 
 ; One world-space field. Each object rotates about its own local origin.
-(defn myshape [rotation
-              (height 1.1) (ring 0.16)
+(def rotation 0.55)
+
+(defn myshape [(height 1.1) (ring 0.16)
               (bore 0.22) (depth 0.3)
               (wall 0.11) (blend 0.12)]
   (union

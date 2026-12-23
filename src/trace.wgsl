@@ -1,22 +1,33 @@
-// One instruction = four words. Bits 8..10 mark uniform slot indices.
+// One instruction = four words: an opcode and three operands.
 @group(0) @binding(0) var<storage, read> code: array<vec4<u32>>;
 struct Frame {
+    // Width, height, unused, number of outlines to draw.
     view: vec4f,
-    values: array<vec4f, 64>,
+    // A box around the whole model, on the model's own axes.
+    // Centre. w: 1 when the model has a box.
+    centre: vec4f,
+    // Half size.
+    half_size: vec4f,
+    // The rotation that carries the box's axes into the world.
+    angles: vec4f,
+    // Turn around the Y axis, tilt, and distance from the target.
+    camera: vec4f,
+    // The point the camera looks at and turns around.
+    look_at: vec4f,
 }
 @group(0) @binding(1) var<uniform> frame: Frame;
+// A box to draw: its centre and its three half axes, in world space.
+struct Outline {
+    centre: vec4f,
+    x: vec4f,
+    y: vec4f,
+    z: vec4f,
+}
+@group(0) @binding(2) var<storage, read> outlines: array<Outline>;
 const STACK_SIZE = 16;
 
-fn param(i: u32) -> f32 {
-    return frame.values[i >> 2u][i & 3u];
-}
-
 fn operands(op: vec4u) -> vec3f {
-    var args = bitcast<vec3f>(op.yzw);
-    if (op.x & 256u) != 0u { args.x = param(op.y); }
-    if (op.x & 512u) != 0u { args.y = param(op.z); }
-    if (op.x & 1024u) != 0u { args.z = param(op.w); }
-    return args;
+    return bitcast<vec3f>(op.yzw);
 }
 
 fn corner(q: vec2f) -> f32 {
@@ -51,6 +62,86 @@ fn turn(v: vec2f, angle: f32) -> vec2f {
     return c * v + s * vec2f(-v.y, v.x);
 }
 
+// Carries a direction from the camera's own axes into the world: tilted
+// about X by frame.camera.y, then turned about Y by frame.camera.x.
+fn orbit(v: vec3f) -> vec3f {
+    let yz = turn(v.yz, frame.camera.y);
+    let zx = turn(vec2f(yz.y, v.x), frame.camera.x);
+    return vec3f(zx.y, yz.x, zx.x);
+}
+
+// Undoes an object rotation, in reverse order.
+fn unrotate(p: vec3f, angles: vec3f) -> vec3f {
+    let xy = turn(p.xy, -angles.z);
+    let zx = turn(vec2f(p.z, xy.x), -angles.y);
+    let yz = turn(vec2f(xy.y, zx.x), -angles.x);
+    return vec3f(zx.y, yz);
+}
+
+// Signed distance to a box. q is the offset from its centre, less its half size.
+fn box(q: vec3f) -> f32 {
+    return length(max(q, vec3f(0.0))) + min(max(q.x, max(q.y, q.z)), 0.0);
+}
+
+// 1 where a point on the box's surface is near one of its twelve edges.
+fn on_edge(q: vec3f, width: f32) -> f32 {
+    let near = step(vec3f(-width), q);
+    return step(1.5, near.x + near.y + near.z);
+}
+
+// Where a ray enters and leaves a box around the origin: x and y of the
+// result. It misses when it leaves before it enters, or behind the eye.
+fn through(origin: vec3f, along: vec3f, half_size: vec3f) -> vec2f {
+    let a = (-half_size - origin) / along;
+    let b = (half_size - origin) / along;
+    let low = min(a, b);
+    let high = max(a, b);
+    return vec2f(max(low.x, max(low.y, low.z)), min(high.x, min(high.y, high.z)));
+}
+
+fn not_zero(v: vec3f) -> vec3f {
+    return select(v, vec3f(1e-9), abs(v) < vec3f(1e-9));
+}
+
+// The colour of a box nested this deeply: blue for the whole model, then
+// cyan, green, yellow, orange and red for unions inside unions.
+fn level_colour(level: f32) -> vec3f {
+    let phase = 0.33 + 0.14 * min(level, 5.0);
+    return 0.5 + 0.5 * cos(6.2832 * (phase + vec3f(0.0, 0.33, 0.67)));
+}
+
+// The edges of the listed boxes along a ray: their colour, and in w how
+// strongly they show.
+fn outline_at(eye: vec3f, ray: vec3f) -> vec4f {
+    var strength = 0.0;
+    var colour = vec3f(0.0);
+    let count = min(u32(frame.view.w), arrayLength(&outlines));
+    for (var i = 0u; i < count; i++) {
+        let b = outlines[i];
+        let half_size = max(vec3f(length(b.x.xyz), length(b.y.xyz), length(b.z.xyz)), vec3f(1e-9));
+        let axes = mat3x3f(b.x.xyz / half_size.x, b.y.xyz / half_size.y, b.z.xyz / half_size.z);
+        // Seen from the box, so that its faces are axis planes.
+        let origin = (eye - b.centre.xyz) * axes;
+        let along = not_zero(ray * axes);
+        let hit = through(origin, along, half_size);
+        if hit.y < max(hit.x, 0.0) { continue; }
+        // Where the ray enters and leaves, it is on a face.
+        let front = abs(origin + along * hit.x) - half_size;
+        let back = abs(origin + along * hit.y) - half_size;
+        let width = 0.003;
+        let here = 0.8 * max(
+            on_edge(front, width * hit.x) * step(0.0, hit.x),
+            0.5 * on_edge(back, width * hit.y)
+        );
+        // Where edges cross, the outer box wins: it comes first in the list.
+        if here > strength {
+            strength = here;
+            colour = level_colour(b.centre.w);
+        }
+    }
+    return vec4f(colour, strength);
+}
+
 fn distance_at(world: vec3f) -> f32 {
     var p = world;
     // Rust checks both high-water marks and stack balance before upload.
@@ -61,16 +152,12 @@ fn distance_at(world: vec3f) -> f32 {
     for (var pc = 0u; pc < arrayLength(&code); pc++) {
         let inst = code[pc];
         let args = operands(inst);
-        switch (inst.x & 255u) {
-            case 1u: { // ROTATE: undo object rotation in reverse order.
-                let xy = turn(p.xy, -args.z);
-                let zx = turn(vec2f(p.z, xy.x), -args.y);
-                let yz = turn(vec2f(xy.y, zx.x), -args.x);
-                p = vec3f(zx.y, yz);
+        switch inst.x {
+            case 1u: { // ROTATE
+                p = unrotate(p, args);
             }
             case 2u: { // BOX: half extents
-                let q = abs(p) - args;
-                distances[sd] = length(max(q, vec3f(0.0))) + min(max(q.x, max(q.y, q.z)), 0.0);
+                distances[sd] = box(abs(p) - args);
                 sd++;
             }
             case 3u: { // SPHERE: radius
@@ -135,6 +222,25 @@ fn distance_at(world: vec3f) -> f32 {
             case 21u: { // REVOLVE around Y
                 p = vec3f(length(p.xz), p.y, 0.0);
             }
+            case 22u: { // SKIP: count, leave. Then a box: CENTRE and HALF_SIZE.
+                // The records ahead draw a shape inside this box, and a hard
+                // union will merge it into the distance on top of the stack.
+                // When that distance is already nearer than the box, the
+                // shape cannot change it.
+                let centre = bitcast<vec3f>(code[pc + 1u].yzw);
+                let half_size = bitcast<vec3f>(code[pc + 2u].yzw);
+                let away = box(abs(p - centre) - half_size);
+                pc += 2u;
+                if away > distances[sd - 1u] {
+                    // The jump either includes the UNION or stands in for
+                    // the shape with the box's distance, which loses to it.
+                    if inst.z == 1u {
+                        distances[sd] = away;
+                        sd++;
+                    }
+                    pc += inst.y;
+                }
+            }
             default: { return 100.0; }
         }
     }
@@ -142,7 +248,7 @@ fn distance_at(world: vec3f) -> f32 {
 }
 
 fn normal_at(p: vec3f) -> vec3f {
-    let e = vec2f(0.0007 * frame.view.w, 0.0);
+    let e = vec2f(0.0007, 0.0);
     return normalize(vec3f(
         distance_at(p + e.xyy) - distance_at(p - e.xyy),
         distance_at(p + e.yxy) - distance_at(p - e.yxy),
@@ -161,23 +267,42 @@ fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
 @fragment
 fn fs(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
     let uv = (pixel.xy * 2.0 - frame.view.xy) / min(frame.view.x, frame.view.y);
-    let eye = vec3f(0.0, 1.5, 3.8) * frame.view.w;
-    let forward = normalize(-eye);
+    // Untilted and unturned, the camera sits on -z and looks along +z at
+    // its target: +x right, +y up.
+    let forward = vec3f(0.0, 0.0, 1.0);
     let right = vec3f(1.0, 0.0, 0.0);
-    let up = cross(right, forward);
-    let ray = normalize(2.45 * forward + uv.x * right - uv.y * up);
+    let up = vec3f(0.0, 1.0, 0.0);
+    let eye = frame.look_at.xyz + orbit(vec3f(0.0, 0.0, -frame.camera.z));
+    let ray = orbit(normalize(2.45 * forward + uv.x * right - uv.y * up));
 
+    // March only the part of the ray inside the model's bounding box.
+    // The interpreter never runs for a ray that misses it.
     var t = 0.0;
-    for (var step_idx = 0; step_idx < 96; step_idx++) {
+    var end = 100.0;
+    if frame.centre.w > 0.0 {
+        // Seen from the box, so that its faces are axis planes.
+        let origin = unrotate(eye, frame.angles.xyz) - frame.centre.xyz;
+        let along = not_zero(unrotate(ray, frame.angles.xyz));
+        let hit = through(origin, along, frame.half_size.xyz);
+        if hit.y >= max(hit.x, 0.0) {
+            t = max(hit.x, 0.0);
+            end = min(end, hit.y);
+        } else {
+            end = -1.0;
+        }
+    }
+    let outline = outline_at(eye, ray);
+
+    var color = vec3f(0.0);
+    for (var step_idx = 0; step_idx < 96 && t <= end; step_idx++) {
         let p = eye + ray * t;
         let d = distance_at(p);
-        if d < 0.00035 * frame.view.w {
-            let light = normalize(vec3f(-0.45, 1.0, 0.62));
-            let shade = 0.065 + 0.935 * max(dot(normal_at(p), light), 0.0);
-            return vec4f(vec3f(shade), 1.0);
+        if d < 0.00035 {
+            let light = orbit(normalize(vec3f(-0.45, 1.0, -0.62)));
+            color = vec3f(0.065 + 0.935 * max(dot(normal_at(p), light), 0.0));
+            break;
         }
         t += d;
-        if t > 8.0 * frame.view.w { break; }
     }
-    return vec4f(0.0, 0.0, 0.0, 1.0);
+    return vec4f(mix(color, outline.rgb, outline.a), 1.0);
 }

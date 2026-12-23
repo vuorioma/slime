@@ -20,7 +20,9 @@
   (rotate [0 0 quarter-turn]
     (revolve (translate [r 0] (circle 0.028)))))
 
-(defn myshape [rotation (height 1.1) (ring 0.16)]
+(def rotation 0.55)
+
+(defn myshape [(height 1.1) (ring 0.16)]
   (let [top (/ height 2)
         bottom (- top)
         lid (+ top 0.055)]

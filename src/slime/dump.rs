@@ -2,16 +2,9 @@
 use super::*;
 use std::fmt;
 
-impl Program {
-    fn slot(&self, index: usize) -> String {
-        match self.runtime.params.get(index) {
-            Some(p) => format!("${}", p.name),
-            None => format!("%{index}"),
-        }
-    }
-
-    fn decode(&self, op: Instruction) -> String {
-        let (name, count) = match op[0] & 255 {
+fn decode(op: Instruction) -> String {
+    {
+        let (name, count) = match op[0] {
             ROTATE => ("ROTATE", 3),
             BOX => ("BOX_HALF_EXTENTS", 3),
             SPHERE => ("SPHERE", 1),
@@ -29,6 +22,16 @@ impl Program {
             CIRCLE => ("CIRCLE", 1),
             RECTANGLE => ("RECTANGLE_HALF_EXTENTS", 2),
             POLYGON => return format!("POLYGON {} vertices", op[1]),
+            SKIP => {
+                let leave = if op[2] == 1 {
+                    ", leave its distance"
+                } else {
+                    ""
+                };
+                return format!("SKIP {} records when outside box{leave}", op[1]);
+            }
+            CENTRE => ("  CENTRE", 3),
+            HALF_SIZE => ("  HALF_SIZE", 3),
             VERTEX => ("  VERTEX", 2),
             SLAB => ("SLAB", 1),
             EXTRUDE => ("EXTRUDE", 0),
@@ -38,12 +41,7 @@ impl Program {
         let mut text = name.to_owned();
         for i in 0..count {
             text.push(' ');
-            let word = op[1 + i];
-            if op[0] & (256 << i) != 0 {
-                text.push_str(&self.slot(word as usize));
-            } else {
-                text.push_str(&f32::from_bits(word).to_string());
-            }
+            text.push_str(&f32::from_bits(op[1 + i]).to_string());
         }
         text
     }
@@ -59,21 +57,12 @@ impl fmt::Display for Program {
             self.positions,
             self.distances
         )?;
-        for (i, p) in self.runtime.params.iter().enumerate() {
-            let tag = if p.animated { "animated" } else { "default" };
-            writeln!(f, "  %{i} = {} ({tag} {})", self.slot(i), p.default)?;
+        if let Some(b) = &self.bound {
+            let ([x, y, z], [w, h, d]) = (b.centre, b.half);
+            writeln!(f, "  bound = box at {x} {y} {z} half size {w} {h} {d}")?;
         }
-        let operand = |s: &Scalar| match s.slot {
-            Some(i) => self.slot(i),
-            None => s.value.to_string(),
-        };
-        for (i, (op, a, b)) in self.runtime.calculations.iter().enumerate() {
-            let slot = i + self.runtime.params.len();
-            if matches!(op.as_str(), "sin" | "cos" | "sqrt" | "abs") {
-                writeln!(f, "  %{slot} = ({op} {})", operand(a))?;
-            } else {
-                writeln!(f, "  %{slot} = ({op} {} {})", operand(a), operand(b))?;
-            }
+        for p in &self.params {
+            writeln!(f, "  {} = {} (default {})", p.name, p.value, p.default)?;
         }
         writeln!(f, "  PC  OPCODE   ARG0     ARG1     ARG2      DECODED")?;
         for (pc, op) in self.ops.iter().enumerate() {
@@ -84,7 +73,7 @@ impl fmt::Display for Program {
                 op[1],
                 op[2],
                 op[3],
-                self.decode(*op)
+                decode(*op)
             )?;
         }
         Ok(())

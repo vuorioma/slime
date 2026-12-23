@@ -1,4 +1,6 @@
-(defn myshape [rotation]
+(def rotation 0.55)
+
+(defn myshape []
   (rotate [0.0 rotation 0]
     (union
       (box)

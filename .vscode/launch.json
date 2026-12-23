@@ -1,0 +1,30 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Run session.slime",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": ".\\.vscode\\cargo.cmd run",
+      "cwd": "${workspaceFolder}"
+    },
+    {
+      "name": "Run the open .slime file",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": ".\\.vscode\\cargo.cmd run -- \"${file}\"",
+      "cwd": "${workspaceFolder}"
+    },
+    {
+      "name": "Debug session.slime (lldb)",
+      "type": "lldb",
+      "request": "launch",
+      "program": "${workspaceFolder}/target/debug/slime.exe",
+      "args": [],
+      "cwd": "${workspaceFolder}",
+      "env": { "_NO_DEBUG_HEAP": "1" },
+      "terminal": "console",
+      "preLaunchTask": "cargo build"
+    }
+  ]
+}

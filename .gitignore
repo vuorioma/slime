@@ -1,2 +1,15 @@
+# Build output
 /target/
 *.pdb
+**/*.rs.bk
+
+# Exported meshes
+*.glb
+.vscode/msvc-env.cmd
+
+# Editors and OS
+.idea/
+*.swp
+Thumbs.db
+desktop.ini
+.DS_Store

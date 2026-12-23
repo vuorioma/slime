@@ -6,7 +6,9 @@
     (for [axis [[1 0 0] [0 1 0] [0 0 1]] sign [-1 1]]
       (translate (* sign 0.70 axis) (sphere 0.4)))))
 
-(defn myshape [rotation (wall 0.11) (blend 0.12)]
+(def rotation 0.55)
+
+(defn myshape [(wall 0.11) (blend 0.12)]
   (rotate [0 rotation 0]
     (scale :factor 0.9
       (smooth-union :k blend

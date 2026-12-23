@@ -1,37 +1,29 @@
-use super::params::Parameter;
+use super::params::{apply, positive, Parameter};
 use super::syntax::{Expr, Form};
 use super::*;
 use std::collections::{HashMap, VecDeque};
 
 #[derive(Clone)]
 enum Value {
-    Num(Scalar),
+    Num(f32),
     Text(Rc<str>),
     List(Rc<Vec<Value>>),
     Shape(Shape),
 }
 impl Value {
     fn num(x: f32) -> Self {
-        Self::Num(Scalar::constant(x))
+        Self::Num(x)
     }
     fn list(v: Vec<Value>) -> Self {
         Self::List(Rc::new(v))
     }
-    fn scalar(&self) -> Result<Scalar> {
+    fn scalar(&self) -> Result<f32> {
         if let Self::Num(x) = self {
             Ok(*x)
         } else if let Self::Text(text) = self {
             Err(format!("expected a scalar, got string {text:?}"))
         } else {
             Err("expected a scalar".into())
-        }
-    }
-    fn constant(&self) -> Result<f32> {
-        let s = self.scalar()?;
-        if s.slot.is_some() {
-            Err("expected a construction-time constant".into())
-        } else {
-            Ok(s.value)
         }
     }
     fn items(&self) -> Result<&[Value]> {
@@ -41,7 +33,7 @@ impl Value {
             Err("expected a vector or list".into())
         }
     }
-    fn vector(&self, n: usize) -> Result<Vec<Scalar>> {
+    fn vector(&self, n: usize) -> Result<Vec<f32>> {
         let v = self.items()?;
         if v.len() != n {
             return Err(format!("expected {n} vector components"));
@@ -92,7 +84,7 @@ struct Function<'a> {
 struct Eval<'a> {
     globals: Env,
     funcs: HashMap<String, Function<'a>>,
-    runtime: Runtime,
+    params: Vec<Parameter>,
     depth: usize,
     work: usize,
 }
@@ -107,7 +99,9 @@ fn located<T>(line: usize, r: Result<T>) -> Result<T> {
     })
 }
 
-pub fn construct(forms: &[Form]) -> Result<(Shape, Runtime)> {
+/// Builds the shape that `myshape` returns. A parameter takes its value
+/// from `chosen` when one there has its name, and otherwise its default.
+pub fn construct(forms: &[Form], chosen: &[Parameter]) -> Result<(Shape, Vec<Parameter>)> {
     let mut vm = Eval::default();
     for (key, n) in [("pi", std::f32::consts::PI), ("tau", std::f32::consts::TAU)] {
         vm.globals.insert(key.into(), Value::num(n));
@@ -121,28 +115,30 @@ pub fn construct(forms: &[Form]) -> Result<(Shape, Runtime)> {
         .ok_or("missing (defn myshape [...] ...)")?;
     let (params, body) = (f.params, f.body);
     let mut env = Env::new();
-    for (i, p) in params.iter().enumerate() {
+    for p in params {
         let (name, spec) = located(p.line, param_parts(p))?;
-        let animated = spec.is_none() && i == 0;
         let default = match spec {
             Some(form) => vm.eval(form, &Env::new())?,
-            None => Value::num(if animated { 0.55 } else { 1.0 }),
+            None => Value::num(1.0),
         };
-        // Only scalar inputs need a runtime uniform slot.
-        let Value::Num(number) = default else {
+        // Only numbers are adjustable in the viewer.
+        let Value::Num(default) = default else {
             env.insert(name.into(), default);
             continue;
         };
-        let value = vm.runtime.param(Parameter {
+        let value = chosen
+            .iter()
+            .find(|p| p.name == name)
+            .map_or(default, |p| p.value);
+        vm.params.push(Parameter {
             name: name.into(),
-            value: number.value,
-            default: number.value,
-            animated,
-        })?;
+            value,
+            default,
+        });
         env.insert(name.into(), Value::Num(value));
     }
     let shape = vm.eval(body, &env)?.shape()?;
-    Ok((shape, vm.runtime))
+    Ok((shape, vm.params))
 }
 
 impl<'a> Eval<'a> {
@@ -300,17 +296,13 @@ impl<'a> Eval<'a> {
     }
 
     fn binary(&mut self, op: &str, a: &Value, b: &Value) -> Result<Value> {
-        let one = |vm: &mut Self, x: &Value, y: &Value| {
-            vm.runtime
-                .math(op, x.scalar()?, y.scalar()?)
-                .map(Value::Num)
-        };
+        let one = |x: &Value, y: &Value| apply(op, x.scalar()?, y.scalar()?).map(Value::Num);
         let len = match (a, b) {
             (Value::List(x), Value::List(y)) if x.len() != y.len() => {
                 return Err("vector lengths differ".into())
             }
             (Value::List(v), _) | (_, Value::List(v)) => v.len(),
-            _ => return one(self, a, b),
+            _ => return one(a, b),
         };
         self.tick(len)?;
         let at = |v: &Value, i: usize| match v {
@@ -318,7 +310,7 @@ impl<'a> Eval<'a> {
             _ => v.clone(),
         };
         (0..len)
-            .map(|i| one(self, &at(a, i), &at(b, i)))
+            .map(|i| one(&at(a, i), &at(b, i)))
             .collect::<Result<Vec<_>>>()
             .map(Value::list)
     }
@@ -338,7 +330,7 @@ impl<'a> Eval<'a> {
             let ns = a
                 .pos
                 .drain(..)
-                .map(|v| v.constant())
+                .map(|v| v.scalar())
                 .collect::<Result<Vec<_>>>()?;
             let (start, stop, step) = match ns.as_slice() {
                 [n] => (0., *n, 1.),
@@ -386,9 +378,9 @@ impl<'a> Eval<'a> {
                 let v = a.need("y")?.vector(3)?;
                 let mut out = Vec::new();
                 for (j, k) in [(1, 2), (2, 0), (0, 1)] {
-                    let p = self.runtime.math("*", u[j], v[k])?;
-                    let q = self.runtime.math("*", u[k], v[j])?;
-                    out.push(Value::Num(self.runtime.math("-", p, q)?));
+                    let p = apply("*", u[j], v[k])?;
+                    let q = apply("*", u[k], v[j])?;
+                    out.push(Value::Num(apply("-", p, q)?));
                 }
                 Ok(Value::list(out))
             }
@@ -419,7 +411,7 @@ impl<'a> Eval<'a> {
     }
 
     fn geometry(&mut self, name: &str, a: &mut Args) -> Result<Shape> {
-        let zero = Scalar::constant(0.0);
+        let zero = 0.0;
         match name {
             "sphere" | "circle" => {
                 let (dim, op) = if name == "sphere" {
@@ -428,8 +420,8 @@ impl<'a> Eval<'a> {
                     (2, CIRCLE)
                 };
                 let r = a.take("r|radius").unwrap_or(Value::num(0.8)).scalar()?;
-                self.runtime.positive(r, "radius")?;
-                Node::new(dim, r.value, Kind::Leaf(instruction(op, &[r])))
+                positive(r, "radius")?;
+                Node::new(dim, r, Kind::Leaf(instruction(op, &[r])))
             }
             "box" | "rectangle" => {
                 let (dim, op) = if name == "box" {
@@ -444,9 +436,9 @@ impl<'a> Eval<'a> {
                 };
                 let mut radius = 0.0f32;
                 for x in &mut half {
-                    self.runtime.positive(*x, "size")?;
-                    *x = self.runtime.math("*", *x, Scalar::constant(0.5))?;
-                    radius = radius.hypot(x.value);
+                    positive(*x, "size")?;
+                    *x = apply("*", *x, 0.5)?;
+                    radius = radius.hypot(*x);
                 }
                 Node::new(dim, radius, Kind::Leaf(instruction(op, &half)))
             }
@@ -460,7 +452,7 @@ impl<'a> Eval<'a> {
                 let mut vertices = Vec::new();
                 for point in points {
                     let xy = point.vector(2)?;
-                    radius = radius.max(xy[0].value.hypot(xy[1].value));
+                    radius = radius.max(xy[0].hypot(xy[1]));
                     vertices.push(instruction(VERTEX, &xy));
                 }
                 self.tick(vertices.len())?;
@@ -472,7 +464,7 @@ impl<'a> Eval<'a> {
                     "difference" => (DIFFERENCE, zero),
                     "smooth-union" => {
                         let k = a.need("k|radius|r")?.scalar()?;
-                        self.runtime.positive(k, "smooth radius")?;
+                        positive(k, "smooth radius")?;
                         (SMOOTH, k)
                     }
                     _ => (UNION, zero),
@@ -493,7 +485,7 @@ impl<'a> Eval<'a> {
                     r = match opcode {
                         DIFFERENCE => r,
                         INTERSECTION => r.min(s.radius),
-                        SMOOTH => r.max(s.radius) + k.value * 0.25,
+                        SMOOTH => r.max(s.radius) + k * 0.25,
                         _ => r.max(s.radius),
                     }
                 }
@@ -508,7 +500,7 @@ impl<'a> Eval<'a> {
                 let s = a.need("shape")?.shape()?;
                 let (op, xyz, extra) = if name == "translate" {
                     let xy = v.vector(s.dim as usize)?;
-                    let extent = xy.iter().fold(0.0_f32, |acc, x| acc.hypot(x.value));
+                    let extent = xy.iter().fold(0.0_f32, |acc, x| acc.hypot(*x));
                     (TRANSLATE, xy, extent)
                 } else if s.dim == 2 {
                     (ROTATE, vec![zero, zero, v.scalar()?], 0.)
@@ -531,23 +523,21 @@ impl<'a> Eval<'a> {
                 let x = a.need(key)?.scalar()?;
                 let s = a.need("shape|profile")?.shape()?;
                 if name != "offset" {
-                    self.runtime.positive(x, name)?
+                    positive(x, name)?
                 }
                 let r = s.radius;
                 match name {
-                    "scale" => Node::new(
-                        s.dim,
-                        r * x.value,
-                        Kind::Transform(instruction(SCALE, &[x]), s),
-                    ),
+                    "scale" => {
+                        Node::new(s.dim, r * x, Kind::Transform(instruction(SCALE, &[x]), s))
+                    }
                     "offset" => Node::new(
                         s.dim,
-                        r + x.value.max(0.),
+                        r + x.max(0.),
                         Kind::Modifier(instruction(OFFSET, &[x]), s),
                     ),
                     "shell" => Node::new(
                         s.dim,
-                        r + x.value * 0.5,
+                        r + x * 0.5,
                         Kind::Modifier(instruction(SHELL, &[x]), s),
                     ),
                     _ => {
@@ -556,7 +546,7 @@ impl<'a> Eval<'a> {
                         }
                         Node::new(
                             3,
-                            r.hypot(x.value * 0.5),
+                            r.hypot(x * 0.5),
                             Kind::Extrude(instruction(SLAB, &[x]), s),
                         )
                     }

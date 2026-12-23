@@ -6,9 +6,19 @@ publish = false
 
 [dependencies]
 bytemuck = "1.21"
+egui = { version = "0.31", default-features = false }
+egui-wgpu = { version = "0.31", default-features = false }
+egui-winit = { version = "0.31", default-features = false }
 pollster = "0.4"
 wgpu = { version = "24.0.5", default-features = false, features = ["dx12", "wgsl"] }
 winit = "0.30.12"
 
 [dev-dependencies]
 naga = { version = "24", features = ["wgsl-in"] }
+
+# Skip debug info for dependencies. Their symbols made slime.pdb over 100 MB,
+# and cargo copies the binary and its PDB into target\debug on every build when
+# the drive has no hard links (exFAT), which costs seconds per launch. The
+# slime crate itself keeps full debug info.
+[profile.dev.package."*"]
+debug = false

@@ -13,6 +13,8 @@
     (circle bore)
     (radial 6 0.56 (circle 0.16))))
 
-(defn myshape [rotation (bore 0.22) (depth 0.3)]
+(def rotation 0.55)
+
+(defn myshape [(bore 0.22) (depth 0.3)]
   (rotate [-0.28 0.45 rotation]
     (extrude depth (gear bore))))
