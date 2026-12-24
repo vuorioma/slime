@@ -36,7 +36,7 @@ impl Aabb {
             max: self.max.map(|x| x + by),
         }
     }
-    fn join(self, other: Self) -> Self {
+    pub fn join(self, other: Self) -> Self {
         Self {
             min: AXES.map(|i| self.min[i].min(other.min[i])),
             max: AXES.map(|i| self.max[i].max(other.max[i])),
@@ -45,6 +45,34 @@ impl Aabb {
     /// Volume of a solid's box, area of a profile's.
     pub fn size(&self, dim: u8) -> f32 {
         self.half()[..dim as usize].iter().product()
+    }
+    /// In proportion to the surface of a solid's box, or the outline of a
+    /// profile's: how likely a passing ray comes near it.
+    pub fn surface(&self, dim: u8) -> f32 {
+        let [x, y, z] = self.half();
+        if dim == 2 {
+            x + y
+        } else {
+            x * y + y * z + z * x
+        }
+    }
+    /// How far the box reaches from the z axis.
+    pub fn reach(&self) -> f32 {
+        let side = |i: usize| self.min[i].abs().max(self.max[i].abs());
+        side(0).hypot(side(1))
+    }
+    /// How far the box reaches along a direction, lowest and highest. A
+    /// profile's box is endless along z, where a direction for it is zero.
+    pub fn along(&self, direction: [f32; 3]) -> [f32; 2] {
+        let mut ends = [0.0; 2];
+        for i in AXES.into_iter().filter(|i| direction[*i] != 0.0) {
+            let (a, b) = (self.min[i] * direction[i], self.max[i] * direction[i]);
+            ends = [ends[0] + a.min(b), ends[1] + a.max(b)];
+        }
+        ends
+    }
+    fn map(&self, place: impl Fn([f32; 3]) -> [f32; 3]) -> Self {
+        Self::around(self.corners().into_iter().map(place))
     }
     pub fn corners(&self) -> [[f32; 3]; 8] {
         let pick = |n: usize, i: usize| {
@@ -85,6 +113,13 @@ pub fn rotated(q: [f32; 3], angles: [f32; 3]) -> [f32; 3] {
     [x, y, z]
 }
 
+/// The mirror image of a point across the plane through the origin with
+/// this normal.
+pub fn reflected(p: [f32; 3], normal: [f32; 3]) -> [f32; 3] {
+    let off: f32 = AXES.iter().map(|i| p[*i] * normal[*i]).sum();
+    AXES.map(|i| p[i] - 2.0 * off * normal[i])
+}
+
 /// The box around `kind`. `radius` is the reach that construction worked
 /// out, used where nothing better is known.
 pub fn of(dim: u8, radius: f32, kind: &Kind) -> Aabb {
@@ -95,10 +130,21 @@ pub fn of(dim: u8, radius: f32, kind: &Kind) -> Aabb {
             BOX => Aabb::symmetric([n(op, 1), n(op, 2), n(op, 3)]),
             RECTANGLE => Aabb::symmetric([n(op, 1), n(op, 2), FLAT]),
             SPHERE | CIRCLE => Aabb::cube(dim, n(op, 1)),
+            CYLINDER => Aabb::symmetric([n(op, 1), n(op, 2), n(op, 1)]),
+            CONE => {
+                let r = n(op, 1).max(n(op, 2));
+                Aabb::symmetric([r, n(op, 3), r])
+            }
+            TORUS => {
+                let r = n(op, 1) + n(op, 2);
+                Aabb::symmetric([r, n(op, 2), r])
+            }
+            CAPSULE => Aabb::symmetric([n(op, 1), n(op, 1) + n(op, 2), n(op, 1)]),
             _ => loose,
         },
-        Kind::Polygon(points) => {
+        Kind::Points(op, points) => {
             let flat = Aabb::around(points.iter().map(|p| [n(p, 1), n(p, 2), 0.0]));
+            let flat = flat.grow(if op[0] == STROKE { n(op, 2) } else { 0.0 });
             Aabb {
                 min: [flat.min[0], flat.min[1], -FLAT],
                 max: [flat.max[0], flat.max[1], FLAT],
@@ -117,7 +163,15 @@ pub fn of(dim: u8, radius: f32, kind: &Kind) -> Aabb {
                 },
                 ROTATE => {
                     let angles = [n(op, 1), n(op, 2), n(op, 3)];
-                    Aabb::around(inner.corners().into_iter().map(|c| rotated(c, angles)))
+                    inner.map(|c| rotated(c, angles))
+                }
+                REFLECT | MIRROR => {
+                    let image = inner.map(|c| reflected(c, [n(op, 1), n(op, 2), n(op, 3)]));
+                    if op[0] == MIRROR {
+                        inner.join(image)
+                    } else {
+                        image
+                    }
                 }
                 REVOLVE => {
                     let reach = inner.min[0].abs().max(inner.max[0].abs());
@@ -135,7 +189,55 @@ pub fn of(dim: u8, radius: f32, kind: &Kind) -> Aabb {
             PAINT => s.bound,
             _ => loose,
         },
-        Kind::Array(fold, step, s) => {
+        Kind::Sweep(_, path, s) => {
+            // The profile's own reach, and more at a corner: there the two
+            // sides meet in a mitre, which sticks out farther.
+            let point = |i: usize| [1, 2, 3].map(|k| n(&path[i], k));
+            let ends = (path.len() - 1) / 2;
+            let direction = |i: usize| {
+                let (a, b) = (point(2 * i), point(2 * i + 2));
+                let v = AXES.map(|k| b[k] - a[k]);
+                let size = v[0].hypot(v[1]).hypot(v[2]);
+                v.map(|x| x / size)
+            };
+            let mut stretch = 1.0f32;
+            for i in 0..ends {
+                let (u, v) = (direction(i), direction((i + 1) % ends));
+                let cosine: f32 = AXES.iter().map(|k| u[*k] * v[*k]).sum();
+                // An open path has no corner between its ends.
+                if i + 1 < ends || point(0) == point(2 * ends) {
+                    stretch = stretch.max(1.0 / ((1.0 + cosine) / 2.0).max(1e-4).sqrt());
+                }
+            }
+            let line = Aabb::around((0..=ends).map(|i| point(2 * i)));
+            line.grow(s.bound.reach() * stretch)
+        }
+        Kind::Copies(fold, s) if fold[0][0] != ARRAY => {
+            let count = n(&fold[0], 1);
+            let flat = fold[0][0] == RING_FLAT;
+            if count <= 64.0 {
+                let copies = (0..count as u32).map(|k| {
+                    let angle = std::f32::consts::TAU * k as f32 / count;
+                    let turn = if flat {
+                        [0.0, 0.0, angle]
+                    } else {
+                        [0.0, angle, 0.0]
+                    };
+                    s.bound.map(|c| rotated(c, turn))
+                });
+                return copies.reduce(Aabb::join).unwrap_or(loose);
+            }
+            let other = if flat { 1 } else { 2 };
+            let side = |i: usize| s.bound.min[i].abs().max(s.bound.max[i].abs());
+            let reach = side(0).hypot(side(other));
+            let mut all = s.bound;
+            for i in [0, other] {
+                (all.min[i], all.max[i]) = (-reach, reach);
+            }
+            all
+        }
+        Kind::Copies(fold, s) => {
+            let (fold, step) = (&fold[0], &fold[1]);
             // From the first copy to the last.
             let last = n(fold, 1) - 1.0;
             let moved = Aabb {
@@ -209,6 +311,8 @@ impl Placement {
                 let unit = |i: usize| AXES.map(|j| (i == j) as u8 as f32);
                 next.m = AXES.map(|i| self.direction(rotated(unit(i), v)));
             }
+            // The half that is not a mirror image.
+            MIRROR => {}
             _ => return None,
         }
         Some(next)

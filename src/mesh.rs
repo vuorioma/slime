@@ -1,5 +1,7 @@
 //! Turns a grid of distances into triangles, and writes them as glTF.
 
+use crate::skin::Skin;
+
 /// A box of evenly spaced sample points. Sample (i, j, k) is at
 /// `origin + cell * (i, j, k)`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -562,6 +564,9 @@ fn crossing(d: &[f32; 8]) -> Option<[f32; 3]> {
 pub struct Piece<'a> {
     pub mesh: &'a Mesh,
     pub offsets: &'a [[f32; 3]],
+    /// One per position, or none: its place in the textures of the skin,
+    /// from 0 to 1 and with v down the picture.
+    pub places: &'a [[f32; 2]],
 }
 
 /// One mesh as a binary glTF file, where it was made.
@@ -571,8 +576,10 @@ pub fn glb(mesh: &Mesh, name: &str) -> Result<Vec<u8>, String> {
         &[Piece {
             mesh,
             offsets: &[[0.0; 3]],
+            places: &[],
         }],
         name,
+        None,
     )
 }
 
@@ -584,7 +591,10 @@ pub fn glb(mesh: &Mesh, name: &str) -> Result<Vec<u8>, String> {
 /// is negated and each triangle turned over. The model then looks the same
 /// in a glTF viewer as in Slime's, instead of mirrored. glTF also has v
 /// pointing down the picture, so v is negated.
-pub fn scene(pieces: &[Piece], name: &str) -> Result<Vec<u8>, String> {
+///
+/// The textures of a skin make one material for all pieces. They go by a
+/// second set of texture coordinates, in which no two parts overlap.
+pub fn scene(pieces: &[Piece], name: &str, skin: Option<&Skin>) -> Result<Vec<u8>, String> {
     let pieces: Vec<&Piece> = pieces
         .iter()
         .filter(|p| !p.mesh.indices.is_empty() && !p.offsets.is_empty())
@@ -640,7 +650,9 @@ pub fn scene(pieces: &[Piece], name: &str) -> Result<Vec<u8>, String> {
             first, vertices, low[0], low[1], low[2], high[0], high[1], high[2]
         ));
         let start = data.len();
-        for x in mesh.normals.iter().flat_map(mirror) {
+        // A triangle without area has no normal. glTF wants one anyway.
+        let normal = |n: &[f32; 3]| if *n == [0.0; 3] { [0.0, 1.0, 0.0] } else { mirror(n) };
+        for x in mesh.normals.iter().flat_map(normal) {
             data.extend(x.to_le_bytes());
         }
         view(&data, start, 34962);
@@ -662,6 +674,20 @@ pub fn scene(pieces: &[Piece], name: &str) -> Result<Vec<u8>, String> {
             ));
             uv_attribute = format!(r#","TEXCOORD_0":{}"#, first + 2);
         }
+        let mut material = "";
+        if skin.is_some() && textured && piece.places.len() == vertices {
+            let start = data.len();
+            for x in piece.places.iter().flatten() {
+                data.extend(x.to_le_bytes());
+            }
+            view(&data, start, 34962);
+            accessors.push(format!(
+                r#"{{"bufferView":{},"componentType":5126,"count":{vertices},"type":"VEC2"}}"#,
+                first + 3
+            ));
+            uv_attribute += &format!(r#","TEXCOORD_1":{}"#, first + 3);
+            material = r#","material":0"#;
+        }
         let start = data.len();
         for triangle in mesh.indices.as_chunks::<3>().0 {
             for corner in [triangle[0], triangle[2], triangle[1]] {
@@ -674,7 +700,7 @@ pub fn scene(pieces: &[Piece], name: &str) -> Result<Vec<u8>, String> {
             r#"{{"bufferView":{last},"componentType":5125,"count":{corners},"type":"SCALAR"}}"#
         ));
         meshes.push(format!(
-            r#"{{"primitives":[{{"attributes":{{"POSITION":{first},"NORMAL":{}{uv_attribute}}},"indices":{last}}}]}}"#,
+            r#"{{"primitives":[{{"attributes":{{"POSITION":{first},"NORMAL":{}{uv_attribute}}},"indices":{last}{material}}}]}}"#,
             first + 1
         ));
         for (copy, offset) in piece.offsets.iter().enumerate() {
@@ -697,16 +723,46 @@ pub fn scene(pieces: &[Piece], name: &str) -> Result<Vec<u8>, String> {
             nodes.push(format!(r#"{{"mesh":{number},"name":"{called}"{place}}}"#));
         }
     }
+    let mut look = String::new();
+    if let Some(skin) = skin {
+        let mut images = Vec::new();
+        for file in [&skin.colour, &skin.finish] {
+            images.push(format!(
+                r#"{{"bufferView":{},"mimeType":"image/png"}}"#,
+                views.len()
+            ));
+            views.push(format!(
+                r#"{{"buffer":0,"byteOffset":{},"byteLength":{}}}"#,
+                data.len(),
+                file.len()
+            ));
+            data.extend(file);
+            data.resize(data.len().next_multiple_of(4), 0);
+        }
+        look = format!(
+            concat!(
+                r#""materials":[{{"name":"{}","pbrMetallicRoughness":{{"#,
+                r#""baseColorTexture":{{"index":0,"texCoord":1}},"#,
+                r#""metallicRoughnessTexture":{{"index":1,"texCoord":1}}}}}}],"#,
+                r#""textures":[{{"sampler":0,"source":0}},{{"sampler":0,"source":1}}],"#,
+                r#""samplers":[{{"magFilter":9729,"minFilter":9987,"wrapS":33071,"wrapT":33071}}],"#,
+                r#""images":[{}],"#
+            ),
+            name,
+            images.join(",")
+        );
+    }
     let listed: Vec<String> = (0..nodes.len()).map(|i| i.to_string()).collect();
     let mut json = format!(
         concat!(
             r#"{{"asset":{{"version":"2.0","generator":"Slime"}},"scene":0,"#,
-            r#""scenes":[{{"nodes":[{}]}}],"nodes":[{}],"meshes":[{}],"#,
+            r#""scenes":[{{"nodes":[{}]}}],"nodes":[{}],"meshes":[{}],{}"#,
             r#""buffers":[{{"byteLength":{}}}],"bufferViews":[{}],"accessors":[{}]}}"#
         ),
         listed.join(","),
         nodes.join(","),
         meshes.join(","),
+        look,
         data.len(),
         views.join(","),
         accessors.join(","),
@@ -774,6 +830,36 @@ mod tests {
         for ((a, b), count) in &edges {
             assert_eq!((*count, edges.get(&(*b, *a))), (1, Some(&1)));
         }
+    }
+
+    #[test]
+    fn a_skin_goes_by_the_second_texture_coordinates() {
+        let (_, mut mesh) = ball(1.0, 8);
+        mesh.uvs = mesh.positions.iter().map(|p| [p[0], p[1]]).collect();
+        let places = vec![[0.25, 0.75]; mesh.positions.len()];
+        let skin = Skin {
+            size: [1, 1],
+            colour: vec![1, 2, 3],
+            finish: vec![4, 5],
+        };
+        let piece = Piece {
+            mesh: &mesh,
+            offsets: &[[0.0; 3]],
+            places: &places,
+        };
+        let file = scene(&[piece], "ball", Some(&skin)).unwrap();
+        let json = u32::from_le_bytes(file[12..16].try_into().unwrap()) as usize;
+        let text = std::str::from_utf8(&file[20..20 + json]).unwrap();
+        assert!(
+            text.contains(r#""TEXCOORD_1":3},"indices":4,"material":0"#),
+            "{text}"
+        );
+        assert!(
+            text.contains(r#""baseColorTexture":{"index":0,"texCoord":1}"#),
+            "{text}"
+        );
+        // The two images are at the end, each from a multiple of four.
+        assert_eq!(file[file.len() - 8..], [1, 2, 3, 0, 4, 5, 0, 0]);
     }
 
     #[test]
@@ -973,13 +1059,15 @@ mod tests {
             Piece {
                 mesh: &ball,
                 offsets: &[[0.0; 3], [3.0, 0.0, 2.0]],
+                places: &[],
             },
             Piece {
                 mesh: &ball,
                 offsets: &[[0.0, 5.0, 0.0]],
+                places: &[],
             },
         ];
-        let file = scene(&pieces, "town").unwrap();
+        let file = scene(&pieces, "town", None).unwrap();
         let json = u32::from_le_bytes(file[12..16].try_into().unwrap()) as usize;
         let text = std::str::from_utf8(&file[20..20 + json]).unwrap();
         assert!(text.contains(r#""scenes":[{"nodes":[0,1,2]}]"#), "{text}");

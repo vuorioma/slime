@@ -12,8 +12,8 @@ fn defaults_keep_their_types_and_can_be_overridden() {
     assert_eq!(p.params.len(), 1);
     assert_eq!(p.params[0].name, "r");
     assert_eq!(p.ops[0][1], 1f32.to_bits());
-    assert_eq!(p.ops[1][1], 3f32.to_bits());
-    assert_eq!(p.ops[3], [SPHERE, 2f32.to_bits(), 0, 0]);
+    assert_eq!(p.ops[2][1], 3f32.to_bits());
+    assert_eq!(p.ops[4], [SPHERE, 2f32.to_bits(), 0, 0]);
     let err = encode(r#"(defn myshape [(label "a ; b")] (sphere :radius label))"#).unwrap_err();
     assert!(err.contains("a ; b"));
     assert!(encode(r#"(defn myshape [(label "unfinished)] (box))"#).is_err());
@@ -47,18 +47,20 @@ fn chosen_values_replace_defaults_by_name() {
 fn any_function_of_the_file_can_be_built() {
     let source = "(defn ball [(r 2)] (sphere :radius r))\n(defn pair [] (union (ball) (box)))";
     let mut p = encode_with(source, "ball", &[], Path::new("")).unwrap();
-    assert_eq!(p.ops, [[SPHERE, 2f32.to_bits(), 0, 0]]);
+    // The model is merged into the distance that the interpreter starts with.
+    let ball = |r: f32| [[SPHERE, r.to_bits(), 0, 0], simple(UNION)];
+    assert_eq!(p.ops, ball(2.));
     assert_eq!(p.params[0].name, "r");
     // A refresh builds the same function again.
     p.params[0].value = 3.;
     p.refresh().unwrap();
-    assert_eq!(p.ops, [[SPHERE, 3f32.to_bits(), 0, 0]]);
+    assert_eq!(p.ops, ball(3.));
     assert_eq!(
         encode_with(source, "pair", &[], Path::new(""))
             .unwrap()
             .ops
             .len(),
-        3
+        4
     );
     let err = encode_with(source, "duck", &[], Path::new("")).unwrap_err();
     assert!(
@@ -134,7 +136,7 @@ fn dump_shows_raw_words_parameters_and_inline_vertices() {
     assert!(listing.contains("SLAB 2"));
     assert!(listing.contains("POLYGON 3 vertices"));
     assert_eq!(listing.matches("VERTEX").count(), 3);
-    assert!(listing.trim_end().ends_with("EXTRUDE"));
+    assert!(listing.contains("EXTRUDE") && listing.trim_end().ends_with("UNION"));
 }
 
 #[test]
@@ -142,7 +144,7 @@ fn wide_union_folds_pairwise() {
     let p =
         body("(union (translate [-3 0 0] (sphere :radius 1)) (sphere :radius 2) (translate [3 0 0] (sphere :radius 1)))")
             .unwrap();
-    assert_eq!(p.ops.iter().filter(|op| op[0] == UNION).count(), 2);
+    assert_eq!(p.ops.iter().filter(|op| op[0] == UNION).count(), 3);
 }
 
 fn body(expr: &str) -> Result<Program> {
@@ -198,7 +200,7 @@ fn parameter_values_are_written_into_the_records() {
         p.ops[1],
         [BOX, 0.5f32.to_bits(), 0.5f32.to_bits(), 0.5f32.to_bits()]
     );
-    assert_eq!(p.ops.len(), 4);
+    assert_eq!(p.ops.len(), 5);
     p.params[0].value = 2.;
     p.params[1].value = 4.;
     // A parameter can also decide how many shapes there are.
@@ -206,13 +208,13 @@ fn parameter_values_are_written_into_the_records() {
     p.refresh().unwrap();
     assert_eq!(p.ops[0], [ROTATE, 0, 4f32.to_bits(), 0]);
     assert_eq!(p.ops[1][1], 1f32.to_bits());
-    assert_eq!(p.ops.len(), 6);
+    assert_eq!(p.ops.len(), 7);
     assert_eq!(p.params[1].default, 2.);
 
     // A value that cannot be encoded leaves the program as it was.
     p.params[1].value = -1.;
     assert!(p.refresh().is_err());
-    assert_eq!(p.ops.len(), 6);
+    assert_eq!(p.ops.len(), 7);
 }
 
 #[test]
@@ -246,24 +248,27 @@ fn union_restores_only_before_another_sibling() {
             (translate [0 0 1] (box)) (translate [0 0 2] (box))))",
     )
     .unwrap();
-    let opcodes: Vec<_> = p.ops.iter().map(|op| op[0] & 255).collect();
+    let culling = |op: &&Instruction| matches!(op[0], SKIP | CENTRE | HALF_SIZE);
+    let ops: Vec<_> = p.ops.iter().filter(|op| !culling(op)).collect();
+    let opcodes: Vec<_> = ops.iter().map(|op| op[0]).collect();
     assert_eq!(
         opcodes,
         [
             ROTATE,
             BOX,
+            UNION,
             PUSH_POSITION,
             TRANSLATE,
             BOX,
-            POP_POSITION,
             UNION,
+            POP_POSITION,
             TRANSLATE,
             BOX,
             UNION
         ]
     );
-    assert_eq!(p.ops[3][3], 1f32.to_bits());
-    assert_eq!(p.ops[7][3], 2f32.to_bits());
+    assert_eq!(ops[4][3], 1f32.to_bits());
+    assert_eq!(ops[8][3], 2f32.to_bits());
     assert_eq!((p.positions, p.distances), (1, 2));
 }
 
@@ -274,9 +279,8 @@ fn nested_and_wide_unions() {
             (union (rotate [0 a 0] (sphere)) (box))) (box))",
     )
     .unwrap();
-    assert_eq!((p.positions, p.distances), (2, 3));
-    // A SKIP, its box and a PUSH_POSITION come before the second operand.
-    assert_eq!((p.ops[1][0], p.ops[5][0]), (SKIP, TRANSLATE));
+    // A union inside a union merges into the same distance.
+    assert_eq!((p.positions, p.distances), (2, 2));
     let wide = body(&format!("(union {})", "(box)".repeat(100))).unwrap();
     assert_eq!((wide.positions, wide.distances), (0, 2));
 }
@@ -288,7 +292,7 @@ fn stack_limits() {
     let mut distances = positions.clone();
     for _ in 0..STACK_SIZE {
         positions = format!("(union (translate [1 0 0] {positions}) (box))");
-        distances = format!("(union (box) {distances})");
+        distances = format!("(smooth-union 0.1 (box) {distances})");
     }
     assert_eq!(body(&positions).unwrap().positions, STACK_SIZE);
     assert!(body(&format!("(union (rotate [a 0 0] {positions}) (box))")).is_err());
@@ -305,7 +309,8 @@ fn sample_matches_gpu_layout() {
         ops[1],
         [2, 0.65f32.to_bits(), 0.65f32.to_bits(), 0.65f32.to_bits()]
     );
-    assert_eq!(ops.len(), 2);
+    assert_eq!(ops[2], [7, 0, 0, 0]);
+    assert_eq!(ops.len(), 3);
 }
 
 #[test]
@@ -349,6 +354,16 @@ fn rejects_bad_programs() {
 fn skips(p: &Program) -> Vec<usize> {
     (0..p.ops.len()).filter(|i| p.ops[*i][0] == SKIP).collect()
 }
+/// The boxes that are tested: centre, half size, and the record that a SKIP
+/// goes on with.
+fn boxes(p: &Program) -> Vec<([f32; 3], [f32; 3], usize)> {
+    let read = |at: usize| {
+        assert_eq!((p.ops[at + 1][0], p.ops[at + 2][0]), (CENTRE, HALF_SIZE));
+        let end = at + 3 + p.ops[at][1] as usize;
+        (numbers(&p.ops[at + 1]), numbers(&p.ops[at + 2]), end)
+    };
+    skips(p).into_iter().map(read).collect()
+}
 fn numbers(op: &Instruction) -> [f32; 3] {
     [1, 2, 3].map(|i| f32::from_bits(op[i]))
 }
@@ -365,16 +380,17 @@ fn hard_unions_skip_fixed_operands() {
         "(defn myshape [] (union {PART} (translate [5 0 0] {PART})))"
     ))
     .unwrap();
-    // The parts' own operands are too short to guard. Only the far part is.
-    let [at] = skips(&p)[..] else {
-        panic!("{:?}", skips(&p))
+    // Boxes 0.2 wide at 0 and 0.3 along x, a sphere of radius 0.1 at 0.3 along
+    // y. The far part is the last operand, so passing it ends the program.
+    let far = |p: &Program, half: [f32; 3]| {
+        let mut all = boxes(p).into_iter();
+        all.any(|(c, h, end)| near(h, half) && c[0] > 5.0 && end == p.ops.len())
     };
-    // The count covers the operand and its UNION, which ends the program.
-    assert_eq!(at + 3 + p.ops[at][1] as usize, p.ops.len());
-    assert_eq!((p.ops[at + 1][0], p.ops[at + 2][0]), (CENTRE, HALF_SIZE));
-    // Boxes 0.2 wide at 0 and 0.3 along x, a sphere of radius 0.1 at 0.3 along y.
-    assert!(near(numbers(&p.ops[at + 1]), [5.15, 0.15, 0.0]));
-    assert!(near(numbers(&p.ops[at + 2]), [0.25, 0.25, 0.1]));
+    assert!(far(&p, [0.25, 0.25, 0.1]), "{:?}", boxes(&p));
+    // No box is tested twice in a row, and none around the whole model.
+    assert!(boxes(&p).iter().all(|(_, half, _)| half[0] < 2.0));
+    let tests: Vec<_> = skips(&p).iter().map(|at| &p.ops[at + 1..at + 3]).collect();
+    assert!(tests.windows(2).all(|pair| pair[0] != pair[1]));
     let bound = p.bound.unwrap();
     assert!(near(bound.centre, [2.65, 0.15, 0.0]));
     assert!(near(bound.half, [2.75, 0.25, 0.1]));
@@ -385,13 +401,10 @@ fn hard_unions_skip_fixed_operands() {
         "(defn myshape [(s 0.2)] (union {live} (translate [5 0 0] {live})))"
     ))
     .unwrap();
-    let [at] = skips(&p)[..] else {
-        panic!("{:?}", skips(&p))
-    };
-    assert!(near(numbers(&p.ops[at + 2]), [0.25, 0.25, 0.1]));
+    assert!(far(&p, [0.25, 0.25, 0.1]));
     p.params[0].value = 0.4;
     p.refresh().unwrap();
-    assert!(near(numbers(&p.ops[at + 2]), [0.35, 0.3, 0.2]));
+    assert!(far(&p, [0.35, 0.3, 0.2]));
     assert!(near(p.bound.unwrap().half, [2.85, 0.3, 0.2]));
     // The whole model, the outer union and its two parts, by nesting level.
     assert_eq!(p.outlines.len(), 4);
@@ -416,20 +429,51 @@ fn turned_operand_is_tested_on_its_own_axes() {
         "(defn myshape [] (union (box) (rotate [0 0 0.7853982] {beam})))"
     ))
     .unwrap();
-    let at = skips(&p);
-    assert_eq!(at.len(), 2, "{p}");
-    // First the box around the turned beam, on the union's axes.
-    assert_eq!(p.ops[at[0]][2], 0);
-    assert!(near(numbers(&p.ops[at[0] + 2]), [1.584, 1.584, 0.24]));
-    // Then, past the ROTATE, the beam's own box. It leaves a distance.
-    assert_eq!(p.ops[at[1] - 1][0], ROTATE);
-    assert_eq!(p.ops[at[1]][2], 1);
-    assert!(near(numbers(&p.ops[at[1] + 2]), [2.0, 0.24, 0.24]));
-    // It jumps to the UNION that the outer SKIP jumps past.
-    let inner_end = at[1] + 3 + p.ops[at[1]][1] as usize;
-    let outer_end = at[0] + 3 + p.ops[at[0]][1] as usize;
-    assert_eq!(p.ops[inner_end][0], UNION);
-    assert_eq!((inner_end + 1, outer_end), (p.ops.len(), p.ops.len()));
+    let turn = p.ops.iter().position(|op| op[0] == ROTATE).unwrap();
+    // First the box around the turned beam, on the union's axes. Then, past
+    // the ROTATE, the beam's own box. Both pass the whole beam.
+    for (at, half) in [
+        (turn - 3, [1.584, 1.584, 0.24]),
+        (turn + 1, [2.0, 0.24, 0.24]),
+    ] {
+        assert_eq!(p.ops[at][0], SKIP, "{}", p.listing());
+        assert!(near(numbers(&p.ops[at + 2]), half));
+        assert_eq!(at + 3 + p.ops[at][1] as usize, p.ops.len());
+    }
+}
+
+#[test]
+fn long_unions_and_cutters_are_tested_in_groups() {
+    let row = "(for [i (range 64)] (translate [i 0 0] (union (box :size 0.5) (sphere :r 0.3) (circle-rod))))";
+    let source = |body: &str| {
+        encode(&format!(
+            "(defn circle-rod [] (extrude 0.9 (circle :r 0.1)))\n(defn myshape [] {body})"
+        ))
+        .unwrap()
+    };
+    // Half of the row is passed with one test, and then half of the rest.
+    let p = source(&format!("(union {row})"));
+    let longest = boxes(&p)
+        .iter()
+        .map(|(_, half, _)| half[0])
+        .fold(0.0, f32::max);
+    assert!((14.0..18.0).contains(&longest), "{longest}");
+    assert!(p.positions <= 2 && p.distances <= 4, "{p}");
+    // Cutters count where they reach deeper than the surface is away, and a
+    // smooth union reaches farther by the width of its blend.
+    let [sign, margin] = [2, 3];
+    let p = source(&format!("(difference (box :size 9) {row})"));
+    assert!(skips(&p)
+        .iter()
+        .all(|at| p.ops[*at][sign] == (-1f32).to_bits()));
+    let p = source(&format!("(smooth-union 0.25 (box :size 9) {row})"));
+    assert!(skips(&p)
+        .iter()
+        .any(|at| p.ops[*at][margin] == 0.25f32.to_bits()));
+    // An operand of an intersection counts however far away it is.
+    let p = source(&format!("(intersection (box :size 9) (union {row}) (box))"));
+    let first = p.ops.iter().position(|op| op[0] == SKIP).unwrap();
+    assert!(p.ops[..first].iter().any(|op| op[0] == BOX));
 }
 
 #[test]
@@ -541,7 +585,7 @@ fn paint_marks_a_solid_with_a_material_slot() {
     let p = p.unwrap();
     assert_eq!(p.span, [[0.5, -0.5, -0.5], [1.5, 0.5, 0.5]]);
     // A material that equals one in use shares its slot, the default too.
-    assert_eq!(p.ops.last(), Some(&[PAINT, 0, 0, 0]));
+    assert_eq!(p.ops[p.ops.len() - 2], [PAINT, 0, 0, 0]);
     let p = encode(
         "(defn tile [x] (paint (material :color [1 0 0]) (translate [x 0 0] (box))))
          (defn myshape [] (union (for [x (range 8)] (tile x))))",
@@ -608,7 +652,7 @@ fn array_repeats_a_shape_along_a_step() {
     assert_eq!(p.span[1][0], 2.5);
     // One copy is the shape itself.
     let one = encode("(defn myshape [] (array :count 1 :axis [2 0 0] (box :size 1)))").unwrap();
-    assert_eq!(one.ops.len(), 1);
+    assert_eq!(one.ops.len(), 2);
     // A shape off its origin is as wide as it is, not as far as it reaches.
     encode("(defn myshape [] (array 3 [1 0 0] (translate [5 0 0] (box :size 1))))").unwrap();
     // Profiles repeat too, and arrays nest into grids.
@@ -647,4 +691,332 @@ fn a_string_for_a_color_is_the_path_of_an_image() {
     assert_eq!((image.width, image.height), (2, 1));
     assert_eq!(image.rgba, [255, 0, 0, 255, 0, 0, 255, 255]);
     assert!(p.to_string().contains("texture images/stripes.png, 2 x 1"));
+}
+
+#[test]
+fn if_and_comparisons_choose_during_construction() {
+    let size = |expr: &str| {
+        let p = body(&format!("(box :size {expr})")).map_err(|e| panic!("{expr}: {e}"));
+        2.0 * f32::from_bits(p.unwrap().ops[0][1])
+    };
+    for (expr, expected) in [
+        ("(if (< 1 2) 3 4)", 3.),
+        ("(if (> 1 2) 3 4)", 4.),
+        ("(if (= 2 2) 3 4)", 3.),
+        ("(if (<= 2 2) 3 4)", 3.),
+        ("(if (>= 1 2) 3 4)", 4.),
+        // Only the branch that is taken is evaluated.
+        ("(if a 3 (/ 1 0))", 3.),
+        ("(+ 1 (mod 7 3))", 2.),
+        ("(mod -1 3)", 2.),
+        ("(+ 1 (mod 4 2))", 1.),
+        ("(mod 2.75 1)", 0.75),
+        ("(floor 2.9)", 2.),
+        ("(+ 5 (floor -0.5))", 4.),
+        ("(dot (floor [1.5 2.5]) [1 1])", 3.),
+    ] {
+        assert!(
+            (size(expr) - expected).abs() < 1e-6,
+            "{expr}: {}",
+            size(expr)
+        );
+    }
+    // Without an else, nothing is added to a list of shapes.
+    let p = body("(union (for [i (range 9)] (if (= (mod i 2) 0) (translate [i 0 0] (box)))))");
+    assert_eq!(p.unwrap().ops.iter().filter(|op| op[0] == BOX).count(), 5);
+    // A function can call itself, as long as that ends.
+    let tower = |n: i32| {
+        encode(&format!(
+            "(defn tower [n] (union (box) (if (> n 1) (translate [0 1 0] (scale 0.9 (tower (- n 1)))))))
+             (defn myshape [] (tower {n}))"
+        ))
+    };
+    let boxes = tower(5)
+        .unwrap()
+        .ops
+        .iter()
+        .filter(|op| op[0] == BOX)
+        .count();
+    assert_eq!(boxes, 5);
+    assert!(tower(1000).is_err());
+    for wrong in [
+        "(if)",
+        "(if a)",
+        "(if [1] (box))",
+        "(mod 1 0)",
+        "(union (if 0 (box)))",
+    ] {
+        assert!(body(wrong).is_err(), "{wrong}");
+    }
+}
+
+#[test]
+fn random_numbers_follow_from_their_seed() {
+    let values = |expr: &str| {
+        let p = body(&format!(
+            "(union (for [i (range 500)] (translate [{expr} 0 0] (box))))"
+        ));
+        let ops = p.unwrap().ops;
+        let moves = ops.iter().filter(|op| op[0] == TRANSLATE);
+        moves.map(|op| f32::from_bits(op[1])).collect::<Vec<_>>()
+    };
+    let unit = values("(randf i)");
+    assert_eq!(unit, values("(randf i)"));
+    assert!(unit.iter().all(|x| (0.0..1.0).contains(x)));
+    let mean = unit.iter().sum::<f32>() / 500.0;
+    assert!((mean - 0.5).abs() < 0.05, "{mean}");
+    // A list is a seed too, and another one than its first number.
+    let other = values("(randf [i 1])");
+    assert!(unit.iter().zip(&other).filter(|(a, b)| a == b).count() < 3);
+    // Whole numbers, both ends included, about as many of each.
+    let dice = values("(randn 1 6 i)");
+    for side in 1..=6 {
+        let count = dice.iter().filter(|x| **x == side as f32).count();
+        assert!((50..120).contains(&count), "{side}: {count}");
+    }
+    assert!(values("(randn -2 -2 i)").iter().all(|x| *x == -2.0));
+    for wrong in [
+        "(randf)",
+        "(randn 1 6)",
+        "(randn 6 1 a)",
+        "(randn 1.5 3 a)",
+        "(randf \"a\")",
+    ] {
+        assert!(body(&format!("(box :size {wrong})")).is_err(), "{wrong}");
+    }
+}
+
+#[test]
+fn a_list_of_shapes_is_their_union() {
+    let row = "(for [x [0 2 4]] (translate [x 0 0] (box :size 1)))";
+    let profiles = "(for [x [2 4 6]] (translate [x 0] (circle)))";
+    for (outer, list) in [
+        ("(paint (material) LIST)", row),
+        ("(translate [1 0 0] LIST)", row),
+        ("(rotate [0 1 0] LIST)", row),
+        ("(scale 2 LIST)", row),
+        ("(offset 0.1 LIST)", row),
+        ("(shell 0.1 LIST)", row),
+        ("(array 2 [0 3 0] LIST)", row),
+        ("(ring 3 LIST)", row),
+        ("(mirror [0 1 0] LIST)", row),
+        ("(extrude 1 LIST)", profiles),
+        ("(revolve LIST)", profiles),
+        ("(sweep [[0 0 0] [0 0 1]] LIST)", profiles),
+    ] {
+        let given = body(&outer.replace("LIST", list)).unwrap();
+        let union = body(&outer.replace("LIST", &format!("(union {list})"))).unwrap();
+        assert_eq!(given.ops, union.ops, "{outer}");
+    }
+    // Also what the whole model is, and what a difference cuts from.
+    assert_eq!(
+        body(row).unwrap().ops,
+        body(&format!("(union {row})")).unwrap().ops
+    );
+    let cut = body(&format!("(difference {row} (sphere :r 0.2))")).unwrap();
+    assert_eq!(cut.ops.iter().filter(|op| op[0] == DIFFERENCE).count(), 1);
+    assert!(body("(paint (material) [])")
+        .unwrap_err()
+        .contains("no shapes"));
+    assert!(body("(translate [1 0 0] [(box) 3])").is_err());
+}
+
+#[test]
+fn new_primitives_have_tight_boxes() {
+    for (expr, low, high) in [
+        ("(cylinder :r 1 :h 4)", [-1., -2., -1.], [1., 2., 1.]),
+        ("(cone :r 2 :h 3 :top 1)", [-2., -1.5, -2.], [2., 1.5, 2.]),
+        (
+            "(torus :r 2 :tube 0.5)",
+            [-2.5, -0.5, -2.5],
+            [2.5, 0.5, 2.5],
+        ),
+        // The height counts the round ends.
+        ("(capsule :r 0.5 :h 3)", [-0.5, -1.5, -0.5], [0.5, 1.5, 0.5]),
+        (
+            "(cylinder :r 1 :from [0 1 0] :to [0 5 0])",
+            [-1., 1., -1.],
+            [1., 5., 1.],
+        ),
+        (
+            "(cylinder :r 1 :from [2 0 0] :to [6 0 0])",
+            [2., -1., -1.],
+            [6., 1., 1.],
+        ),
+        (
+            "(capsule :r 1 :from [0 0 0] :to [0 0 -4])",
+            [-1., -1., -5.],
+            [1., 1., 1.],
+        ),
+        (
+            "(cone :r 1 :from [0 3 0] :to [0 0 0])",
+            [-1., 0., -1.],
+            [1., 3., 1.],
+        ),
+        // A beam: as wide as it is level, and as thick as it is not.
+        (
+            "(box :size [2 1] :from [0 0 0] :to [0 0 6])",
+            [-1., -0.5, 0.],
+            [1., 0.5, 6.],
+        ),
+        (
+            "(box :size [2 1] :from [0 0 0] :to [0 6 0])",
+            [-1., 0., -0.5],
+            [1., 6., 0.5],
+        ),
+        // The profile is a floor plan along y, and stands upright along x.
+        (
+            "(extrude 4 :axis [0 1 0] (translate [5 2] (rectangle :size [2 1])))",
+            [4., -2., 1.5],
+            [6., 2., 2.5],
+        ),
+        (
+            "(extrude 4 :axis [1 0 0] (translate [5 2] (rectangle :size [2 1])))",
+            [-2., 1.5, 4.],
+            [2., 2.5, 6.],
+        ),
+        (
+            "(extrude 4 :axis [0 0 -1] (translate [5 2] (rectangle :size [2 1])))",
+            [4., 1.5, -2.],
+            [6., 2.5, 2.],
+        ),
+        (
+            "(extrude :from [0 0 1] :to [0 0 4] (rectangle :size [2 1]))",
+            [-1., -0.5, 1.],
+            [1., 0.5, 4.],
+        ),
+        (
+            "(extrude 1 (stroke :width 0.5 [[0 0] [3 0] [3 2]]))",
+            [-0.25, -0.25, -0.5],
+            [3.25, 2.25, 0.5],
+        ),
+        (
+            "(mirror [1 0 0] (translate [3 0 0] (box :size 2)))",
+            [-4., -1., -1.],
+            [4., 1., 1.],
+        ),
+        (
+            "(ring 4 (translate [3 0 0] (box :size 2)))",
+            [-4., -1., -4.],
+            [4., 1., 4.],
+        ),
+    ] {
+        let p = body(expr).unwrap_or_else(|e| panic!("{expr}: {e}"));
+        assert!(
+            near(p.span[0], low) && near(p.span[1], high),
+            "{expr}: {:?}",
+            p.span
+        );
+    }
+    for (expr, why) in [
+        ("(cylinder :r 0)", "radius"),
+        ("(cylinder 1 2)", "too many positional"),
+        ("(cylinder :from [0 0 0])", "go together"),
+        ("(cylinder :from [0 0 0] :to [0 0 0])", "same point"),
+        (
+            "(cylinder :h 2 :from [0 0 0] :to [0 1 0])",
+            "comes from :from and :to",
+        ),
+        ("(sphere :from [0 0 0] :to [0 1 0])", "unexpected argument"),
+        ("(torus :from [0 0 0] :to [0 1 0])", "unexpected argument"),
+        (
+            "(box :size [1 2 3] :from [0 0 0] :to [0 1 0])",
+            "[width thickness]",
+        ),
+        ("(cone :r 0)", "radius"),
+        ("(cone :r 1 :top -1)", "negative"),
+        (
+            "(extrude 2 :from [0 0 0] :to [0 1 0] (circle))",
+            "expected a shape",
+        ),
+        ("(extrude 2 :axis [0 0 0] (circle))", "axis"),
+        (
+            "(extrude :axis [0 1 0] :from [0 0 0] :to [0 1 0] (circle))",
+            "not both",
+        ),
+        ("(extrude 1 (stroke [[0 0]]))", "2 to 1024"),
+        ("(stroke [[0 0] [1 0]])", "profile"),
+    ] {
+        let err = body(expr).unwrap_err();
+        assert!(err.contains(why), "{expr}: {err}");
+    }
+}
+
+#[test]
+fn rings_and_mirrors_fold_when_the_copies_stay_apart() {
+    let spheres = |expr: &str| {
+        let p = body(expr).unwrap_or_else(|e| panic!("{expr}: {e}"));
+        p.ops.iter().filter(|op| op[0] == SPHERE).count()
+    };
+    // Two evaluations for any number of copies that stay in their slices.
+    assert_eq!(spheres("(ring 6 (translate [2 0 0] (sphere :r 0.5)))"), 2);
+    assert_eq!(
+        spheres("(ring 100000 (translate [90000 0 0] (sphere :r 0.5)))"),
+        2
+    );
+    assert_eq!(
+        spheres("(ring :count 6.8 (translate [0 0 -2] (sphere :r 0.5)))"),
+        2
+    );
+    // Every copy when they do not.
+    assert_eq!(spheres("(ring 6 (translate [2 0 0] (sphere :r 1.5)))"), 6);
+    assert_eq!(spheres("(ring 5 (sphere :r 1))"), 5);
+    assert_eq!(spheres("(ring 1 (sphere :r 1))"), 1);
+    assert!(body("(ring 5000 (sphere))")
+        .unwrap_err()
+        .contains("overlap"));
+    assert!(body("(ring 0 (sphere))")
+        .unwrap_err()
+        .contains("count from 1"));
+    let p = body("(extrude 1 (ring 5 (translate [2 0] (circle :r 0.5))))").unwrap();
+    assert!(p
+        .listing()
+        .to_string()
+        .contains("RING 5 copies, the second nearest"));
+    // A mirrored shape is measured once if it stays on its side.
+    assert_eq!(
+        spheres("(mirror [1 0 0] (translate [2 0 0] (sphere :r 1)))"),
+        1
+    );
+    assert_eq!(
+        spheres("(mirror [1 0 0] (translate [-2 0 0] (sphere :r 2)))"),
+        1
+    );
+    assert_eq!(
+        spheres("(mirror [1 0 0] (translate [0.5 0 0] (sphere :r 1)))"),
+        2
+    );
+    assert!(body("(mirror [0 0 0] (sphere))").is_err());
+    assert!(body("(mirror [1 0] (sphere))").is_err());
+}
+
+#[test]
+fn a_sweep_carries_its_profile_around_corners() {
+    let sides = |points: &str| {
+        let p = body(&format!("(sweep {points} (rectangle :size [0.4 0.2]))"));
+        let ops = p.unwrap().ops;
+        let sides = ops.iter().filter(|op| op[0] == SIDE);
+        sides.map(numbers).collect::<Vec<_>>()
+    };
+    // x stays level on a level path, however it turns.
+    for side in sides("[[0 0 0] [2 0 0] [2 0 3] [-1 0 5]]") {
+        assert!(side[1].abs() < 1e-6, "{side:?}");
+        assert!((side[0].hypot(side[2]) - 1.0).abs() < 1e-5);
+    }
+    // Up a wall: the turn is about x, so x stays.
+    assert_eq!(sides("[[0 0 0] [0 0 2] [0 2 2]]"), [[1., 0., 0.]; 2]);
+    // A point that repeats the one before does not count.
+    assert_eq!(sides("[[0 0 0] [0 0 2] [0 0 2]]").len(), 1);
+    for (expr, why) in [
+        ("(sweep [[0 0 0] [1 0 0]] (box))", "2D profile"),
+        (
+            "(sweep [[0 0 0] [1 0 0] [0 0 0]] (circle))",
+            "straight back",
+        ),
+        ("(sweep [[0 0 0]] (circle))", "2 to 1024"),
+        ("(sweep [[0 0] [1 0]] (circle))", "3 vector components"),
+    ] {
+        let err = body(expr).unwrap_err();
+        assert!(err.contains(why), "{expr}: {err}");
+    }
 }

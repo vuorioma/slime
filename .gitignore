@@ -3,6 +3,9 @@
 *.pdb
 **/*.rs.bk
 
+# Local experiments
+/private/
+
 # Exported meshes
 *.glb
 .vscode/msvc-env.cmd

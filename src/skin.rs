@@ -1,0 +1,346 @@
+//! Bakes the materials of a mesh into the textures that an export carries, on
+//! the places that the atlas gives its parts.
+use crate::atlas::{Atlas, Object};
+use crate::slime::{Color, Program};
+use crate::texture::Image;
+
+/// How the colours are changed on their way to the texture, and in the mesh
+/// view. 1 leaves a thing as it is.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Grade {
+    pub contrast: f32,
+    pub saturation: f32,
+    pub brightness: f32,
+    /// How strongly the baked occlusion darkens.
+    pub occlusion: f32,
+}
+
+impl Default for Grade {
+    fn default() -> Self {
+        Self {
+            contrast: 1.0,
+            saturation: 1.0,
+            brightness: 1.0,
+            occlusion: 1.0,
+        }
+    }
+}
+
+type Rgb = [f32; 3];
+
+/// From light to the numbers of an image, and back.
+fn encoded(x: f32) -> f32 {
+    if x <= 0.0031308 {
+        x * 12.92
+    } else {
+        1.055 * x.powf(1.0 / 2.4) - 0.055
+    }
+}
+fn decoded(x: f32) -> f32 {
+    if x <= 0.04045 {
+        x / 12.92
+    } else {
+        ((x + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+impl Grade {
+    /// Changes a colour, as `graded` in the shader of the mesh view does.
+    /// Works on the numbers of an image, as paint programs do.
+    fn colour(&self, colour: Rgb) -> Rgb {
+        if [self.contrast, self.saturation, self.brightness] == [1.0; 3] {
+            return colour;
+        }
+        let c = colour
+            .map(|x| (encoded(x.clamp(0.0, 1.0)) * self.brightness - 0.5) * self.contrast + 0.5);
+        let grey = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        c.map(|x| decoded((grey + (x - grey) * self.saturation).clamp(0.0, 1.0)))
+    }
+}
+
+/// An image at its own size and at every half of it, as light.
+struct Levels(Vec<(usize, usize, Vec<Rgb>)>);
+
+impl Levels {
+    fn new(image: &Image) -> Self {
+        let table: Vec<f32> = (0..256).map(|i| decoded(i as f32 / 255.0)).collect();
+        let pixels = image.rgba.as_chunks::<4>().0;
+        let pixels: Vec<Rgb> = pixels
+            .iter()
+            .map(|p| [0, 1, 2].map(|i| table[p[i] as usize]))
+            .collect();
+        let mut levels = vec![(image.width as usize, image.height as usize, pixels)];
+        while let Some((w, h, from)) = levels.last().filter(|(w, h, _)| *w > 1 || *h > 1) {
+            let (half_w, half_h) = ((w / 2).max(1), (h / 2).max(1));
+            let mut pixels = Vec::with_capacity(half_w * half_h);
+            for y in 0..half_h {
+                for x in 0..half_w {
+                    let mut sum = [0.0; 3];
+                    for (i, j) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                        let at = (2 * y + j).min(h - 1) * w + (2 * x + i).min(w - 1);
+                        sum = [0, 1, 2].map(|k| sum[k] + from[at][k] / 4.0);
+                    }
+                    pixels.push(sum);
+                }
+            }
+            levels.push((half_w, half_h, pixels));
+        }
+        Self(levels)
+    }
+
+    fn sample(&self, level: usize, [u, v]: [f32; 2]) -> Rgb {
+        let (w, h, pixels) = &self.0[level];
+        let (x, y) = (u * *w as f32 - 0.5, v * *h as f32 - 0.5);
+        let (left, top) = (x.floor(), y.floor());
+        let (along, down) = (x - left, y - top);
+        let pixel = |i: i64, j: i64| {
+            let column = (left as i64 + i).rem_euclid(*w as i64) as usize;
+            let row = (top as i64 + j).rem_euclid(*h as i64) as usize;
+            pixels[row * w + column]
+        };
+        let (a, b, c, d) = (pixel(0, 0), pixel(1, 0), pixel(0, 1), pixel(1, 1));
+        [0, 1, 2].map(|k| {
+            let above = a[k] + (b[k] - a[k]) * along;
+            let below = c[k] + (d[k] - c[k]) * along;
+            above + (below - above) * down
+        })
+    }
+
+    /// The image around a place, averaged over `width` of it.
+    fn at(&self, place: [f32; 2], width: f32) -> Rgb {
+        let across = self.0[0].0.max(self.0[0].1) as f32 * width;
+        let level = across.max(1.0).log2().min((self.0.len() - 1) as f32);
+        let (low, part) = (level as usize, level.fract());
+        let a = self.sample(low, place);
+        if part < 0.01 {
+            return a;
+        }
+        let b = self.sample((low + 1).min(self.0.len() - 1), place);
+        [0, 1, 2].map(|k| a[k] + (b[k] - a[k]) * part)
+    }
+}
+
+/// Gives the pixels without a colour, whose last byte is 0, one from around
+/// them, so that a picture made smaller has no dark rims.
+fn fill(pixels: &mut [[u8; 4]], width: usize, height: usize) {
+    if width * height <= 1 || pixels.iter().all(|p| p[3] > 0) {
+        return;
+    }
+    let (half_w, half_h) = (width.div_ceil(2), height.div_ceil(2));
+    let mut half = vec![[0; 4]; half_w * half_h];
+    for (at, out) in half.iter_mut().enumerate() {
+        let (x, y) = (at % half_w * 2, at / half_w * 2);
+        let (mut sum, mut count) = ([0u32; 3], 0);
+        for row in y..(y + 2).min(height) {
+            for p in &pixels[row * width + x..row * width + (x + 2).min(width)] {
+                if p[3] > 0 {
+                    sum = [0, 1, 2].map(|k| sum[k] + p[k] as u32);
+                    count += 1;
+                }
+            }
+        }
+        if count > 0 {
+            let [r, g, b] = sum.map(|x| (x / count) as u8);
+            *out = [r, g, b, 255];
+        }
+    }
+    fill(&mut half, half_w, half_h);
+    for (at, p) in pixels.iter_mut().enumerate() {
+        if p[3] == 0 {
+            *p = half[at / width / 2 * half_w + at % width / 2];
+        }
+    }
+}
+
+/// A PNG file of the pixels, without their last byte.
+fn png(pixels: &[[u8; 4]], [width, height]: [u32; 2]) -> Result<Vec<u8>, String> {
+    let mut file = Vec::new();
+    let mut encoder = png::Encoder::new(&mut file, width, height);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(png::Compression::Fast);
+    let bytes: Vec<u8> = pixels.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
+    let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
+    writer.write_image_data(&bytes).map_err(|e| e.to_string())?;
+    writer.finish().map_err(|e| e.to_string())?;
+    Ok(file)
+}
+
+/// The textures of an export, as PNG files.
+pub struct Skin {
+    pub size: [u32; 2],
+    /// The colour, darkened by the occlusion.
+    pub colour: Vec<u8>,
+    /// Roughness in green and metalness in blue, as glTF has them.
+    pub finish: Vec<u8>,
+}
+
+/// What the materials come to at a texel: the colour as light, roughness
+/// and metalness.
+fn material(
+    program: &Program,
+    images: &[Option<Levels>],
+    object: &Object,
+    texel: &crate::atlas::Texel,
+    size: f32,
+) -> (Rgb, [f32; 2]) {
+    let corners = object.corners(texel);
+    let uv = [0, 1].map(|k| {
+        let uvs = corners.iter();
+        uvs.map(|(i, part)| object.mesh.uvs.get(*i).map_or(0.0, |uv| uv[k]) * part)
+            .sum::<f32>()
+    });
+    let (mut colour, mut finish, mut all) = ([0.0; 3], [0.0; 2], 0.0);
+    for (i, part) in corners {
+        let paint = object.mesh.paints.get(i);
+        let paint = paint.copied().unwrap_or([0., 0., 0., 0., 1., 0., 0., 0.]);
+        for k in 0..4 {
+            let weight = part * paint[4 + k];
+            let Some(material) = program.materials.get(paint[k] as usize) else {
+                continue;
+            };
+            if weight <= 0.0 {
+                continue;
+            }
+            let own = match (&material.color, &images[paint[k] as usize]) {
+                (Color::Rgb(rgb), _) => *rgb,
+                (_, Some(image)) => {
+                    let place = [uv[0] / material.scale, -uv[1] / material.scale];
+                    image.at(place, size / material.scale.abs())
+                }
+                (_, None) => [1.0; 3],
+            };
+            colour = [0, 1, 2].map(|k| colour[k] + own[k] * weight);
+            finish[0] += material.roughness * weight;
+            finish[1] += material.metallic * weight;
+            all += weight;
+        }
+    }
+    let all = f32::max(all, 1e-6);
+    (colour.map(|x| x / all), finish.map(|x| x / all))
+}
+
+impl Skin {
+    /// `open` has how open the surface is at each texel, from 0 to 255. The
+    /// first block of each object is painted.
+    pub fn new(
+        program: &Program,
+        atlas: &Atlas,
+        open: &[u8],
+        grade: Grade,
+    ) -> Result<Self, String> {
+        let [width, height] = atlas.size.map(|x| x as usize);
+        let images: Vec<Option<Levels>> = program
+            .images
+            .iter()
+            .map(|image| image.as_ref().map(Levels::new))
+            .collect();
+        let mut colour = vec![[0u8; 4]; width * height];
+        let mut finish = vec![[0u8; 4]; width * height];
+        let byte = |x: f32| (x.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+        for object in &atlas.objects {
+            let Some([left, top]) = object.blocks.first() else {
+                continue;
+            };
+            let paint = |texel: &crate::atlas::Texel| {
+                let at = (top + texel.at[1]) as usize * width + (left + texel.at[0]) as usize;
+                let (rgb, [roughness, metallic]) =
+                    material(program, &images, object, texel, atlas.texel);
+                let light = (open[at] as f32 / 255.0).max(1e-4).powf(grade.occlusion);
+                let [r, g, b] = grade.colour(rgb).map(|x| byte(encoded(x * light)));
+                (
+                    at,
+                    [r, g, b, 255],
+                    [255, byte(roughness), byte(metallic), 255],
+                )
+            };
+            let share = object.texels.len().div_ceil(threads).max(1);
+            std::thread::scope(|scope| {
+                let parts: Vec<_> = object
+                    .texels
+                    .chunks(share)
+                    .map(|part| scope.spawn(move || part.iter().map(paint).collect::<Vec<_>>()))
+                    .collect();
+                for part in parts {
+                    for (at, c, f) in part.join().expect("baking a texel does not panic") {
+                        colour[at] = c;
+                        finish[at] = f;
+                    }
+                }
+            });
+        }
+        fill(&mut colour, width, height);
+        fill(&mut finish, width, height);
+        Ok(Self {
+            size: atlas.size,
+            colour: png(&colour, atlas.size)?,
+            finish: png(&finish, atlas.size)?,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_grade_does_what_its_name_says() {
+        let red = [0.5, 0.1, 0.1];
+        let plain = Grade::default();
+        assert_eq!(plain.colour(red), red);
+        let grey = Grade {
+            saturation: 0.0,
+            ..plain
+        }
+        .colour(red);
+        assert!((grey[0] - grey[1]).abs() < 1e-5 && (grey[1] - grey[2]).abs() < 1e-5);
+        assert!(grey[0] > red[1] && grey[0] < red[0]);
+        let flat = Grade {
+            contrast: 0.0,
+            ..plain
+        }
+        .colour(red);
+        assert!(flat.iter().all(|x| (encoded(*x) - 0.5).abs() < 1e-4));
+        assert_eq!(
+            Grade {
+                brightness: 0.0,
+                ..plain
+            }
+            .colour(red),
+            [0.0; 3]
+        );
+        let bright = Grade {
+            brightness: 1.2,
+            ..plain
+        }
+        .colour(red);
+        assert!((encoded(bright[0]) - 1.2 * encoded(red[0])).abs() < 1e-4);
+    }
+
+    #[test]
+    fn empty_pixels_take_a_colour_from_around_them() {
+        let mut pixels = vec![[0; 4]; 7 * 5];
+        pixels[0] = [10, 20, 30, 255];
+        fill(&mut pixels, 7, 5);
+        assert!(pixels.iter().all(|p| *p == [10, 20, 30, 255]));
+    }
+
+    #[test]
+    fn a_far_image_is_its_average() {
+        // Black and white squares.
+        let rgba = (0..64).flat_map(|i| [[0, 0, 0, 255], [255; 4]][(i / 8 + i) % 2]);
+        let image = Levels::new(&Image {
+            width: 8,
+            height: 8,
+            rgba: rgba.collect(),
+        });
+        assert!(image
+            .at([0.3, 0.7], 1.0)
+            .iter()
+            .all(|x| (x - 0.5).abs() < 1e-3));
+        assert_eq!(image.at([0.5 / 8.0, 0.5 / 8.0], 0.0), [0.0; 3]);
+        assert_eq!(image.at([1.5 / 8.0 - 3.0, 0.5 / 8.0], 0.0), [1.0; 3]);
+    }
+}

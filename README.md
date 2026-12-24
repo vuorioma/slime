@@ -2,7 +2,7 @@
 
 Slime is a small, Clojure-like language for procedural 3D modeling. You describe how to build a solid in a `.slime` file. A Rust encoder turns that description into a compact program, and a GPU interpreter draws the solid directly from its signed distance field (SDF).
 
-**Today, Slime is a working Windows prototype.** You can write reusable shape functions, adjust parameters, reload a model while it runs, and inspect the instructions sent to the GPU. The viewer shows the model in its materials and can export it as a glTF mesh, which does not carry the materials yet. Point rendering is future work.
+**Today, Slime is a working Windows prototype.** You can write reusable shape functions, adjust parameters, reload a model while it runs, and inspect the instructions sent to the GPU. The viewer shows the model in its materials and can export it as a glTF mesh with its materials baked into textures. Point rendering is future work.
 
 ![A lantern, a perforated gear and a hollow block rendered together in Slime](web/gallery.png)
 
@@ -12,7 +12,7 @@ Slime is a small, Clojure-like language for procedural 3D modeling. You describe
 
 You'll need Windows, a graphics adapter with Vulkan or DirectX 12 support, stable Rust with the MSVC toolchain, Visual Studio C++ Build Tools and a Windows SDK. The first build downloads dependencies from crates.io.
 
-Double-click **`run.cmd`** in the project directory. It runs the tests, builds the viewer and opens `target\session\my_shape.slime`, a cube. Edit that file and save it to see your changes. The viewer resets `my_shape.slime` to the cube every time it starts without a file argument, so save anything you want to keep under another name. To open another file, drag it from Explorer and drop it on the window.
+Double-click **`run.cmd`** in the project directory. It runs the tests, builds the viewer and opens `target\session\scratchpad.slime`, a cube. Edit that file and save it to see your changes. The viewer resets `scratchpad.slime` to the cube every time it starts without a file argument, so save anything you want to keep under another name. To open another file, drag it from Explorer and drop it on the window.
 
 To open the gallery shown above, run `.\run.cmd examples\gallery.slime` from PowerShell. Its three objects share one scene, one camera and one draw call. All six adjustable parameters are declared in the file's final function, `gallery`.
 
@@ -26,9 +26,9 @@ To open the gallery shown above, run `.\run.cmd examples\gallery.slime` from Pow
 | R | Reload the file and put the parameters back to their defaults. |
 | Esc | Close the viewer. |
 
-The **Parameters** window has a slider for every numeric parameter of the function being drawn. A slider runs from zero to twice the parameter's default; type into the number box to go further. The shape follows a slider when you release the mouse button, not while you drag. **reset** restores the default. It also has the mesh resolution and **Reload**. The dropdown in the top left corner picks the view: **SDF**, **Box**, **SDF + UV**, **Mesh**, **Wireframe** or **Mesh + UV**. A second window, **Export**, has **Export glTF**, which writes the model beside the `.slime` file with the extension `.glb`. **Parameters** sits in the bottom left corner and **Export** in the bottom right. Both start folded; click the arrow in a title to open it. The time the last frame took to draw is in the top right corner.
+The **Parameters** window has a slider for every numeric parameter of the function being drawn. A slider runs from zero to twice the parameter's default; type into the number box to go further. The shape follows a slider when you release the mouse button, not while you drag. **reset** restores the default. It also has **Reload**. The dropdown in the top left corner picks the view: **SDF**, **Box**, **SDF + UV**, **Mesh**, **Wireframe** or **Mesh + UV**. A second window, **Mesh**, has the mesh resolution, the bake resolution and **Export glTF**, which writes the model beside the `.slime` file with the extension `.glb`. **Parameters** sits in the bottom left corner and **Mesh** in the bottom right. Both start folded; click the arrow in a title to open it. The time the last frame took to draw is in the top right corner.
 
-The viewer shows the model as a mesh or as a distance field. The **Mesh** view draws triangles in their materials and stays fast while you move the camera. The GPU interpreter samples distances on a grid over the model's box, and a dual-contouring mesher turns them into triangles: each cell that the surface passes through gets one vertex, placed where the planes of the surface at the cell's crossings meet, so a vertex lands on an edge or a corner of the model if its cell holds one. The mesh is then finished: triangles on flat parts are merged, so a wall is a few triangles however fine the grid, and the mesh is cut along sharp edges and along the borders between materials, so each side has its own normals, material and texture coordinates. **Mesh resolution** is the number of grid cells along the model's longest side, 96 unless you change it and at most 1024. An `array` at the top of a model is meshed once and drawn for every copy, so the resolution counts along one copy. The mesher samples only near the surface; parts thinner than a cell are lost. The mesh is made again when the model or the resolution changes. **Wireframe** draws the edges of the same triangles, hidden where a triangle covers them. **Mesh + UV** draws the mesh under a checkerboard of its texture coordinates. The **SDF** view, which the viewer starts in, sphere-traces the exact surface and draws it in its materials. **Box** draws the bounding boxes without the surface, and **SDF + UV** a checkerboard of the texture coordinates instead of the materials. Tracing is slower, so it draws one picture when something changes and keeps showing it until the next change.
+The viewer shows the model as a mesh or as a distance field. The **Mesh** view draws triangles in their materials and stays fast while you move the camera. The GPU interpreter samples distances on a grid over the model's box, and a dual-contouring mesher turns them into triangles: each cell that the surface passes through gets one vertex, placed where the planes of the surface at the cell's crossings meet, so a vertex lands on an edge or a corner of the model if its cell holds one. The mesh is then finished: triangles on flat parts are merged, so a wall is a few triangles however fine the grid, and the mesh is cut along sharp edges and along the borders between materials, so each side has its own normals, material and texture coordinates. **Mesh resolution** is the number of grid cells along the model's longest side, 96 unless you change it and at most 1024. An `array` at the top of a model is meshed once and drawn for every copy, so the resolution counts along one copy. The mesher samples only near the surface; parts thinner than a cell are lost. The mesh is made again when the model or the resolution changes. **Wireframe** draws the edges of the same triangles, hidden where a triangle covers them. **Mesh + UV** draws the mesh under a checkerboard of its texture coordinates. The **SDF** view, which the viewer starts in, sphere-traces the exact surface and draws it in its materials. **Box** draws the bounding boxes without the surface, and **SDF + UV** a checkerboard of the texture coordinates instead of the materials. Tracing is slower, so it draws one picture when something changes and keeps showing it until the next change. For a long program that picture starts at a low resolution. The viewer times it, estimates how long twice the width and height would take, and goes on only while that stays well under the 2 seconds after which Windows resets the graphics driver. Past that point it traces the full picture over the coarse one in tiles, each a short command of its own, from the centre outwards. The corner of the window shows how far it is, as in `refining 40%`. Moving the camera starts over with a coarse picture.
 
 To export without opening a window, run `slime --export out.glb [--resolution n] file.slime`.
 
@@ -42,6 +42,10 @@ Every point of the surface has texture coordinates. The interpreter works them o
 | --- | --- | --- |
 | `box` | Across the face | Up the face |
 | `sphere` | Along the equator, from the front | Along a meridian |
+| Wall of a `cylinder`, `cone` or `capsule` | Around the Y axis, from the front | Up the wall |
+| Cap of a `cylinder` or `cone` | Along x | Along z |
+| `torus` | Around the Y axis | Around the tube |
+| `sweep` | Along the path | Around the profile's outline |
 | Wall of an `extrude` | Along the extrusion | Around the profile's outline |
 | Cap of an `extrude` | The profile's x | The profile's y |
 | `revolve` | Around the Y axis | Around the profile's outline |
@@ -84,7 +88,7 @@ Under the hood the interpreter still works with numbers. Each different material
 
 The inner paint wins. `paint` gives its material only the weight that nothing inside has claimed, so `(paint moss (union (paint stone a) b))` leaves `a` stone and makes `b` moss. What no paint reaches gets the default material. `paint` takes a solid, not a profile.
 
-The **SDF** and **Mesh** views and `--render out.png` draw the materials: the colour or the image, with a highlight that the roughness spreads and a metal tints. There is one light and no reflected surroundings, so a metal looks darker than it would in a full renderer. On the mesh each vertex carries its four materials and their weights, so a border between two materials is as soft as the triangles are large. All images share one size on the GPU: each is brought to 1024 by 1024 pixels when it loads. The glTF export does not carry materials yet. The viewer does not watch an image file: press R after changing one. [duck.slime](examples/duck.slime) is painted.
+The **SDF** and **Mesh** views and `--render out.png` draw the materials. The SDF view has one light, with a highlight that the roughness spreads and a metal tints, and no reflected surroundings, so a metal looks dark there. The Mesh view, and `--render` with `--mesh`, use physically based shading: a photographed sky lights the model from all around, and every surface reflects it, sharply or blurred by its roughness. Corners, and places that something near covers, get less of that light (ambient occlusion). It is baked after each meshing: the mesh is cut into flat charts, each with a place of its own in one texture, and the distance field tells how open every texel is. **Bake resolution**, or `--bake-resolution` with `--render`, is the longest side of that texture, 2048 texels unless you change it and from 256 to 8192. Changing it bakes again without meshing again. A mesh with more charts than the texture can hold gets a larger one. Each copy in an array gets its own part of the texture, up to 64 copies, if they fit; otherwise they share one. There are no shadows yet, so the sun also shines through what is farther away. The sky itself is not drawn. It is [Kloofendal 48d Partly Cloudy (Pure Sky)](https://polyhaven.com/a/kloofendal_48d_partly_cloudy_puresky) from Poly Haven, CC0, in `resources/sky.hdr`. On the mesh each vertex carries its four materials and their weights, so a border between two materials is as soft as the triangles are large. All images share one size on the GPU: each is brought to 1024 by 1024 pixels when it loads. An export carries the materials baked into two textures, colour and roughness with metalness, which use a second set of texture coordinates, `TEXCOORD_1`, where no two parts overlap. The occlusion is multiplied into the colour, so it shows in every program. **Contrast**, **saturation**, **brightness** and **AO strength** in the **Mesh** window, or `--contrast`, `--saturation`, `--brightness` and `--ao`, change the Mesh view and the export alike; 1 leaves a thing as it is and an AO strength of 0 leaves the occlusion out. The viewer does not watch an image file: press R after changing one. [duck.slime](examples/duck.slime) is painted.
 
 The viewer also reloads the file by itself whenever you save it. The sliders keep their values then.
 
@@ -128,9 +132,9 @@ To draw another function of the file, name it with `--shape`. It must return a s
 
 | Category | Type rule | Forms |
 | --- | --- | --- |
-| Primitives | Create a solid or a profile from values | `box`, `sphere` · `circle`, `rectangle`, `polygon` |
-| Operations | Take one or more shapes of the same type and return that type | `translate`, `rotate`, `scale`, `union`, `intersection`, `difference`, `smooth-union`, `offset`, `shell`, `array`, and `paint` for solids |
-| Conversions | Change a profile into a solid | `extrude` along Z, `revolve` around Y |
+| Primitives | Create a solid or a profile from values | `box`, `sphere`, `cylinder`, `cone`, `capsule`, `torus` · `circle`, `rectangle`, `polygon`, `stroke` |
+| Operations | Take one or more shapes of the same type and return that type | `translate`, `rotate`, `scale`, `union`, `intersection`, `difference`, `smooth-union`, `offset`, `shell`, `array`, `ring`, `mirror`, and `paint` for solids |
+| Conversions | Change a profile into a solid | `extrude` along Z or `:axis`, `revolve` around Y, `sweep` along a path |
 
 The [compact language reference](web/slime.html) covers syntax, arguments, vector arithmetic and dimensions. Open it locally in a browser.
 
@@ -138,7 +142,7 @@ The [compact language reference](web/slime.html) covers syntax, arguments, vecto
 
 | File | What to look for |
 | --- | --- |
-| `target\session\my_shape.slime` | The startup file, which the viewer writes. A tilted cube that encodes to two instructions. |
+| `target\session\scratchpad.slime` | The startup file, which the viewer writes. A tilted cube that encodes to three instructions. |
 | [boxes.slime](examples/boxes.slime) | Three translated boxes share a parent rotation. |
 | [lantern.slime](examples/lantern.slime) | A revolved polygon forms the lantern roof. A loop places the four posts. |
 | [gear.slime](examples/gear.slime) | The same radial pattern places teeth and cuts holes before extrusion. |
@@ -150,18 +154,18 @@ Every solid answers a question about a point in space. A negative value means th
 
 | When | Work |
 | --- | --- |
-| On load, reload or a parameter change | The [Rust evaluator](src/slime/eval.rs) expands functions and loops and folds constants. The [encoder](src/slime.rs) emits instructions in evaluation order and checks both stack depths. |
+| On load, reload or a parameter change | The [Rust evaluator](src/slime/eval.rs) expands functions and loops and folds constants. The [encoder](src/slime/emit.rs) emits instructions in evaluation order, with boxes to skip by, and checks both stack depths. |
 | At each sample | The [WGSL interpreter](src/interpreter.wgsl) runs the instructions. A position stack saves sampling points across branches. A distance stack holds results until an operation combines them. |
 
-The [viewer](src/main.rs) uses winit for the window and [wgpu](src/gpu.rs) for rendering. It draws with Vulkan and falls back to Direct3D 12 when no Vulkan adapter is available. The gallery currently encodes to 347 records, or 5,552 bytes. It needs two saved positions and four distance slots.
+The [viewer](src/main.rs) uses winit for the window and [wgpu](src/gpu.rs) for rendering. It draws with Vulkan and falls back to Direct3D 12 when no Vulkan adapter is available. The gallery currently encodes to 474 records, or 7,584 bytes. It needs two saved positions and four distance slots.
 
 ### Inspect the instructions
 
 Every load prints a summary: the size of the program, a box around the model on the world's axes, the box that rays are clipped to, which turns with a rotated model, and the parameters. The viewer prints it at startup and after a successful reload, and `--render` and `--export` print it too.
 
 ```text
-target\session\my_shape.slime: ok
-  program    2 records, 32 bytes, stacks 0 position / 1 distance
+target\session\scratchpad.slime: ok
+  program    3 records, 48 bytes, stacks 0 position / 2 distance
   world box  x -1.035 to 1.035, y -0.882 to 0.882, z -1.095 to 1.095
   clip box   centre 0 0 0, half size 0.651 0.651 0.651, turned 0.5 0.6 0
 ```
@@ -169,7 +173,7 @@ target\session\my_shape.slime: ok
 To see the instructions as well, add `--dump`, which prints them after the summary and exits without opening a window.
 
 ```powershell
-cargo run -- --dump target\session\my_shape.slime
+cargo run -- --dump target\session\scratchpad.slime
 cargo run -q -- --dump examples\gallery.slime > gallery.txt
 ```
 
@@ -177,6 +181,7 @@ cargo run -q -- --dump examples\gallery.slime > gallery.txt
   PC  OPCODE   ARG0     ARG1     ARG2      DECODED
 0000  00000001 3f000000 3f19999a 00000000  ROTATE 0.5 0.6 0
 0001  00000002 3f266666 3f266666 3f266666  BOX_HALF_EXTENTS 0.65 0.65 0.65
+0002  00000007 00000000 00000000 00000000  UNION
 ```
 
 Each record contains four 32-bit words. Multiply the record index by 16 for its byte offset. The first word selects the instruction. Numeric operands store float bits. A polygon stores an integer count followed by vertex records. The summary and the listing both come from the [disassembler](src/slime/dump.rs).
@@ -186,9 +191,9 @@ Each record contains four 32-bit words. Multiply the record index by 16 for its 
 To check a model without opening a window, write it to a PNG.
 
 ```powershell
-cargo run -q -- --render preview.png target\session\my_shape.slime
+cargo run -q -- --render preview.png target\session\scratchpad.slime
 cargo run -q -- --render wide.png --set hole=0.2 --set depth=0.5 disk.slime
-cargo run -q -- --render corner.png --camera-position 4,3,-6 --camera-target 1,0,0 target\session\my_shape.slime
+cargo run -q -- --render corner.png --camera-position 4,3,-6 --camera-target 1,0,0 target\session\scratchpad.slime
 ```
 
 The image is 768 pixels square and holds four views, with the camera a quarter turn further around the model in each: front and right on top, back and left below. Parameters keep their defaults unless `--set name=value` gives one a value; `--set` works the same way with `--dump` and when opening the viewer. Add `--shape name` to render one function of the file by itself, which shows what a part looks like without the rest of the model. Add `--camera-position x,y,z`, `--camera-target x,y,z` or both to fill the image with one view instead: the camera stands at the position, 0,0,−5 unless given, and looks at the target, the origin unless given. The view always keeps +y up; there is no roll. Add `--bounds` to draw the bounding boxes of the model and of every hard union instead of the surface. Add `--uv` to draw a checkerboard of the texture coordinates, instead of the materials. Add `--mesh` to draw the mesh of the model instead of tracing its surface, at `--resolution`, or `--wireframe` to draw the edges of its triangles. Add `--no-cull` to encode without `SKIP` records or a bounding box, which is useful for comparing pictures. After the first run, a render takes about a quarter of a second.
@@ -197,7 +202,8 @@ The image is 768 pixels square and holds four views, with the camera a quarter t
 
 - Scaling is uniform and positive. Boolean operations preserve the intended surface but can lose exact interior distance. Shells and inward offsets can show seams near overlaps.
 - The ray marcher clips every ray to a bounding box around the whole model, so rays that miss it never run the interpreter. When the whole model is rotated, the box turns with it. Boxes are measured at the current parameter values, so the viewer encodes the program again each time a parameter changes.
-- Only hard unions skip distant geometry. Before each operand of a `union` that is at least eight records long, the encoder stores a `SKIP` instruction and a bounding box on the operand's own axes, as a `CENTRE` and a `HALF_SIZE` record. The interpreter jumps over the operand when the sample is farther from that box than from the surface found so far, which leaves the result unchanged. A rotated operand whose turned box is much larger than its own gets a second `SKIP` after its `ROTATE`. All other operations are still evaluated at every sample. The viewer draws at most 256 boxes. Repetition also expands the instruction stream.
+- The interpreter skips distant geometry. Each step of a ray tells how far the surface can be from the next sample. The interpreter starts with that limit on its stack and merges the model into it, so the top of the stack is the nearest surface known so far. Before a run of at least eight records the encoder stores a `SKIP` instruction and a bounding box, as a `CENTRE` and a `HALF_SIZE` record, and the interpreter jumps over the run when the box is farther than that. A long union gets boxes around ever shorter runs of its operands, so one test can pass half of a scene. The operands of a `smooth-union` are skipped beyond the width of the blend, and the cutters of a `difference` where they do not reach the surface. Every operand of an `intersection` is evaluated. A rotated operand whose turned box is much larger than its own gets a second `SKIP` after its `ROTATE`. The result is the same as without skipping. The viewer draws at most 256 boxes.
+- A `sweep` has the exact surface, but its distance can be too short near a corner. Its corners are mitres, so a sharp one sticks out.
 - Each stack holds 16 entries. A program can contain 1,048,576 records, and a ray travels 4,000 units. A polygon can have 1,024 vertices and a range can produce 4,096 elements. Construction also has work and nesting limits.
 
 ## Vision
@@ -206,8 +212,8 @@ The goal is to describe a wide variety of shapes with a small geometric vocabula
 
 The following directions are proposals.
 
-- **Curves and sweeps.** Add curves as a geometry type. Sweep a profile along a path to form a pipe, branch or rail. Expose points and local frames along that path so other shapes can follow it.
-- **Larger scenes.** Derive spatial bounds from known geometry operations, skip distant branches during evaluation and share repeated geometry. Measure the effect on both editing latency and rendering time.
+- **Curves.** Add curves as a geometry type, for `stroke` and `sweep` to follow instead of straight pieces. Expose points and local frames along that path so other shapes can follow it.
+- **Larger scenes.** Share repeated geometry that is not in a row or a ring. Measure the effect on both editing latency and rendering time.
 - **Materials and fine detail.** Carry material information through shape operations. A complementary point system could draw oriented quads for details such as leaves. A tree could use the same branch curves to build solid wood and place foliage.
 - **Mesh generation.** Sample the same field used by the viewer to extract a surface mesh. A model should keep its proportions, cutouts and parameter values when it leaves the viewer.
 

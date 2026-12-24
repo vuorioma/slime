@@ -85,6 +85,88 @@ fn orbit(v: vec3f) -> vec3f {
     return vec3f(zx.y, yz.x, zx.x);
 }
 
+// Farther than any surface: the limit for a sample about which nothing is
+// known yet.
+const FAR = 1e20;
+
+fn distance_at(p: vec3f) -> f32 {
+    return distance_within(p, FAR);
+}
+
+fn surface_at(p: vec3f) -> Surface {
+    return surface_within(p, FAR);
+}
+
+// Distance to a cone along y from its radius at the bottom and at the top
+// and half its height.
+fn cone(p: vec3f, size: vec3f) -> f32 {
+    let q = vec2f(length(p.xz), p.y);
+    let rim = vec2f(size.y, size.z);
+    let slant = vec2f(size.y - size.x, 2.0 * size.z);
+    let cap = vec2f(q.x - min(q.x, select(size.y, size.x, q.y < 0.0)), abs(q.y) - size.z);
+    let wall = q - rim + slant * clamp(dot(rim - q, slant) / dot(slant, slant), 0.0, 1.0);
+    let inside = wall.x < 0.0 && cap.y < 0.0;
+    return select(1.0, -1.0, inside) * sqrt(min(dot(cap, cap), dot(wall, wall)));
+}
+
+// Distance to a line of points, and in y how far along it the nearest point is.
+fn stroke(p: vec2f, start: u32, count: u32) -> vec2f {
+    var a = operands(code[start]).xy;
+    var closest = 1e30;
+    var walked = 0.0;
+    var at = 0.0;
+    for (var i = 1u; i < count; i++) {
+        let b = operands(code[start + i]).xy;
+        let edge = b - a;
+        let size = length(edge);
+        let along = clamp(dot(p - a, edge) / (size * size), 0.0, 1.0);
+        let v = p - a - edge * along;
+        if dot(v, v) < closest {
+            closest = dot(v, v);
+            at = walked + along * size;
+        }
+        walked += size;
+        a = b;
+    }
+    return vec2f(sqrt(closest), at);
+}
+
+// Where a sample is seen from the nearest piece of a path: the profile's x
+// and y, how far along the path, and in w how far beyond an open path's ends,
+// below 0 between them. Two pieces are as near all around the outside of a
+// corner. There the one counts on whose side of the corner the sample is, so
+// that their surfaces meet in a mitre.
+fn swept(p: vec3f, start: u32, count: u32, closed: bool) -> vec4f {
+    var a = operands(code[start]);
+    var closest = 1e30;
+    var past = 1e30;
+    var walked = 0.0;
+    var out = vec4f(0.0);
+    for (var i = 1u; i < count; i += 2u) {
+        let side = operands(code[start + i]);
+        let b = operands(code[start + i + 1u]);
+        let size = length(b - a);
+        let way = (b - a) / size;
+        let offset = p - a;
+        let along = dot(offset, way);
+        let beyond = max(-along, along - size);
+        let v = offset - way * clamp(along, 0.0, size);
+        let away = dot(v, v);
+        let tie = 1e-5 * closest;
+        if away < closest - tie || (away <= closest + tie && beyond < past) {
+            closest = min(away, closest);
+            past = beyond;
+            var end = -1e10;
+            if !closed && i == 1u { end = -along; }
+            if !closed && i + 2u >= count { end = max(end, along - size); }
+            out = vec4f(dot(offset, side), dot(offset, cross(way, side)), walked + along, end);
+        }
+        walked += size;
+        a = b;
+    }
+    return out;
+}
+
 // Undoes an object rotation, in reverse order.
 fn unrotate(p: vec3f, angles: vec3f) -> vec3f {
     let xy = turn(p.xy, -angles.z);
@@ -171,6 +253,38 @@ fn box_uv(p: vec3f, half: vec3f) -> vec3f {
 fn sphere_uv(p: vec3f, radius: f32) -> vec3f {
     let up = clamp(p.y / max(length(p), 1e-9), -1.0, 1.0);
     return vec3f(atan2(p.x, -p.z) * radius, asin(up) * radius, 0.0);
+}
+
+// On a cylinder and a cone, u runs around the wall and v up it. The caps
+// are flat, with x to the right.
+fn cylinder_uv(p: vec3f, radius: f32, half: f32) -> vec3f {
+    if length(p.xz) - radius > abs(p.y) - half {
+        return vec3f(atan2(p.x, -p.z) * radius, p.y, 0.0);
+    }
+    return vec3f(p.x, sign(p.y) * p.z, 0.0);
+}
+
+// The wall of a cone is as wide in the texture as its wider end.
+fn cone_uv(p: vec3f, size: vec3f) -> vec3f {
+    let grows = (size.y - size.x) / (2.0 * size.z);
+    if length(p.xz) - mix(size.x, size.y, 0.5 + 0.5 * p.y / size.z) > abs(p.y) - size.z {
+        let up = p.y * sqrt(1.0 + grows * grows);
+        return vec3f(atan2(p.x, -p.z) * max(size.x, size.y), up, 0.0);
+    }
+    return vec3f(p.x, sign(p.y) * p.z, 0.0);
+}
+
+// The round ends of a capsule go on where its wall stops.
+fn capsule_uv(p: vec3f, radius: f32, half: f32) -> vec3f {
+    let end = clamp(p.y, -half, half);
+    let q = vec3f(p.x, p.y - end, p.z);
+    return sphere_uv(q, radius) + vec3f(0.0, end, 0.0);
+}
+
+// u around the ring and v around the tube, from its outside upwards.
+fn torus_uv(p: vec3f, radius: f32, tube: f32) -> vec3f {
+    let out = length(p.xz) - radius;
+    return vec3f(atan2(p.x, -p.z) * radius, atan2(p.y, out) * tube, 0.0);
 }
 
 // How far the nearest point of a rectangle's outline is along a walk that
@@ -345,12 +459,14 @@ fn checker(uv: vec2f) -> vec3f {
 
 // e is how far apart the samples are. Far from the eye a pixel is wide and
 // positions are coarse, so the samples spread with the distance.
-fn normal_at(p: vec3f, spread: f32) -> vec3f {
+// The distance at p is d, so at the samples it is less than `within`.
+fn normal_at(p: vec3f, d: f32, spread: f32) -> vec3f {
     let e = vec2f(spread, 0.0);
+    let within = max(d, 0.0) + 2.0 * spread;
     return normalize(vec3f(
-        distance_at(p + e.xyy) - distance_at(p - e.xyy),
-        distance_at(p + e.yxy) - distance_at(p - e.yxy),
-        distance_at(p + e.yyx) - distance_at(p - e.yyx)
+        distance_within(p + e.xyy, within) - distance_within(p - e.xyy, within),
+        distance_within(p + e.yxy, within) - distance_within(p - e.yxy, within),
+        distance_within(p + e.yyx, within) - distance_within(p - e.yyx, within)
     ));
 }
 
@@ -395,15 +511,19 @@ fn fs(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
     if frame.view.w > 0.5 { end = -1.0; }
 
     var color = vec3f(0.0);
+    // The surface is nearer than this to the next sample. The interpreter
+    // passes over every part of the model that is farther away.
+    var within = FAR;
     for (var step_idx = 0; step_idx < 256 && t <= end; step_idx++) {
         let p = eye + ray * t;
-        let d = distance_at(p);
+        let d = distance_within(p, within);
         // Near enough to count as a hit: a fraction of a pixel.
         if d < max(0.00035, 0.00015 * t) {
             let light = orbit(normalize(vec3f(-0.45, 1.0, -0.62)));
-            let normal = normal_at(p, max(0.0007, 0.0003 * t));
+            let spread = max(0.0007, 0.0003 * t);
+            let normal = normal_at(p, d, spread);
             let lit = max(dot(normal, light), 0.0);
-            let surface = surface_at(p);
+            let surface = surface_within(p, max(d, 0.0) + spread);
             if frame.view.z > 0.5 {
                 color = (0.065 + 0.935 * lit) * checker(surface.place.xy);
             } else {
@@ -412,6 +532,9 @@ fn fs(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
             break;
         }
         t += d;
+        // A step of d brings a surface that is d away to at most 2 d. The
+        // rest is for rounding.
+        within = 2.002 * d + 0.00001 * t;
     }
     return vec4f(mix(color, outline.rgb, outline.a), 1.0);
 }

@@ -23,15 +23,19 @@ fn decode(op: Instruction) -> String {
             RECTANGLE => ("RECTANGLE_HALF_EXTENTS", 2),
             POLYGON => return format!("POLYGON {} vertices", op[1]),
             SKIP => {
-                let leave = if op[2] == 1 {
-                    ", leave its distance"
+                let [sign, margin] = [op[2], op[3]].map(f32::from_bits);
+                let when = if sign < 0.0 {
+                    "deeper than the surface is away".to_owned()
+                } else if margin > 0.0 {
+                    format!("nearer than the best distance and {margin}")
                 } else {
-                    ""
+                    "nearer than the best distance".to_owned()
                 };
-                return format!("SKIP {} records when outside box{leave}", op[1]);
+                return format!("SKIP {} records unless box is {when}", op[1]);
             }
             CENTRE => ("  CENTRE", 3),
             HALF_SIZE => ("  HALF_SIZE", 3),
+            VERTEX if op[3] != 0 => ("  VERTEX", 3),
             VERTEX => ("  VERTEX", 2),
             SLAB => ("SLAB", 1),
             EXTRUDE => ("EXTRUDE", 0),
@@ -47,6 +51,31 @@ fn decode(op: Instruction) -> String {
                 return format!("ARRAY {} copies, the {which}", f32::from_bits(op[1]));
             }
             STEP => ("  STEP", 3),
+            SEED => ("SEED", 1),
+            CYLINDER => ("CYLINDER", 2),
+            CONE => ("CONE", 3),
+            TORUS => ("TORUS", 2),
+            CAPSULE => ("CAPSULE", 2),
+            STROKE => {
+                let half = f32::from_bits(op[2]);
+                return format!("STROKE {} vertices, half width {half}", op[1]);
+            }
+            SWEEP => {
+                let closed = if op[2] == 1 { ", closed" } else { "" };
+                return format!("SWEEP along {} points{closed}", op[1].div_ceil(2));
+            }
+            SIDE => ("  SIDE", 3),
+            RING | RING_FLAT => {
+                let [count, which, middle] = [1, 2, 3].map(|i| f32::from_bits(op[i]));
+                let which = if which > 0.5 {
+                    "second nearest"
+                } else {
+                    "nearest"
+                };
+                return format!("RING {count} copies, the {which}, middle at {middle}");
+            }
+            REFLECT => ("REFLECT", 3),
+            MIRROR => ("MIRROR", 3),
             _ => return "UNKNOWN".into(),
         };
         let mut text = name.to_owned();

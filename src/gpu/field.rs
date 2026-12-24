@@ -145,6 +145,73 @@ fn cross_edges(@builtin(global_invocation_id) id: vec3u) {
 }
 "#;
 
+/// Appended to the interpreter. Each invocation finds how open one point of
+/// the surface is: 1 where nothing is near it, 0 in a closed corner.
+pub(super) const OPEN: &str = r#"
+struct Run {
+    // The first point of this run, and how many points there are.
+    first: u32,
+    total: u32,
+    // How far away a part of the model still counts.
+    reach: f32,
+    // How far the point may be from the true surface.
+    off: f32,
+}
+struct Spot {
+    position: vec3f,
+    normal: vec3f,
+}
+@group(1) @binding(0) var<uniform> run: Run;
+@group(1) @binding(1) var<storage, read> spots: array<Spot>;
+@group(1) @binding(2) var<storage, read_write> open: array<f32>;
+
+// How much of a cone from p is free. The cone is as wide on each side as
+// half the way along it, so a flat surface never cuts into one that leans
+// away from the normal by 55 degrees.
+fn free(p: vec3f, way: vec3f) -> f32 {
+    var least = 1.0;
+    var along = run.reach;
+    for (var i = 0; i < 5; i++) {
+        let wide = 0.5 * along;
+        let part = clamp(distance_within(p + way * along, wide) / wide, 0.0, 1.0);
+        // What is far away counts less, so that the reach has no edge.
+        least = min(least, 1.0 - (1.0 - part) * (1.0 - 0.6 * along / run.reach));
+        along *= 0.5;
+    }
+    return least;
+}
+
+@compute @workgroup_size(64)
+fn find_open(@builtin(global_invocation_id) id: vec3u) {
+    let i = id.x + run.first;
+    if i >= run.total { return; }
+    let n = spots[i].normal;
+    // The mesh cuts corners, so go to the true surface first.
+    var p = spots[i].position;
+    p -= n * clamp(distance_within(p, 2.0 * run.off), -run.off, run.off);
+    let up = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(n.y) > 0.9);
+    let right = normalize(cross(up, n));
+    let ahead = cross(n, right);
+    // One cone straight out and five around it, weighed as matte light is.
+    var sum = free(p, n);
+    var weights = 1.0;
+    for (var k = 0; k < 5; k++) {
+        let around = 1.2566371 * f32(k);
+        let lean = 0.574 * n + 0.819 * (cos(around) * right + sin(around) * ahead);
+        sum += 0.574 * free(p, lean);
+        weights += 0.574;
+    }
+    open[i] = sum / weights;
+}
+"#;
+
+/// Points of the surface looked at from one buffer.
+const SPOTS: usize = 1 << 21;
+
+/// How long a command that looks at them should take. The first one is
+/// small, and each may be twice as large as the one before.
+const PACE: std::time::Duration = std::time::Duration::from_millis(40);
+
 /// Edges crossed by one command, for the reason LAYERS has.
 const CROSSED: u32 = 1 << 17;
 
@@ -165,6 +232,7 @@ pub struct Field {
     probe: wgpu::ComputePipeline,
     measure: wgpu::ComputePipeline,
     cross: wgpu::ComputePipeline,
+    open: wgpu::ComputePipeline,
 }
 
 /// Copies a buffer that the GPU wrote back to the CPU.
@@ -248,12 +316,106 @@ impl Field {
             compilation_options: Default::default(),
             cache: None,
         });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Slime interpreter, looking around points"),
+            source: wgpu::ShaderSource::Wgsl(format!("{}\n{OPEN}", shader()).into()),
+        });
+        let open = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("Look around points"),
+            layout: None,
+            module: &module,
+            entry_point: Some("find_open"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
         Self {
             pipeline,
             probe,
             measure,
             cross,
+            open,
         }
+    }
+
+    /// How open the surface is at each spot, from 0 to 1. A spot is a place
+    /// at most `off` from the surface and the direction the surface faces.
+    /// What is farther away than `reach` does not count.
+    pub fn open(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        program: &Program,
+        spots: &[[[f32; 4]; 2]],
+        reach: f32,
+        off: f32,
+    ) -> Result<Vec<f32>, String> {
+        let mut found = Vec::with_capacity(spots.len());
+        if spots.is_empty() {
+            return Ok(found);
+        }
+        let storage = wgpu::BufferUsages::STORAGE;
+        let code = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Slime instructions"),
+            contents: bytemuck::cast_slice(&program.ops),
+            usage: storage,
+        });
+        let buffer = |label, size: usize, usage| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: size as u64,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        let copied = wgpu::BufferUsages::COPY_DST;
+        let held = SPOTS.min(spots.len());
+        let uniform = buffer("Run of spots", 16, wgpu::BufferUsages::UNIFORM | copied);
+        let asked = buffer("Spots", held * 32, storage | copied);
+        let open = buffer("Openness", held * 4, storage | wgpu::BufferUsages::COPY_SRC);
+        let bind = |group, buffers: &[&wgpu::Buffer]| {
+            let entries: Vec<_> = buffers
+                .iter()
+                .enumerate()
+                .map(|(i, buffer)| wgpu::BindGroupEntry {
+                    binding: i as u32,
+                    resource: buffer.as_entire_binding(),
+                })
+                .collect();
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Spots and openness"),
+                layout: &self.open.get_bind_group_layout(group),
+                entries: &entries,
+            })
+        };
+        let (interpreter, target) = (bind(0, &[&code]), bind(1, &[&uniform, &asked, &open]));
+        let mut run = 4096u32;
+        for batch in spots.chunks(SPOTS) {
+            queue.write_buffer(&asked, 0, bytemuck::cast_slice(batch));
+            let total = batch.len() as u32;
+            let mut first = 0;
+            while first < total {
+                let count = run.min(total - first);
+                let words = [first, first + count, reach.to_bits(), off.to_bits()];
+                queue.write_buffer(&uniform, 0, bytemuck::cast_slice(&words));
+                let started = std::time::Instant::now();
+                let mut encoder = device.create_command_encoder(&Default::default());
+                {
+                    let mut pass = encoder.begin_compute_pass(&Default::default());
+                    pass.set_pipeline(&self.open);
+                    pass.set_bind_group(0, &interpreter, &[]);
+                    pass.set_bind_group(1, &target, &[]);
+                    pass.dispatch_workgroups(count.div_ceil(64), 1, 1);
+                }
+                queue.submit([encoder.finish()]);
+                device.poll(wgpu::Maintain::Wait);
+                first += count;
+                let fits = PACE.as_secs_f64() / started.elapsed().as_secs_f64().max(1e-6);
+                // As many workgroups as one command can have at most.
+                run = ((count as f64 * fits.min(2.0)) as u32).clamp(1024, 1 << 21);
+            }
+            found.extend(read::<f32>(device, queue, &open, total as u64 * 4)?);
+        }
+        Ok(found)
     }
 
     /// Where each grid edge crosses the surface: the direction the surface

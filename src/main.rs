@@ -1,8 +1,10 @@
+mod atlas;
 mod drop;
 mod gpu;
 mod mesh;
 mod png;
 mod simplify;
+mod skin;
 mod slime;
 mod texture;
 
@@ -45,6 +47,15 @@ struct App {
     mesh: Option<Vec<gpu::Meshed>>,
     /// The program or the resolution changed since `mesh` was made.
     mesh_stale: bool,
+    /// The longest side of the texture that occlusion is baked into, in
+    /// texels.
+    bake_resolution: u32,
+    /// Only that changed since the last bake.
+    bake_stale: bool,
+    /// What the panel says about the last bake.
+    baked: Option<String>,
+    /// How the mesh view and an export change the colours.
+    grade: skin::Grade,
     /// What the panel says about the last meshing and the last export.
     meshed: Option<String>,
     exported: Option<String>,
@@ -55,6 +66,12 @@ struct App {
     message: Option<String>,
     /// How long the last frame took to draw.
     frame_time: Duration,
+    /// What the sides of the traced picture are divided by. More than 1 if a
+    /// finer one is still to come.
+    divisor: u32,
+    /// How much of the sharp picture is there, in percent, while it is
+    /// traced tile by tile.
+    refined: Option<u32>,
     /// The file's modification time when it was last loaded or tried.
     modified: Option<SystemTime>,
     last_poll: Instant,
@@ -62,9 +79,9 @@ struct App {
 
 /// The file the viewer opens when it starts without one, from the project
 /// directory. It is build output, so git ignores it.
-const SESSION_FILE: &str = "target/session/my_shape.slime";
+const SESSION_FILE: &str = "target/session/scratchpad.slime";
 /// What that file holds each time the viewer starts without a file.
-const SESSION: &str = "(defn my-shape []\n  (rotate [0.5 0.6 0] (box)))\n";
+const SESSION: &str = "(defn scratchpad []\n  (rotate [0.5 0.6 0] (box)))\n";
 
 /// The panel's only font. Its glyphs are 13 pixels tall when the em size,
 /// which is what egui takes, is 16. At other sizes it blurs.
@@ -106,25 +123,50 @@ fn gui() -> egui::Context {
 
 /// The mesh resolution until the slider or --resolution says otherwise.
 const RESOLUTION: u32 = 96;
+/// The same for the bake resolution.
+const BAKE_RESOLUTION: u32 = 2048;
 
-/// Writes the meshed objects as a binary glTF scene and says what was
-/// written.
-fn export(out: &std::path::Path, meshed: &[gpu::Meshed]) -> Result<String, String> {
+/// Writes the meshed objects and their textures as a binary glTF scene and
+/// says what was written.
+fn export(out: &std::path::Path, skinned: &gpu::Skinned) -> Result<String, String> {
     let name = out.file_stem().unwrap_or_default().to_string_lossy();
-    let pieces: Vec<_> = meshed
+    let objects = &skinned.atlas.objects;
+    let [width, height] = skinned.skin.size;
+    // Texels to a part of the picture. The copies share the first block.
+    let places: Vec<Vec<[f32; 2]>> = objects
         .iter()
-        .map(|(mesh, offsets)| mesh::Piece { mesh, offsets })
+        .map(|object| {
+            let [left, top] = object.blocks.first().copied().unwrap_or_default();
+            let place = |[u, v]: &[f32; 2]| {
+                [
+                    (u + left as f32) / width as f32,
+                    (v + top as f32) / height as f32,
+                ]
+            };
+            object.places.iter().map(place).collect()
+        })
         .collect();
-    let file = mesh::scene(&pieces, &name)?;
+    let pieces: Vec<_> = objects
+        .iter()
+        .zip(&skinned.offsets)
+        .zip(&places)
+        .map(|((object, offsets), places)| mesh::Piece {
+            mesh: &object.mesh,
+            offsets,
+            places,
+        })
+        .collect();
+    let file = mesh::scene(&pieces, &name, Some(&skinned.skin))?;
     std::fs::write(out, &file).map_err(|e| format!("{}: {e}", out.display()))?;
-    let count = |of: &dyn Fn(&gpu::Meshed) -> usize| meshed.iter().map(of).sum::<usize>();
+    let count =
+        |of: &dyn Fn(&mesh::Mesh) -> usize| pieces.iter().map(|p| of(p.mesh)).sum::<usize>();
     Ok(format!(
-        "{}: {} objects from {} meshes, {} vertices, {} triangles, {} bytes",
+        "{}: {} objects from {} meshes, {} vertices, {} triangles, textures of {width} x {height}, {} bytes",
         out.display(),
-        count(&|(_, offsets)| offsets.len()),
-        meshed.len(),
-        count(&|(mesh, _)| mesh.positions.len()),
-        count(&|(mesh, _)| mesh.indices.len() / 3),
+        pieces.iter().map(|p| p.offsets.len()).sum::<usize>(),
+        pieces.len(),
+        count(&|mesh| mesh.positions.len()),
+        count(&|mesh| mesh.indices.len() / 3),
         file.len()
     ))
 }
@@ -253,17 +295,6 @@ impl App {
                     ui.weak(format!("{} has no numeric parameters", self.program.entry));
                 }
                 ui.separator();
-                let finest = mesh::MAX_RESOLUTION;
-                let resolution =
-                    egui::Slider::new(&mut self.resolution, 16..=finest).text("mesh resolution");
-                // Meshing waits for the mouse button to come up. A number
-                // typed into the box counts at once.
-                let resolution = ui.add(resolution);
-                self.mesh_stale |=
-                    resolution.drag_stopped() || (resolution.changed() && !resolution.dragged());
-                if let Some(meshed) = &self.meshed {
-                    ui.weak(meshed);
-                }
                 asked.reload = ui.button("Reload (R)").clicked();
                 if let Some(message) = &self.message {
                     ui.colored_label(egui::Color32::LIGHT_RED, message);
@@ -286,11 +317,44 @@ impl App {
                         }
                     });
             });
-        egui::Window::new("Export")
+        egui::Window::new("Mesh")
             .anchor(egui::Align2::RIGHT_BOTTOM, [-8.0, -8.0])
             .default_open(false)
             .resizable(false)
             .show(ctx, |ui| {
+                // The work waits for the mouse button to come up. A number typed
+                // into the box counts at once.
+                let set = |slider: egui::Response| {
+                    slider.drag_stopped() || (slider.changed() && !slider.dragged())
+                };
+                let finest = mesh::MAX_RESOLUTION;
+                let resolution =
+                    egui::Slider::new(&mut self.resolution, 16..=finest).text("mesh resolution");
+                self.mesh_stale |= set(ui.add(resolution));
+                let side = egui::Slider::new(&mut self.bake_resolution, atlas::SIDES)
+                    .logarithmic(true)
+                    .text("bake resolution");
+                self.bake_stale |= set(ui.add(side));
+                ui.separator();
+                ui.label("Textures");
+                let grade = &mut self.grade;
+                for (name, value) in [
+                    ("contrast", &mut grade.contrast),
+                    ("saturation", &mut grade.saturation),
+                    ("brightness", &mut grade.brightness),
+                    ("AO strength", &mut grade.occlusion),
+                ] {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Slider::new(value, 0.0..=2.0).text(name));
+                        if ui.small_button("reset").clicked() {
+                            *value = 1.0;
+                        }
+                    });
+                }
+                for done in [&self.meshed, &self.baked].into_iter().flatten() {
+                    ui.weak(done);
+                }
+                ui.separator();
                 asked.export = ui.button("Export glTF").clicked();
                 if let Some(exported) = &self.exported {
                     ui.label(exported);
@@ -301,10 +365,15 @@ impl App {
             .interactable(false)
             .show(ctx, |ui| {
                 let ms = self.frame_time.as_secs_f32() * 1000.0;
-                ui.add(
-                    egui::Label::new(egui::RichText::new(format!("{ms:.1} ms")).monospace())
-                        .extend(),
-                );
+                let mut text = format!("{ms:.1} ms");
+                if !self.view.meshed() {
+                    if let Some(percent) = self.refined {
+                        text = format!("refining {percent}%, {text}");
+                    } else if self.divisor > 1 {
+                        text = format!("1/{} resolution, {text}", self.divisor);
+                    }
+                }
+                ui.add(egui::Label::new(egui::RichText::new(text).monospace()).extend());
             });
         // Everything the panel does not cover moves the camera.
         egui::CentralPanel::default()
@@ -450,7 +519,6 @@ impl ApplicationHandler<PathBuf> for App {
                     let started = Instant::now();
                     match gpu.pieces(&self.program, self.resolution) {
                         Ok(meshed) => {
-                            gpu.show_meshes(&meshed);
                             let triangles = |(mesh, _): &gpu::Meshed| mesh.indices.len() / 3;
                             let drawn = |m: &gpu::Meshed| triangles(m) * m.1.len();
                             self.meshed = Some(format!(
@@ -460,19 +528,34 @@ impl ApplicationHandler<PathBuf> for App {
                                 meshed.iter().map(drawn).sum::<usize>()
                             ));
                             self.mesh = Some(meshed);
+                            self.bake_stale = true;
                         }
                         Err(e) => self.message = Some(e),
                     }
                 }
+                if let (true, true, Some(meshed)) =
+                    (self.bake_stale, self.view.meshed(), &self.mesh)
+                {
+                    self.bake_stale = false;
+                    match gpu.show_meshes(&self.program, meshed, self.bake_resolution) {
+                        Ok(baked) => self.baked = Some(baked),
+                        Err(e) => self.message = Some(e),
+                    }
+                }
+                gpu.set_grade(self.grade);
                 if asked.export {
                     let out = self.path.with_extension("glb");
                     // The objects that the mesh view shows, if they are up
                     // to date. Otherwise they are meshed for the export.
+                    let bake = |meshed: &[gpu::Meshed]| {
+                        gpu.skinned(&self.program, meshed, self.bake_resolution, self.grade)
+                            .and_then(|skinned| export(&out, &skinned))
+                    };
                     let written = match &self.mesh {
-                        Some(meshed) if !self.mesh_stale => export(&out, meshed),
+                        Some(meshed) if !self.mesh_stale => bake(meshed),
                         _ => gpu
                             .pieces(&self.program, self.resolution)
-                            .and_then(|meshed| export(&out, &meshed)),
+                            .and_then(|meshed| bake(&meshed)),
                     };
                     self.exported = Some(written.unwrap_or_else(|e| e));
                 }
@@ -491,6 +574,8 @@ impl ApplicationHandler<PathBuf> for App {
                     &output.textures_delta,
                     output.pixels_per_point,
                 );
+                self.divisor = gpu.divisor();
+                self.refined = gpu.refined();
                 match drawn {
                     // A frame that only showed the stored picture has no time.
                     Ok(time) => self.frame_time = time.unwrap_or(self.frame_time),
@@ -568,6 +653,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut target = None;
     let mut export_to = None;
     let mut resolution = RESOLUTION;
+    let mut bake_resolution = BAKE_RESOLUTION;
+    let mut grade = skin::Grade::default();
     let mut path = None;
     let mut shape = None;
     let mut chosen = Vec::new();
@@ -623,10 +710,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     "--resolution needs a whole number from 4 to {}",
                     mesh::MAX_RESOLUTION
                 ))?;
+        } else if arg == "--bake-resolution" {
+            let texels = args.next().ok_or("--bake-resolution needs a number")?;
+            bake_resolution = texels
+                .to_string_lossy()
+                .parse()
+                .ok()
+                .filter(|n| atlas::SIDES.contains(n))
+                .ok_or(format!(
+                    "--bake-resolution needs a whole number from {} to {}",
+                    atlas::SIDES.start(),
+                    atlas::SIDES.end()
+                ))?;
+        } else if let Some((option, value)) = [
+            ("--contrast", &mut grade.contrast),
+            ("--saturation", &mut grade.saturation),
+            ("--brightness", &mut grade.brightness),
+            ("--ao", &mut grade.occlusion),
+        ]
+        .into_iter()
+        .find(|(option, _)| arg == *option)
+        {
+            let given = args.next().ok_or(format!("{option} needs a number"))?;
+            let number = given.to_string_lossy().parse().ok();
+            *value = number
+                .filter(|x: &f32| (0.0..=10.0).contains(x))
+                .ok_or(format!("{option} needs a number from 0 to 10"))?;
         } else if arg == "--help" || arg == "-h" {
             println!(
                 "slime [--dump] [--render out.png [--bounds] [--uv] [--mesh] [--wireframe] [--camera-position x,y,z]\n      \
-                 [--camera-target x,y,z]] [--export out.glb] [--resolution n] [--shape name] [--set name=value]... [--no-cull]\n      \
+                 [--camera-target x,y,z]] [--export out.glb] [--resolution n] [--bake-resolution n] [--contrast x] [--saturation x] [--brightness x] [--ao x] [--shape name] [--set name=value]... [--no-cull]\n      \
                  [file.slime]\n  \
                  --dump    Print bytecode and exit without opening a window.\n  \
                  --render  Write four views of the model to a PNG and exit without opening a window.\n  \
@@ -638,6 +751,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                  --camera-target    Render one view that looks at this point. The origin unless given.\n  \
                  --export  Mesh the model, write it as binary glTF and exit without opening a window.\n  \
                  --resolution  Cells along the model's longest side when meshing. 96 unless given.\n  \
+                 --bake-resolution  Longest side of the texture that --mesh and --export bake into. 2048 unless given.\n  \
+                 --contrast, --saturation, --brightness, --ao  Change the colours of --mesh and --export, and how strong the\n            \
+                 baked occlusion is. 1 leaves them as they are.\n  \
                  --shape   Draw the function with this name. Without it, the function named as the file is, with - for each _.\n  \
                  --set     Give a parameter of that function a value. Repeat it for more parameters.\n  \
                  --no-cull Encode without SKIP records or a bounding box, for comparison."
@@ -683,15 +799,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             bounds,
             overlay,
             camera,
-            as_mesh.map(|wire| (resolution, wire)),
+            as_mesh.map(|wire| gpu::MeshView {
+                resolution,
+                side: bake_resolution,
+                wire,
+                grade,
+            }),
         ))?;
         png::write(&out, image.width, image.height, &image.rgb)
             .map_err(|e| format!("{}: {e}", out.display()))?;
         println!("{}: rendered in {:.0?}", out.display(), started.elapsed());
+        if !image.spent.is_zero() {
+            println!(
+                "  traced in {:.0?}, the slowest tile in {:.0?}",
+                image.spent, image.slowest
+            );
+        }
         return Ok(());
     }
     if let Some(out) = export_to {
-        let meshed = pollster::block_on(gpu::pieces_headless(&program, resolution))?;
+        let meshed = pollster::block_on(gpu::skinned_headless(
+            &program,
+            resolution,
+            bake_resolution,
+            grade,
+        ))?;
         println!("{} in {:.0?}", export(&out, &meshed)?, started.elapsed());
         return Ok(());
     }
@@ -709,11 +841,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         camera: gpu::Camera::default(),
         message: None,
         frame_time: Duration::ZERO,
+        divisor: 1,
+        refined: None,
         view: gpu::View::Sdf,
         unapplied: false,
         resolution,
         mesh: None,
         mesh_stale: true,
+        bake_resolution,
+        bake_stale: false,
+        baked: None,
+        grade,
         meshed: None,
         exported: None,
         minimized: false,

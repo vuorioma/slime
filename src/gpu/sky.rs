@@ -1,0 +1,418 @@
+//! The light of the mesh view: a photographed sky all around the model.
+//!
+//! resources/sky.hdr is "Kloofendal 48d Partly Cloudy (Pure Sky)" from Poly
+//! Haven, CC0. Its columns go once around the horizon and its rows from
+//! straight up to straight down.
+use super::{fullscreen, paint};
+use wgpu::util::DeviceExt;
+
+const FILE: &[u8] = include_bytes!("../../resources/sky.hdr");
+
+const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// The width of the sharpest reflections. The height is half of it.
+const WIDTH: u32 = 1024;
+/// How many times the reflections are blurred, for a roughness from 0 to 1.
+/// SHEEN reads the number from the texture.
+const LEVELS: u32 = 7;
+/// The width of the light that a matte surface gets from each direction.
+const SOFT_WIDTH: u32 = 64;
+/// How bright a white surface that faces up is, where 1 is the brightest a
+/// screen shows.
+const WHITE: f32 = 0.8;
+/// Where the sun stands around the model: ahead and to the left of the
+/// default camera, as the light of the SDF view does.
+const SUN: [f32; 2] = [-0.45, -0.62];
+
+/// Light in linear red, green and blue, top row first.
+#[derive(Clone)]
+pub(super) struct Light {
+    width: usize,
+    height: usize,
+    rgb: Vec<[f32; 3]>,
+}
+
+fn brightness([r, g, b]: [f32; 3]) -> f32 {
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+impl Light {
+    /// Reads a Radiance file whose rows are run-length encoded.
+    pub(super) fn read(file: &[u8]) -> Option<Self> {
+        // Lines of text, an empty one, and the size.
+        let end = file.windows(2).position(|pair| pair == b"\n\n")? + 2;
+        let line = end + file[end..].iter().position(|byte| *byte == b'\n')?;
+        let size = std::str::from_utf8(&file[end..line]).ok()?;
+        let words: Vec<&str> = size.split_whitespace().collect();
+        let ["-Y", height, "+X", width] = words[..] else {
+            return None;
+        };
+        let (width, height): (usize, usize) = (width.parse().ok()?, height.parse().ok()?);
+        let mut bytes = file[line + 1..].iter().copied();
+        let mut rgb = Vec::with_capacity(width * height);
+        for _ in 0..height {
+            let start = [bytes.next()?, bytes.next()?, bytes.next()?, bytes.next()?];
+            if start != [2, 2, (width >> 8) as u8, width as u8] {
+                return None;
+            }
+            // All the reds of the row, then the greens, blues and exponents.
+            let mut row = Vec::with_capacity(width * 4);
+            while row.len() < width * 4 {
+                let count = bytes.next()? as usize;
+                if count > 128 {
+                    let byte = bytes.next()?;
+                    row.extend(std::iter::repeat_n(byte, count - 128));
+                } else {
+                    for _ in 0..count.max(1) {
+                        row.push(bytes.next()?);
+                    }
+                }
+            }
+            rgb.extend((0..width).map(|x| {
+                let scale = match row[3 * width + x] {
+                    0 => 0.0,
+                    exponent => 2f32.powi(exponent as i32 - 136),
+                };
+                [0, 1, 2].map(|i| row[i * width + x] as f32 * scale)
+            }));
+        }
+        Some(Self { width, height, rgb })
+    }
+
+    /// The same light at half the width and height.
+    fn half(&self) -> Self {
+        let (width, height) = ((self.width / 2).max(1), (self.height / 2).max(1));
+        let at = |x: usize, y: usize| {
+            self.rgb[y.min(self.height - 1) * self.width + x.min(self.width - 1)]
+        };
+        let average = |x: usize, y: usize| {
+            let four = [at(x, y), at(x + 1, y), at(x, y + 1), at(x + 1, y + 1)];
+            [0, 1, 2].map(|i| four.iter().map(|rgb| rgb[i]).sum::<f32>() / 4.0)
+        };
+        let rgb = (0..width * height).map(|i| average(i % width * 2, i / width * 2));
+        Self {
+            width,
+            height,
+            rgb: rgb.collect(),
+        }
+    }
+
+    /// The direction of a pixel, as `direction` in SKY has it.
+    fn direction(&self, x: usize, y: usize) -> [f32; 3] {
+        let down = (y as f32 + 0.5) / self.height as f32 * std::f32::consts::PI;
+        let around = ((x as f32 + 0.5) / self.width as f32 - 0.5) * std::f32::consts::TAU;
+        let level = down.sin();
+        [level * around.sin(), down.cos(), level * around.cos()]
+    }
+
+    /// Turns the sky so that its brightest place stands at SUN, and sets the
+    /// exposure by WHITE.
+    fn arranged(mut self) -> Self {
+        let brightest = (0..self.rgb.len())
+            .max_by(|a, b| brightness(self.rgb[*a]).total_cmp(&brightness(self.rgb[*b])))
+            .unwrap_or(0);
+        let wanted = SUN[0].atan2(SUN[1]) / std::f32::consts::TAU + 0.5;
+        let column = (wanted * self.width as f32) as usize % self.width;
+        let by = (column + self.width - brightest % self.width) % self.width;
+        for row in self.rgb.chunks_mut(self.width) {
+            row.rotate_right(by);
+        }
+        // What a white surface that faces up sends back.
+        let (mut sum, mut whole) = (0.0, 0.0);
+        for y in 0..self.height / 2 {
+            let up = self.direction(0, y)[1];
+            let weight = up * (1.0 - up * up).max(0.0).sqrt();
+            let row = &self.rgb[y * self.width..][..self.width];
+            sum += weight * row.iter().map(|rgb| brightness(*rgb)).sum::<f32>();
+            whole += weight * self.width as f32;
+        }
+        let exposure = WHITE * whole / sum.max(1e-9);
+        for channel in self.rgb.iter_mut().flatten() {
+            *channel *= exposure;
+        }
+        self
+    }
+}
+
+/// The bits of a 16-bit float. Too large a number becomes the largest one.
+fn half_float(x: f32) -> u16 {
+    let x = x.clamp(0.0, 65504.0);
+    if x < 6.104e-5 {
+        // Too small for an exponent of its own.
+        return (x * 16777216.0) as u16;
+    }
+    ((x.to_bits() - (112 << 23)) >> 13) as u16
+}
+
+/// How the pixels of the sky lie around the model. The mesh view reads its
+/// two pictures with this too.
+pub(super) const SKY: &str = r#"
+fn sky_direction(uv: vec2f) -> vec3f {
+    let down = uv.y * 3.14159265;
+    let around = (uv.x - 0.5) * 6.2831853;
+    return vec3f(sin(down) * sin(around), cos(down), sin(down) * cos(around));
+}
+fn sky_uv(way: vec3f) -> vec2f {
+    return vec2f(
+        atan2(way.x, way.z) / 6.2831853 + 0.5,
+        acos(clamp(way.y, -1.0, 1.0)) / 3.14159265
+    );
+}
+"#;
+
+/// Before each of the two shaders that blur the sky.
+const BLUR: &str = r#"
+@group(0) @binding(0) var sky: texture_2d<f32>;
+@group(0) @binding(1) var smoothly: sampler;
+// Width and height of the target, and the roughness.
+@group(0) @binding(2) var<uniform> target_size: vec4f;
+@vertex
+fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+    let x = f32((i << 1u) & 2u);
+    let y = f32(i & 2u);
+    return vec4f(2.0 * x - 1.0, 2.0 * y - 1.0, 0.0, 1.0);
+}
+"#;
+
+/// What a surface of this roughness reflects towards someone right above it.
+const SHINY: &str = r#"
+@fragment
+fn fs(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
+    let normal = sky_direction(pixel.xy / target_size.xy);
+    let roughness = target_size.z;
+    if roughness == 0.0 { return textureSampleLevel(sky, smoothly, sky_uv(normal), 0.0); }
+    let up = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(normal.y) > 0.9);
+    let right = normalize(cross(up, normal));
+    let ahead = cross(normal, right);
+    let alpha2 = pow(roughness, 4.0);
+    let size = vec2f(textureDimensions(sky));
+    let count = 512u;
+    var sum = vec3f(0.0);
+    var weights = 0.0;
+    for (var i = 0u; i < count; i++) {
+        // Evenly spread, and then gathered where GGX has its microfacets.
+        let a = (f32(i) + 0.5) / f32(count);
+        let b = f32(reverseBits(i)) / 4294967296.0;
+        let cosine = sqrt((1.0 - a) / (1.0 + (alpha2 - 1.0) * a));
+        let sine = sqrt(1.0 - cosine * cosine);
+        let facet = normal * cosine + sine * (right * cos(6.2831853 * b) + ahead * sin(6.2831853 * b));
+        let way = 2.0 * dot(normal, facet) * facet - normal;
+        let facing = dot(normal, way);
+        if facing <= 0.0 { continue; }
+        // Each sample stands for a part of the sky, and reads the pictures
+        // whose pixels are about as large as that part.
+        let bend = cosine * cosine * (alpha2 - 1.0) + 1.0;
+        let density = alpha2 / (3.14159265 * bend * bend) / 4.0;
+        let part = 1.0 / (f32(count) * density);
+        let pixel_size = 19.7392088 / (size.x * size.y) * max(sqrt(1.0 - way.y * way.y), 0.01);
+        let level = max(0.5 * log2(part / pixel_size) + 1.0, 0.0);
+        sum += facing * textureSampleLevel(sky, smoothly, sky_uv(way), level).rgb;
+        weights += facing;
+    }
+    return vec4f(sum / max(weights, 0.0001), 1.0);
+}
+"#;
+
+/// The light that a matte white surface sends back, facing each way.
+const MATTE: &str = r#"
+@fragment
+fn fs(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
+    let normal = sky_direction(pixel.xy / target_size.xy);
+    // Every pixel of the sky at 128 by 64.
+    let level = 3;
+    let size = textureDimensions(sky, level);
+    var sum = vec3f(0.0);
+    var weights = 0.0;
+    for (var y = 0u; y < size.y; y++) {
+        for (var x = 0u; x < size.x; x++) {
+            let way = sky_direction((vec2f(f32(x), f32(y)) + 0.5) / vec2f(size));
+            let weight = max(dot(normal, way), 0.0) * sqrt(max(1.0 - way.y * way.y, 0.0));
+            sum += weight * textureLoad(sky, vec2u(x, y), level).rgb;
+            weights += weight;
+        }
+    }
+    return vec4f(sum / weights, 1.0);
+}
+"#;
+
+pub(super) fn shiny_shader() -> String {
+    format!("{SKY}{BLUR}{SHINY}")
+}
+pub(super) fn matte_shader() -> String {
+    format!("{SKY}{BLUR}{MATTE}")
+}
+
+/// The sky on the GPU, blurred for every roughness.
+pub(super) struct Sky {
+    shiny: wgpu::TextureView,
+    matte: wgpu::TextureView,
+    smoothly: wgpu::Sampler,
+}
+
+impl Sky {
+    pub(super) fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        let light = Light::read(FILE).expect("resources/sky.hdr is a Radiance file");
+        Self::from(device, queue, light)
+    }
+
+    fn from(device: &wgpu::Device, queue: &wgpu::Queue, mut light: Light) -> Self {
+        while light.width > WIDTH as usize {
+            light = light.half();
+        }
+        let mut light = light.arranged();
+        // The sky and ever smaller copies of it.
+        let size = [light.width as u32, light.height as u32];
+        let levels = size[0].ilog2() + 1;
+        let mut pixels: Vec<u16> = Vec::new();
+        for level in 0..levels {
+            if level > 0 {
+                light = light.half();
+            }
+            for [r, g, b] in &light.rgb {
+                pixels.extend([*r, *g, *b, 1.0].map(half_float));
+            }
+        }
+        let describe = |label, [width, height]: [u32; 2], levels, usage| wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: levels,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: FORMAT,
+            usage: usage | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        };
+        let sky = device
+            .create_texture_with_data(
+                queue,
+                &describe("Sky", size, levels, wgpu::TextureUsages::empty()),
+                wgpu::util::TextureDataOrder::LayerMajor,
+                bytemuck::cast_slice(&pixels),
+            )
+            .create_view(&Default::default());
+        let smoothly = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Sky"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let mut blur = |label, shader: String, size: [u32; 2], levels: u32| {
+            let target = wgpu::TextureUsages::RENDER_ATTACHMENT;
+            let texture = device.create_texture(&describe(label, size, levels, target));
+            let pipeline = fullscreen(device, FORMAT, &shader, label);
+            for level in 0..levels {
+                let [width, height] = size.map(|side| (side >> level) as f32);
+                let roughness = level as f32 / (levels - 1).max(1) as f32;
+                let about = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some(label),
+                    contents: bytemuck::cast_slice(&[width, height, roughness, 0.0]),
+                    usage: wgpu::BufferUsages::UNIFORM,
+                });
+                let mut entries = vec![
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&sky),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&smoothly),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: about.as_entire_binding(),
+                    },
+                ];
+                // The matte one counts pixels and has no use for a sampler.
+                if levels == 1 {
+                    entries.remove(1);
+                }
+                let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some(label),
+                    layout: &pipeline.get_bind_group_layout(0),
+                    entries: &entries,
+                });
+                let view = texture.create_view(&wgpu::TextureViewDescriptor {
+                    base_mip_level: level,
+                    mip_level_count: Some(1),
+                    ..Default::default()
+                });
+                paint(&mut encoder, &view, &pipeline, &bindings);
+            }
+            texture.create_view(&Default::default())
+        };
+        let shiny = blur("Reflected sky", shiny_shader(), size, LEVELS.min(levels));
+        let matte = blur(
+            "Light of the sky",
+            matte_shader(),
+            [SOFT_WIDTH, SOFT_WIDTH / 2],
+            1,
+        );
+        queue.submit([encoder.finish()]);
+        Self {
+            shiny,
+            matte,
+            smoothly,
+        }
+    }
+
+    /// Group 1 of a pipeline that lights the mesh with the sky.
+    pub(super) fn bind(
+        &self,
+        device: &wgpu::Device,
+        pipeline: &wgpu::RenderPipeline,
+    ) -> wgpu::BindGroup {
+        let picture = |binding, view| wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::TextureView(view),
+        };
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Sky"),
+            layout: &pipeline.get_bind_group_layout(1),
+            entries: &[
+                picture(0, &self.shiny),
+                picture(1, &self.matte),
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&self.smoothly),
+                },
+            ],
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sun_stands_where_the_other_light_does() {
+        let light = Light::read(FILE).unwrap();
+        assert_eq!((light.width, light.height), (2048, 1024));
+        let light = light.half().arranged();
+        let brightest = (0..light.rgb.len())
+            .max_by(|a, b| brightness(light.rgb[*a]).total_cmp(&brightness(light.rgb[*b])))
+            .unwrap();
+        let [x, y, z] = light.direction(brightest % light.width, brightest / light.width);
+        assert!(y > 0.5, "the sun is {y} up");
+        let along = (x * SUN[0] + z * SUN[1]) / x.hypot(z) / SUN[0].hypot(SUN[1]);
+        assert!(along > 0.999, "{x} {z}");
+        assert!(Light::read(&FILE[..5000]).is_none());
+        assert!(Light::read(b"not a sky").is_none());
+    }
+
+    #[test]
+    fn half_floats_keep_eleven_bits() {
+        assert_eq!(
+            [0.0, 1.0, 0.5, 65504.0, 1e9].map(half_float),
+            [0, 0x3c00, 0x3800, 0x7bff, 0x7bff]
+        );
+        assert_eq!(half_float(5.9604645e-8), 1);
+    }
+}

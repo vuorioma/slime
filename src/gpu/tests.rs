@@ -3,13 +3,21 @@ use super::*;
 #[test]
 fn validate_shader() {
     let shader = shader();
-    // Only surface_at carries the places that texture coordinates come from.
-    let measuring = &shader[shader.find("fn distance_at").unwrap()..];
-    let measuring = &measuring[..measuring.find("fn surface_at").unwrap()];
+    // Only surface_within carries the places that texture coordinates come from.
+    let measuring = &shader[shader.find("fn distance_within").unwrap()..];
+    let measuring = &measuring[..measuring.find("fn surface_within").unwrap()];
     assert!(!measuring.contains("places") && measuring.contains("return distances[0];"));
     // The tracer, and each of the shaders that add to it.
-    for added in ["", SOLID, field::SAMPLE, field::PROBE] {
-        let whole = format!("{shader}\n{added}");
+    let with = |added: &str| format!("{shader}\n{added}");
+    for whole in [
+        with(""),
+        with(field::SAMPLE),
+        with(field::PROBE),
+        with(field::OPEN),
+        mesh_shader(),
+        sky::shiny_shader(),
+        sky::matte_shader(),
+    ] {
         let module = naga::front::wgsl::parse_str(&whole)
             .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&whole)));
         naga::valid::Validator::new(
@@ -560,6 +568,236 @@ fn an_array_measures_as_the_union_of_its_copies() {
     }
 }
 
+/// What surface_at finds at a spread of points in and around a model.
+struct Probe {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    field: field::Field,
+    points: Vec<[f32; 3]>,
+}
+
+impl Probe {
+    fn new(reach: f32) -> Self {
+        let (_, adapter) = pollster::block_on(adapter(None)).unwrap();
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&Default::default(), None)).unwrap();
+        let spread = |i: usize, a: f32| ((i as f32 * a).sin() * 43758.547).fract() * reach;
+        let points = (0..6000)
+            .map(|i| [spread(i, 12.9898), spread(i, 78.233), spread(i, 37.719)])
+            .collect();
+        let field = field::Field::new(&device);
+        Self {
+            device,
+            queue,
+            field,
+            points,
+        }
+    }
+    fn distances(&self, program: &Program) -> Vec<f32> {
+        let found = self
+            .field
+            .surfaces(&self.device, &self.queue, program, &self.points);
+        found.unwrap().iter().map(|at| at[3]).collect()
+    }
+    fn measure(&self, body: &str) -> Vec<f32> {
+        let program = crate::slime::encode(&format!("(defn myshape [] {body})"));
+        self.distances(&program.unwrap_or_else(|e| panic!("{body}: {e}")))
+    }
+}
+
+#[test]
+#[ignore = "requires a GPU"]
+fn new_shapes_measure_as_what_they_stand_for() {
+    let probe = Probe::new(4.0);
+    let blade = "(translate [2 0.3 0.4] (box :size [1.5 0.3 0.6]))";
+    let hook = "(translate [0.9 0.2] (union (rectangle :size [0.5 0.2]) (translate [0.2 0.3] (circle :r 0.2))))";
+    for (new, old) in [
+        (
+            "(cylinder :r 0.7 :h 2)",
+            "(rotate [1.5707964 0 0] (extrude 2 (circle :r 0.7)))",
+        ),
+        (
+            "(cone :r 1 :top 0.4 :h 2)",
+            "(revolve (polygon [[-1 -1] [1 -1] [0.4 1] [-0.4 1]]))",
+        ),
+        (
+            "(cone :r 1 :h 2)",
+            "(revolve (polygon [[-1 -1] [1 -1] [0 1]]))",
+        ),
+        (
+            "(torus :r 1.5 :tube 0.3)",
+            "(revolve (translate [1.5 0] (circle :r 0.3)))",
+        ),
+        (
+            "(extrude 1 (stroke :width 0.6 [[-1 0] [1 0]]))",
+            "(extrude 1 (offset 0.3 (polygon [[-1 0] [1 0] [0 0]])))",
+        ),
+        (
+            "(cylinder :r 0.5 :from [1 -1 0] :to [1 2 0])",
+            "(translate [1 0.5 0] (cylinder :r 0.5 :h 3))",
+        ),
+        (
+            "(box :size [0.4 1] :from [0 0 -1] :to [0 0 2])",
+            "(translate [0 0 0.5] (box :size [0.4 1 3]))",
+        ),
+        (
+            "(extrude 1 :axis [0 1 0] (polygon [[0 0] [2 0] [0 1]]))",
+            "(rotate [1.5707964 0 0] (extrude 1 (polygon [[0 0] [2 0] [0 1]])))",
+        ),
+        // A straight sweep is an extrusion.
+        (
+            "(sweep [[1 0 -1] [1 0 0] [1 0 2]] (polygon [[0 0] [1 0] [0 0.5]]))",
+            "(translate [1 0 0.5] (extrude 3 (polygon [[0 0] [1 0] [0 0.5]])))",
+        ),
+        (
+            "(sweep [[0 0 0] [1 1 2]] (rectangle :size [1 0.5]))",
+            "(extrude :from [0 0 0] :to [1 1 2] (rectangle :size [1 0.5]))",
+        ),
+        (
+            &format!("(ring 5 {blade})"),
+            &format!("(union (for [i (range 5)] (rotate [0 (* i (/ tau 5)) 0] {blade})))"),
+        ),
+        (
+            &format!("(ring 2 {blade})"),
+            &format!("(union {blade} (rotate [0 pi 0] {blade}))"),
+        ),
+        (
+            &format!("(extrude 1 (ring 7 {hook}))"),
+            &format!("(extrude 1 (union (for [i (range 7)] (rotate (* i (/ tau 7)) {hook}))))"),
+        ),
+        (
+            "(mirror [1 0 0] (translate [2 0.5 0] (rotate [0 0 0.4] (box :size [2 0.5 1]))))",
+            "(union (translate [2 0.5 0] (rotate [0 0 0.4] (box :size [2 0.5 1]))) \
+             (translate [-2 0.5 0] (rotate [0 0 -0.4] (box :size [2 0.5 1]))))",
+        ),
+        (
+            "(mirror [1 0 0] (translate [0.5 0.5 0] (rotate [0 0 0.4] (box :size [2 0.5 1]))))",
+            "(union (translate [0.5 0.5 0] (rotate [0 0 0.4] (box :size [2 0.5 1]))) \
+             (translate [-0.5 0.5 0] (rotate [0 0 -0.4] (box :size [2 0.5 1]))))",
+        ),
+        (
+            "(mirror [1 1 0] (translate [2 0 0] (sphere :r 0.5)))",
+            "(union (translate [2 0 0] (sphere :r 0.5)) (translate [0 -2 0] (sphere :r 0.5)))",
+        ),
+    ] {
+        let (a, b) = (probe.measure(new), probe.measure(old));
+        for ((a, b), p) in a.iter().zip(&b).zip(&probe.points) {
+            assert!((a - b).abs() < 2e-4, "{new} at {p:?}: {a}, not {b}");
+        }
+    }
+    // A capsule is as far as the line inside it.
+    let (from, to) = ([-1.0, 0.5, 2.0], [1.5, -1.0, -0.5]);
+    let found = probe.measure("(capsule :r 0.4 :from [-1 0.5 2] :to [1.5 -1 -0.5])");
+    for (d, p) in found.iter().zip(&probe.points) {
+        let sum = |f: &dyn Fn(usize) -> f32| f(0) + f(1) + f(2);
+        let along =
+            sum(&|i| (p[i] - from[i]) * (to[i] - from[i])) / sum(&|i| (to[i] - from[i]).powi(2));
+        let nearest = |i: usize| from[i] + (to[i] - from[i]) * along.clamp(0.0, 1.0);
+        let expected = sum(&|i| (p[i] - nearest(i)).powi(2)).sqrt() - 0.4;
+        assert!((d - expected).abs() < 2e-4, "{p:?}: {d}, not {expected}");
+    }
+}
+
+// The corners of a sweep are mitres, so a frame around a square is a box
+// without its middle. The distance may be too short near a corner, never too
+// long, and the surface is exact.
+#[test]
+#[ignore = "requires a GPU"]
+fn a_sweep_meets_itself_in_mitres() {
+    let probe = Probe::new(4.0);
+    let swept = probe.measure(
+        "(sweep [[-2 0 -2] [2 0 -2] [2 0 2] [-2 0 2] [-2 0 -2]] (rectangle :size [0.6 1]))",
+    );
+    let frame = probe.measure("(difference (box :size [4.6 1 4.6]) (box :size [3.4 2 3.4]))");
+    let mut inside = 0;
+    for ((a, b), p) in swept.iter().zip(&frame).zip(&probe.points) {
+        if b.abs() > 1e-3 {
+            assert_eq!(*a < 0.0, *b < 0.0, "at {p:?}: {a} {b}");
+        }
+        // The difference itself is too short around the hole.
+        let hole = p[0].abs().max(p[2].abs()) < 1.7;
+        assert!(*a < 0.0 || hole || *a <= b + 1e-4, "at {p:?}: {a} {b}");
+        inside += (*a < 0.0) as u32;
+    }
+    assert!(inside > 100);
+}
+
+// Skipping changes nothing that surface_at finds: a program without its SKIP
+// records gives the same distances, places and paint.
+#[test]
+#[ignore = "requires a GPU"]
+fn skipping_changes_nothing() {
+    let probe = Probe::new(6.0);
+    let source = "(def red (material :color [1 0 0]))
+        (def blue (material :color [0 0 1]))
+        (defn thing [i]
+          (let [at (- (* 10 (randf [i 1])) 5)
+                up (- (* 10 (randf [i 2])) 5)
+                in (- (* 10 (randf [i 3])) 5)]
+            (translate [at up in] (rotate [i (* 2 i) 0]
+              (if (= (mod i 3) 0)
+                (paint red (union (box :size [2 0.3 0.3]) (sphere :r 0.3) (cylinder :r 0.1 :h 1)))
+                (scale 0.7 (union (torus) (paint blue (capsule :r 0.1)) (ring 5 (translate [0.8 0 0] (cone :r 0.1 :h 0.5))))))))))
+        (defn myshape []
+          (union
+            (paint blue (union (for [i (range 40)] (thing i))))
+            (difference
+              (union (for [i (range 40 60)] (thing i)) (box :size [3 1 3]))
+              (for [i (range 60 90)] (thing i)))
+            (smooth-union 0.4 (box :size 1) (for [i (range 90 110)] (thing i)))
+            (mirror [1 0 0] (translate [6 0 0] (scale 0.4 (union (for [i (range 110 120)] (thing i))))))
+            (array 3 [0 2 0] (translate [0 -4 0] (sphere :r 0.5)))))";
+    let culled = crate::slime::encode(source).unwrap();
+    let mut plain = crate::slime::encode(source).unwrap();
+    plain.ops.retain(|op| !(22..=24).contains(&op[0]));
+    assert!(plain.ops.len() + 300 < culled.ops.len());
+    let find = |program: &Program| {
+        let found = probe
+            .field
+            .surfaces(&probe.device, &probe.queue, program, &probe.points);
+        found.unwrap()
+    };
+    let (culled, plain) = (find(&culled), find(&plain));
+    for ((a, b), p) in culled.iter().zip(&plain).zip(&probe.points) {
+        // The last digit of a blended weight can differ.
+        let same = a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-5);
+        assert!(same, "at {p:?}: {a:?}, not {b:?}");
+    }
+}
+
+#[test]
+#[ignore = "requires a GPU"]
+fn corners_are_less_open_than_flat_ground() {
+    let probe = Probe::new(1.0);
+    // A floor with its top at 0, a wall on it with its side at 0, and a
+    // roof far from the wall, 0.2 above the floor.
+    let body = "(union (translate [0 -0.5 0] (box :size [20 1 20]))
+        (translate [-0.5 1 0] (box :size [1 4 20]))
+        (translate [7 0.7 0] (box :size [4 1 4])))";
+    let program = crate::slime::encode(&format!("(defn myshape [] {body})")).unwrap();
+    let up = [0.0, 1.0, 0.0, 0.0];
+    let spots = [
+        // Open floor, also where the mesh is a little off the surface.
+        [[3.0, 0.0, 0.0, 0.0], up],
+        [[3.0, 0.01, 0.0, 0.0], up],
+        [[3.0, -0.01, 0.0, 0.0], up],
+        // Nearer and nearer to the wall, and under the roof.
+        [[0.5, 0.0, 0.0, 0.0], up],
+        [[0.1, 0.0, 0.0, 0.0], up],
+        [[7.0, 0.0, 0.0, 0.0], up],
+        // The wall, as far from the floor as the floor's spot from it.
+        [[0.0, 0.1, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]],
+    ];
+    let (device, queue) = (&probe.device, &probe.queue);
+    let open = probe.field.open(device, queue, &program, &spots, 1.0, 0.02);
+    let open = open.unwrap();
+    println!("{open:?}");
+    assert!(open[..3].iter().all(|x| *x > 0.99), "{open:?}");
+    assert!(open[3] < 0.99 && open[4] < open[3] - 0.1, "{open:?}");
+    assert!(open[5] < 0.4, "{open:?}");
+    assert!((open[4] - open[6]).abs() < 0.1, "{open:?}");
+}
+
 // surface_at carries eight weights beside every distance, one for each
 // material slot.
 #[test]
@@ -641,4 +879,73 @@ fn paint_gives_material_slots_their_weights() {
             );
         }
     }
+}
+
+#[test]
+fn first_picture_is_coarser_for_longer_programs() {
+    assert_eq!(first_divisor(1920, 1080, 2), 1);
+    let long = first_divisor(1920, 1080, 69_478);
+    assert_eq!(long, 64);
+    assert!(first_divisor(1920, 1080, 5_000) < long);
+}
+
+#[test]
+fn a_finer_picture_stays_clear_of_the_timeout() {
+    let ms = Duration::from_millis;
+    assert_eq!(finer(ms(10)), Some(ms(40)));
+    assert_eq!(finer(ms(249)), Some(ms(996)));
+    assert_eq!(finer(ms(250)), None);
+}
+
+#[test]
+fn tiles_cover_the_picture_once() {
+    for (width, height, side) in [(1920, 1080, 37), (5, 3, 8), (64, 64, 32)] {
+        let mut seen = vec![0; (width * height) as usize];
+        let all = tiles(width, height, side);
+        for [x, y, w, h] in all.into_iter().flat_map(quarters) {
+            for row in y..y + h {
+                for column in x..x + w {
+                    seen[(row * width + column) as usize] += 1;
+                }
+            }
+        }
+        assert!(seen.iter().all(|count| *count == 1));
+    }
+}
+
+#[test]
+fn slower_pictures_get_smaller_tiles() {
+    let ms = Duration::from_millis;
+    assert_eq!(tile_side(ms(40), 4e-6), 100);
+    assert_eq!(tile_side(ms(40), 1.0), SMALLEST_TILE);
+    assert_eq!(tile_side(ms(40), 0.0), LARGEST_TILE);
+
+    // Fast tiles let the next ones grow, twice as wide at most each time.
+    let mut picture = Refining::new(8192, 8192, None);
+    let mut sides = Vec::new();
+    for _ in 0..40 {
+        let tile = picture.next().unwrap();
+        sides.push(tile[2]);
+        picture.took(tile, Duration::from_micros(10));
+    }
+    assert!(sides.is_sorted() && sides[0] == 8, "{sides:?}");
+    assert_eq!(picture.side, LARGEST_TILE);
+    // A slow one makes them smaller. They stay so small that no tile as
+    // dense as that one comes near the timeout.
+    let slow = [0, 0, 64, 64];
+    picture.took(slow, ms(1600));
+    assert_eq!(picture.side, 10);
+    for _ in 0..100 {
+        let tile = picture.next().unwrap();
+        picture.took(tile, Duration::from_micros(10));
+    }
+    assert_eq!(picture.side, 32);
+    // Every pixel is traced once, however the tiles are cut.
+    let mut picture = Refining::new(300, 200, None);
+    let mut pixels = 0;
+    while let Some(tile) = picture.next() {
+        pixels += tile[2] * tile[3];
+        picture.took(tile, Duration::from_micros((pixels % 900) as u64));
+    }
+    assert_eq!(pixels, 300 * 200);
 }

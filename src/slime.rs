@@ -1,6 +1,7 @@
 //! Construction produces typed shape trees. Emission visits them in sample order.
 mod bounds;
 mod dump;
+mod emit;
 mod eval;
 mod params;
 mod syntax;
@@ -55,6 +56,36 @@ pub const MAX_MATERIALS: usize = 256;
 const ARRAY: u32 = 27;
 /// The vector from one copy of an ARRAY to the next.
 const STEP: u32 = 28;
+/// Pushes the distance on top of the stack once more, for the shapes that
+/// follow to be merged into. It can grow by a small part of itself.
+const SEED: u32 = 29;
+/// Radius and half height, along y.
+const CYLINDER: u32 = 30;
+/// The radius at the bottom and at the top, and half the height, along y.
+const CONE: u32 = 31;
+/// The radius of the ring, around y, and of the tube.
+const TORUS: u32 = 32;
+/// The radius, and half the length between the centres of the round ends.
+const CAPSULE: u32 = 33;
+/// A band along a line of VERTEX records: how many, and half its width.
+const STROKE: u32 = 34;
+/// A profile along a path: how many records of the path follow and 1 if it
+/// is closed. They are a VERTEX for each point, and after each but the last
+/// the SIDE of the piece that starts there.
+const SWEEP: u32 = 35;
+/// The direction in space of the profile's x along one piece of a SWEEP.
+const SIDE: u32 = 36;
+/// Folds space onto one copy of what follows, as ARRAY does, around y: the
+/// count, 0 for the nearest copy or 1 for the second nearest, and the angle
+/// that the shape's middle is at.
+const RING: u32 = 37;
+/// The same in the plane of a profile, around the origin.
+const RING_FLAT: u32 = 38;
+/// Moves the sample to the other side of a plane through the origin with
+/// this normal.
+const REFLECT: u32 = 39;
+/// The same, but only a sample behind the plane.
+const MIRROR: u32 = 40;
 
 /// What a painted surface is made of.
 #[derive(Debug, Clone, PartialEq)]
@@ -87,14 +118,10 @@ impl Default for Material {
         }
     }
 }
-/// A run of records shorter than this is cheaper to execute than to test.
-const MIN_SKIPPED: usize = 8;
-/// A rotation gets its own test when the box around the turned shape
-/// is this many times larger than the shape's own box.
-const LOOSE: f32 = 1.5;
 /// Cleared by --no-cull: emit no SKIP and give the program no bound, to
 /// compare a culled picture with the plain one.
 pub static CULL: AtomicBool = AtomicBool::new(true);
+/// The distance that the interpreter starts with takes one place.
 const STACK_SIZE: usize = 16;
 const MAX_NESTING: usize = 96;
 const MAX_WORDS: usize = 1 << 20;
@@ -216,11 +243,11 @@ fn split(shape: &Shape, whole: bool) -> Result<Vec<Part>> {
         Kind::Modifier(op, child) if op[0] == PAINT => {
             rewrap(split(child, whole)?, &|s| Kind::Modifier(*op, s))
         }
-        Kind::Array(fold, step, child) if shape.dim == 3 => {
+        Kind::Copies(fold, child) if shape.dim == 3 && fold[0][0] == ARRAY => {
             let mut parts = split(child, whole)?;
             for part in &mut parts {
                 part.rows
-                    .push((f32::from_bits(fold[1]) as u32, number(step)));
+                    .push((f32::from_bits(fold[0][1]) as u32, number(&fold[1])));
             }
             Ok(parts)
         }
@@ -273,17 +300,23 @@ struct Node {
     /// A box on the local axes that encloses the shape.
     bound: Aabb,
     depth: usize,
+    /// About how many records the shape takes.
+    records: usize,
     kind: Kind,
 }
 
 enum Kind {
     Leaf(Instruction),
-    Polygon(Vec<Instruction>),
+    /// A POLYGON or STROKE and its VERTEX records.
+    Points(Instruction, Vec<Instruction>),
     Transform(Instruction, Shape),
     Modifier(Instruction, Shape),
     Extrude(Instruction, Shape),
-    /// Copies in a row: the ARRAY and STEP records, and the shape.
-    Array(Instruction, Instruction, Shape),
+    /// The SWEEP, the records of its path, and the profile.
+    Sweep(Instruction, Vec<Instruction>, Shape),
+    /// Equal copies: the records that fold space onto the nearest one, an
+    /// ARRAY and its STEP or a RING, and the shape.
+    Copies(Vec<Instruction>, Shape),
     Fold(Instruction, Vec<Shape>),
 }
 
@@ -300,11 +333,18 @@ fn instruction(code: u32, args: &[f32]) -> Instruction {
 
 impl Node {
     fn new(dim: u8, radius: f32, kind: Kind) -> Result<Shape> {
-        let depth = match &kind {
-            Kind::Leaf(_) | Kind::Polygon(_) => 0,
-            Kind::Transform(_, s) | Kind::Modifier(_, s) | Kind::Extrude(_, s) => s.depth + 1,
-            Kind::Array(_, _, s) => s.depth + 1,
-            Kind::Fold(_, ss) => 1 + ss.iter().map(|s| s.depth).max().unwrap_or(0),
+        let (depth, records) = match &kind {
+            Kind::Leaf(_) => (0, 1),
+            Kind::Points(_, points) => (0, 1 + points.len()),
+            Kind::Transform(_, s) | Kind::Modifier(_, s) | Kind::Extrude(_, s) => {
+                (s.depth + 1, s.records + 1)
+            }
+            Kind::Sweep(_, path, s) => (s.depth + 1, s.records + path.len() + 2),
+            Kind::Copies(_, s) => (s.depth + 1, 2 * s.records),
+            Kind::Fold(_, ss) => (
+                1 + ss.iter().map(|s| s.depth).max().unwrap_or(0),
+                ss.iter().map(|s| s.records + 1).sum(),
+            ),
         };
         if depth > MAX_NESTING {
             return Err("shape nesting limit exceeded".into());
@@ -317,6 +357,7 @@ impl Node {
             bound: bounds::of(dim, radius, &kind),
             radius,
             depth,
+            records,
             kind,
         }))
     }
@@ -340,151 +381,32 @@ impl Node {
                 }
             }
             // The boxes of the first copy.
-            Kind::Modifier(_, s) | Kind::Array(_, _, s) => s.outline(at, level, out),
+            Kind::Modifier(_, s) | Kind::Copies(_, s) => s.outline(at, level, out),
             // Profiles are flat and their boxes have no depth to draw.
-            Kind::Leaf(_) | Kind::Polygon(_) | Kind::Extrude(..) => {}
+            Kind::Leaf(_) | Kind::Points(..) | Kind::Extrude(..) | Kind::Sweep(..) => {}
         }
-    }
-    /// Starts a SKIP for the records that follow and returns where they begin.
-    fn guard(ops: &mut Vec<Instruction>, bound: &Aabb, leave_distance: bool) -> usize {
-        ops.push([SKIP, 0, leave_distance as u32, 0]);
-        let [x, y, z] = bound.centre().map(f32::to_bits);
-        ops.push([CENTRE, x, y, z]);
-        // Padded so rounding never skips a shape that touches its box.
-        let [x, y, z] = bound.half().map(|h| (h * 1.0001 + 1e-5).to_bits());
-        ops.push([HALF_SIZE, x, y, z]);
-        ops.len()
-    }
-    /// Finishes the SKIP that `guard` started, or removes it when the run
-    /// it would jump over turned out too short to be worth a test.
-    fn close(ops: &mut Vec<Instruction>, start: usize, run: usize) {
-        if run < MIN_SKIPPED {
-            ops.drain(start - 3..start);
-        } else {
-            ops[start - 3][1] = (ops.len() - start) as u32;
-        }
-    }
-    // Positions are live only until the last sibling. Distances are reduced eagerly.
-    //
-    // `guarded` says the distance on top of the stack when this shape starts
-    // is a hard union's result so far, and that this shape's own distance
-    // will be merged into it by that union. Only then may a SKIP compare
-    // against the top of the stack.
-    fn emit(&self, ops: &mut Vec<Instruction>, preserve: bool, guarded: bool) -> Result<()> {
-        if ops.len() >= MAX_WORDS {
-            return Err(format!("expanded program exceeds {MAX_WORDS} records"));
-        }
-        let cull = CULL.load(Ordering::Relaxed);
-        match &self.kind {
-            Kind::Leaf(op) => ops.push(*op),
-            Kind::Polygon(points) => {
-                ops.push([POLYGON, points.len() as u32, 0, 0]);
-                ops.extend(points);
-            }
-            Kind::Transform(op, child) => {
-                if preserve {
-                    ops.push(simple(PUSH_POSITION))
-                }
-                ops.push(*op);
-                let code = op[0];
-                // Moving or turning the sample leaves distances as they are,
-                // so the union's result is still on top for the child.
-                let guarded = guarded && matches!(code, TRANSLATE | ROTATE);
-                // A box around a turned shape is mostly empty when the shape
-                // is long. Past the ROTATE the shape is back on its own axes,
-                // where its box fits. This SKIP leaves the box distance in the
-                // shape's place for the union that follows.
-                let tight = cull
-                    && guarded
-                    && code == ROTATE
-                    && self.bound.size(self.dim) > LOOSE * child.bound.size(child.dim);
-                let start = tight.then(|| Self::guard(ops, &child.bound, true));
-                child.emit(ops, false, guarded)?;
-                if let Some(start) = start {
-                    Self::close(ops, start, ops.len() - start);
-                }
-                if code == SCALE {
-                    ops.push([SCALE_DISTANCE, op[1], op[2], op[3]]);
-                }
-                if code == REVOLVE {
-                    ops.push(simple(REVOLVED));
-                }
-                if preserve {
-                    ops.push(simple(POP_POSITION))
-                }
-            }
-            Kind::Modifier(op, child) => {
-                child.emit(ops, preserve, false)?;
-                ops.push(*op);
-            }
-            Kind::Array(fold, step, child) => {
-                // The nearest surface is on the copy the sample is nearest
-                // to or on the next one, so the shape is measured in those
-                // two and no others, however many copies there are.
-                if f32::from_bits(fold[1]) < 1.5 {
-                    return child.emit(ops, preserve, false);
-                }
-                ops.push(simple(PUSH_POSITION));
-                ops.extend([*fold, *step]);
-                child.emit(ops, false, false)?;
-                ops.push(simple(POP_POSITION));
-                if preserve {
-                    ops.push(simple(PUSH_POSITION))
-                }
-                ops.extend([[fold[0], fold[1], 1f32.to_bits(), fold[3]], *step]);
-                child.emit(ops, false, false)?;
-                ops.push(simple(UNION));
-                if preserve {
-                    ops.push(simple(POP_POSITION))
-                }
-            }
-            Kind::Extrude(slab, child) => {
-                // Sample Z before any local profile transforms can change the point.
-                ops.push(*slab);
-                child.emit(ops, preserve, false)?;
-                ops.push(simple(EXTRUDE));
-            }
-            Kind::Fold(op, children) => {
-                let hard = op[0] == UNION;
-                for (i, child) in children.iter().enumerate() {
-                    // A later operand of a hard union cannot lower the result
-                    // while the sample is farther from the operand's box than
-                    // from the surface found so far. SKIP makes that test and
-                    // jumps over the operand and its UNION.
-                    let skip = cull && hard && i > 0;
-                    let start = skip.then(|| Self::guard(ops, &child.bound, false));
-                    // The first operand of a guarded union starts with the
-                    // outer union's result on top, as the union itself does.
-                    let guarded = hard && (i > 0 || guarded);
-                    child.emit(ops, preserve || i + 1 < children.len(), guarded)?;
-                    if i > 0 {
-                        ops.push(*op)
-                    }
-                    if let Some(start) = start {
-                        Self::close(ops, start, ops.len() - start - 1);
-                    }
-                }
-            }
-        }
-        Ok(())
     }
 }
 
-/// Checks that the stacks balance, and returns how deep each one gets.
+/// Checks that the stacks balance, and returns how deep each one gets. The
+/// distance that the interpreter starts with is on the stack from the start.
 fn stack_depths(ops: &[Instruction]) -> Result<(usize, usize)> {
     if ops.len() > MAX_WORDS {
         return Err(format!("expanded program exceeds {MAX_WORDS} records"));
     }
-    let (mut p, mut d) = (0usize, 0usize);
-    let (mut positions, mut distances) = (0, 0);
+    let (mut p, mut d) = (0usize, 1usize);
+    let (mut positions, mut distances) = (0, 1);
     for op in ops {
         match op[0] {
             PUSH_POSITION => p += 1,
             POP_POSITION if p > 0 => p -= 1,
             BOX | SPHERE | CIRCLE | RECTANGLE | POLYGON | SLAB => d += 1,
+            CYLINDER | CONE | TORUS | CAPSULE | STROKE | SWEEP => d += 1,
+            SEED if d > 0 => d += 1,
             UNION | INTERSECTION | DIFFERENCE | SMOOTH | EXTRUDE if d >= 2 => d -= 1,
             OFFSET | SHELL | SCALE_DISTANCE | REVOLVED | PAINT if d > 0 => {}
             ROTATE | TRANSLATE | SCALE | REVOLVE | VERTEX | CENTRE | HALF_SIZE | ARRAY | STEP => {}
+            SIDE | RING | RING_FLAT | REFLECT | MIRROR => {}
             // SKIP reads the distance below it and jumps over a balanced run.
             SKIP if d > 0 => {}
             _ => return Err("invalid instruction or stack underflow".into()),
@@ -534,15 +456,13 @@ fn build(source: &str, entry: &str, chosen: &[Parameter], folder: &Path) -> Resu
             "{entry} returns a profile. Use extrude or revolve to make a solid"
         ));
     }
-    let mut ops = Vec::new();
-    shape.emit(&mut ops, false, false)?;
+    let ops = shape.program()?;
     let (positions, distances) = stack_depths(&ops)?;
     let mut objects = Vec::new();
     let parts = split(&shape, true)?;
     if parts.len() > 1 || parts.iter().any(|part| !part.rows.is_empty()) {
         for part in parts {
-            let mut ops = Vec::new();
-            part.shape.emit(&mut ops, false, false)?;
+            let ops = part.shape.program()?;
             let (positions, distances) = stack_depths(&ops)?;
             let program = Program {
                 ops,

@@ -2,7 +2,7 @@
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "Run my_shape.slime",
+      "name": "Run scratchpad.slime",
       "type": "node-terminal",
       "request": "launch",
       "command": ".\\.vscode\\cargo.cmd run",
@@ -16,7 +16,7 @@
       "cwd": "${workspaceFolder}"
     },
     {
-      "name": "Debug my_shape.slime (lldb)",
+      "name": "Debug scratchpad.slime (lldb)",
       "type": "lldb",
       "request": "launch",
       "program": "${workspaceFolder}/target/debug/slime.exe",

@@ -1,4 +1,6 @@
+use crate::atlas::Atlas;
 use crate::mesh::{Grid, Mesh};
+use crate::skin::{Grade, Skin};
 use crate::slime::{Color, Frame, Program};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -14,6 +16,11 @@ fn interpreter(without: &str) -> String {
         .lines()
         .filter(|line| !line.trim_end().ends_with(without));
     kept.flat_map(|line| [line, "\n"]).collect()
+}
+
+/// What draws the mesh: the tracer, the sky and SOLID.
+fn mesh_shader() -> String {
+    format!("{}\n{}\n{SOLID}", shader(), sky::SKY)
 }
 
 /// The tracer and both forms of the interpreter: distance_at, which only
@@ -42,6 +49,10 @@ struct Vertex {
     @location(4) paint1: vec4f,
     // Where this copy of the mesh stands.
     @location(5) offset: vec3f,
+    // Its place in the baked texture, in texels: within the block of the
+    // object, and where the block of this copy starts.
+    @location(6) place: vec2f,
+    @location(7) block: vec2f,
 }
 struct Lit {
     @builtin(position) clip: vec4f,
@@ -51,6 +62,7 @@ struct Lit {
     @location(2) @interpolate(flat) paint0: vec4f,
     @location(3) world: vec3f,
     @location(4) paint1: vec4f,
+    @location(5) baked: vec2f,
 }
 @vertex
 fn vs_mesh(vertex: Vertex) -> Lit {
@@ -73,7 +85,8 @@ fn vs_mesh(vertex: Vertex) -> Lit {
         vertex.uv,
         vertex.paint0,
         position,
-        vertex.paint1
+        vertex.paint1,
+        vertex.place + vertex.block
     );
 }
 // How bright the light of the tracer makes a surface that faces this way.
@@ -81,15 +94,84 @@ fn shade(normal: vec3f) -> f32 {
     let light = orbit(normalize(vec3f(-0.45, 1.0, -0.62)));
     return 0.065 + 0.935 * max(dot(normalize(normal), light), 0.0);
 }
-// The mesh in its materials, as the tracer draws them.
+// The sky as a surface reflects it, a level for each roughness, and the
+// light that it gives a matte one.
+@group(1) @binding(0) var sky_shiny: texture_2d<f32>;
+@group(1) @binding(1) var sky_matte: texture_2d<f32>;
+@group(1) @binding(2) var sky_smoothly: sampler;
+
+// How open the surface is, baked: 1 where all of the sky reaches it.
+@group(2) @binding(0) var openness: texture_2d<f32>;
+@group(2) @binding(1) var evenly: sampler;
+struct Grade {
+    contrast: f32,
+    saturation: f32,
+    brightness: f32,
+    occlusion: f32,
+}
+@group(2) @binding(2) var<uniform> grade: Grade;
+
+// The colour as an export writes it: Grade::colour in skin.rs.
+fn graded(colour: vec3f) -> vec3f {
+    if grade.contrast == 1.0 && grade.saturation == 1.0 && grade.brightness == 1.0 { return colour; }
+    let c = clamp(colour, vec3f(0.0), vec3f(1.0));
+    let image = select(1.055 * pow(c, vec3f(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3f(0.0031308));
+    let changed = (image * grade.brightness - 0.5) * grade.contrast + 0.5;
+    let grey = dot(changed, vec3f(0.2126, 0.7152, 0.0722));
+    let out = clamp(grey + (changed - grey) * grade.saturation, vec3f(0.0), vec3f(1.0));
+    return select(pow((out + 0.055) / 1.055, vec3f(2.4)), out / 12.92, out <= vec3f(0.04045));
+}
+
+// How much of the sky's reflection a surface shows: a factor for its colour
+// seen from the front, and what the edge adds. Karis's fit of the GGX
+// integral.
+fn sheen(roughness: f32, facing: f32) -> vec2f {
+    let r = roughness * vec4f(-1.0, -0.0275, -0.572, 0.022) + vec4f(1.0, 0.0425, 1.04, -0.04);
+    let edge = min(r.x * r.x, exp2(-9.28 * facing)) * r.x + r.y;
+    return vec2f(-1.04, 1.04) * edge + r.zw;
+}
+
+// Keeps colours as they are up to 0.8 and rolls brighter ones off towards
+// white. The Khronos PBR Neutral tone mapper.
+fn on_screen(light: vec3f) -> vec3f {
+    let least = min(light.r, min(light.g, light.b));
+    let lifted = light - select(0.04, least - 6.25 * least * least, least < 0.08);
+    let peak = max(lifted.r, max(lifted.g, lifted.b));
+    let start = 0.76;
+    if peak < start { return lifted; }
+    let room = 1.0 - start;
+    let lowered = 1.0 - room * room / (peak + room - start);
+    let faded = 1.0 - 1.0 / (0.15 * (peak - lowered) + 1.0);
+    return mix(lifted * lowered / peak, vec3f(lowered), faded);
+}
+
+// The mesh in its materials, lit by the sky from all around, less
+// where something near covers it.
 @fragment
 fn fs_mesh(lit: Lit) -> @location(0) vec4f {
     let eye = frame.look_at.xyz + orbit(vec3f(0.0, 0.0, -frame.camera.z));
-    let light = orbit(normalize(vec3f(-0.45, 1.0, -0.62)));
+    let to_eye = normalize(eye - lit.world);
     let normal = normalize(lit.normal);
     let material = material_at(Surface(vec3f(lit.uv, 0.0), 0.0, mat2x4f(lit.paint0, lit.paint1)));
-    let lit_by = max(dot(normal, light), 0.0);
-    return vec4f(finished(material, normal, light, normalize(eye - lit.world), lit_by), 1.0);
+    let base = graded(material.colour.rgb);
+    let roughness = clamp(material.finish.x, 0.0, 1.0);
+    let metal = clamp(material.finish.y, 0.0, 1.0);
+
+    let facing = clamp(dot(normal, to_eye), 0.0, 1.0);
+    let part = sheen(roughness, facing);
+    // Metals reflect in their own colour and other materials 4% of white.
+    let shown = mix(vec3f(0.04), base, metal) * part.x + part.y;
+    let blur = roughness * f32(textureNumLevels(sky_shiny) - 1u);
+    let shiny = textureSampleLevel(sky_shiny, sky_smoothly, sky_uv(reflect(-to_eye, normal)), blur).rgb;
+    let matte = textureSampleLevel(sky_matte, sky_smoothly, sky_uv(normal), 0.0).rgb;
+    var open = textureSampleLevel(openness, evenly, lit.baked / vec2f(textureDimensions(openness)), 0.0).r;
+    if grade.occlusion != 1.0 { open = pow(max(open, 0.0001), grade.occlusion); }
+    // A sharp reflection comes from one direction, which something near only
+    // covers when most directions are. Lagarde's estimate.
+    let seen = clamp(pow(facing + open, exp2(-16.0 * roughness - 1.0)) - 1.0 + open, 0.0, 1.0);
+    // What is reflected does not reach the matte part, and a metal has none.
+    let below = matte * base * (1.0 - metal) * (1.0 - shown);
+    return vec4f(on_screen(seen * shiny * shown + open * below), 1.0);
 }
 // The edges of the wireframe, lit and without a material.
 @fragment
@@ -169,10 +251,159 @@ impl View {
 
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
-/// Copies the stored picture of the model to the window.
+/// How long one command may keep the GPU. Windows resets the driver, and the
+/// device is lost, when one takes longer than this.
+const TIMEOUT: Duration = Duration::from_millis(2000);
+
+/// How many times longer than estimated a trace may take without reaching
+/// TIMEOUT. The time grows with the pixels only roughly, and other programs
+/// use the GPU too.
+const MARGIN: u32 = 2;
+
+/// A finer picture that takes longer than this waits until the coarser one
+/// has been shown and the camera has rested for SETTLE.
+const PROMPT: Duration = Duration::from_millis(30);
+const SETTLE: Duration = Duration::from_millis(200);
+
+/// How long one tile should take when the picture is refined tile by tile.
+/// Some tiles take ten times the average, which still is far from TIMEOUT.
+const TILE_TIME: Duration = Duration::from_millis(40);
+
+/// How long the slowest tile may be expected to take. Far enough from
+/// TIMEOUT for a tile that is slower than any before it.
+const SLOWEST_TILE: Duration = Duration::from_millis(400);
+
+/// How long tiles are traced before the window is shown again.
+const TILES: Duration = Duration::from_millis(60);
+
+/// The shortest and the longest side of a tile, in pixels.
+const SMALLEST_TILE: u32 = 8;
+const LARGEST_TILE: u32 = 256;
+
+/// The side of a tile that should take `time` at `each` seconds a pixel.
+fn tile_side(time: Duration, each: f64) -> u32 {
+    let side = (time.as_secs_f64() / each.max(1e-12)).sqrt();
+    (side as u32).clamp(SMALLEST_TILE, LARGEST_TILE)
+}
+
+/// A part of the picture in pixels: left, top, width and height.
+type Tile = [u32; 4];
+
+/// Cuts the picture into tiles. The last one is nearest the centre, since
+/// they are taken from the end.
+fn tiles(width: u32, height: u32, side: u32) -> Vec<Tile> {
+    let mut all = Vec::new();
+    for y in (0..height).step_by(side as usize) {
+        for x in (0..width).step_by(side as usize) {
+            all.push([x, y, side.min(width - x), side.min(height - y)]);
+        }
+    }
+    all.sort_by_key(|[x, y, w, h]| {
+        let across = (2 * x + w) as i64 - width as i64;
+        let down = (2 * y + h) as i64 - height as i64;
+        std::cmp::Reverse(across * across + down * down)
+    });
+    all
+}
+
+/// Cuts a tile in up to four, none of them empty.
+fn quarters([x, y, w, h]: Tile) -> Vec<Tile> {
+    let (left, top) = (w.div_ceil(2), h.div_ceil(2));
+    [
+        [x, y, left, top],
+        [x + left, y, w - left, top],
+        [x, y + top, left, h - top],
+        [x + left, y + top, w - left, h - top],
+    ]
+    .into_iter()
+    .filter(|[_, _, w, h]| *w > 0 && *h > 0)
+    .collect()
+}
+
+/// A full-size picture that is being traced tile by tile.
+struct Refining {
+    /// The tiles still to trace, the next one last.
+    left: Vec<Tile>,
+    /// The longest side a tile may have. Larger ones are cut first.
+    side: u32,
+    /// Seconds for a pixel where that took longest.
+    worst: f64,
+    /// The time that all the tiles took so far.
+    spent: Duration,
+}
+
+impl Refining {
+    /// Starts a picture of which a pixel should take about `each` seconds.
+    /// Without an estimate it starts with the smallest tile.
+    fn new(width: u32, height: u32, each: Option<f64>) -> Self {
+        Self {
+            left: tiles(width, height, LARGEST_TILE),
+            side: each.map_or(SMALLEST_TILE, |each| tile_side(TILE_TIME, each)),
+            // Some tiles take ten times the average.
+            worst: each.map_or(0.0, |each| 10.0 * each),
+            spent: Duration::ZERO,
+        }
+    }
+
+    /// The next tile to trace.
+    fn next(&mut self) -> Option<Tile> {
+        loop {
+            let tile = self.left.pop()?;
+            let [_, _, w, h] = tile;
+            if w.max(h) <= self.side {
+                return Some(tile);
+            }
+            self.left.extend(quarters(tile));
+        }
+    }
+
+    /// Fits the size of the next tiles to how long this one took: smaller
+    /// when it was slow, and up to twice as wide when it was fast.
+    fn took(&mut self, [_, _, w, h]: Tile, time: Duration) {
+        self.spent += time;
+        let each = time.as_secs_f64() / (w * h) as f64;
+        self.worst = self.worst.max(each);
+        let (side, fits) = (w.max(h), tile_side(TILE_TIME, each));
+        self.side = if fits < side {
+            fits
+        } else {
+            self.side.max(fits.min(2 * side))
+        };
+        self.side = self.side.min(tile_side(SLOWEST_TILE, self.worst));
+    }
+}
+
+/// Pixels times records in the first picture of a view, about which nothing
+/// has been measured yet. An RTX 4070 needs well under a second for the
+/// slowest known scene at this size.
+const FIRST_WORK: u64 = 100_000_000;
+
+/// What the sides of the first picture are divided by: a power of two that
+/// is larger for a longer program.
+fn first_divisor(width: u32, height: u32, records: usize) -> u32 {
+    let work = |divisor: u32| {
+        let pixels = width.div_ceil(divisor) as u64 * height.div_ceil(divisor) as u64;
+        pixels * records as u64
+    };
+    let mut divisor = 1;
+    while divisor < 64 && work(divisor) > FIRST_WORK {
+        divisor *= 2;
+    }
+    divisor
+}
+
+/// How long a picture with twice the width and height should take, given
+/// how long this one took. None if that comes too near TIMEOUT.
+fn finer(took: Duration) -> Option<Duration> {
+    let guess = took * 4;
+    (guess * MARGIN < TIMEOUT).then_some(guess)
+}
+
+/// Copies the stored picture of the model to the window, stretched if it is
+/// a coarse one.
 const SHOW: &str = r#"
 @group(0) @binding(0) var picture: texture_2d<f32>;
-@group(0) @binding(1) var nearest: sampler;
+@group(0) @binding(1) var stretch: sampler;
 struct Corner {
     @builtin(position) position: vec4f,
     @location(0) uv: vec2f,
@@ -186,7 +417,7 @@ fn vs(@builtin(vertex_index) i: u32) -> Corner {
 }
 @fragment
 fn fs(corner: Corner) -> @location(0) vec4f {
-    return textureSampleLevel(picture, nearest, corner.uv, 0.0);
+    return textureSampleLevel(picture, stretch, corner.uv, 0.0);
 }
 "#;
 
@@ -259,10 +490,20 @@ pub struct Renderer {
     /// traced again when what it shows has changed.
     picture: Picture,
     show: wgpu::RenderPipeline,
-    /// The frame data the picture was traced with. None: trace again.
-    traced: Option<Frame>,
-    /// The frame data last given to `update`, which the next trace uses.
+    /// The frame data last given to `update`, at the size of the window.
+    /// None: trace again whatever comes next.
     pending: Option<Frame>,
+    /// When `pending` last changed.
+    changed: Instant,
+    /// What the sides of the picture are divided by, and how long it took to
+    /// trace. None: `pending` has not been traced yet.
+    level: Option<(u32, Duration)>,
+    /// The tiles of a picture that is too slow to trace in one command.
+    refining: Option<Refining>,
+    /// Whether the picture is as sharp as the window.
+    finished: bool,
+    /// The number of records in the program.
+    records: usize,
     field: field::Field,
     solid: MeshPipeline,
     /// The wireframe view draws `hide` and then `wire` over it.
@@ -272,6 +513,8 @@ pub struct Renderer {
     depth: wgpu::TextureView,
     /// The mesh on the GPU.
     mesh: Option<MeshBuffers>,
+    /// The Grade of the mesh view.
+    grade: wgpu::Buffer,
 }
 
 fn depth(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> wgpu::TextureView {
@@ -347,9 +590,12 @@ struct MeshBuffers {
     triangles: wgpu::Buffer,
     /// Two indices for each edge of each triangle.
     edges: wgpu::Buffer,
-    /// Where each copy of each object stands.
+    /// Where each copy of each object stands, and where its block of the
+    /// baked texture starts.
     offsets: wgpu::Buffer,
     objects: Vec<Drawn>,
+    /// The baked texture, for the pipeline that lights the mesh.
+    baked: wgpu::BindGroup,
 }
 
 /// One object of the mesh: its part of each buffer.
@@ -363,6 +609,8 @@ struct Drawn {
 struct MeshPipeline {
     pipeline: wgpu::RenderPipeline,
     bindings: wgpu::BindGroup,
+    /// The sky, for the one that is lit by it.
+    sky: Option<wgpu::BindGroup>,
 }
 
 /// What a mesh pipeline reads: the camera, and the materials if it draws
@@ -389,17 +637,19 @@ fn mesh_bind(
 
 /// The four pipelines that draw the mesh: triangles in their materials,
 /// triangles in the background colour, edges, and triangles under a
-/// checkerboard. Only the first reads the materials.
+/// checkerboard. Only the first reads the materials and the sky.
 fn mesh_pipelines(
     device: &wgpu::Device,
+    queue: &wgpu::Queue,
     format: wgpu::TextureFormat,
     frame: &wgpu::Buffer,
     materials: &Materials,
 ) -> [MeshPipeline; 4] {
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Mesh"),
-        source: wgpu::ShaderSource::Wgsl(format!("{}\n{SOLID}", shader()).into()),
+        source: wgpu::ShaderSource::Wgsl(mesh_shader().into()),
     });
+    let sky = sky::Sky::new(device, queue);
     let triangles = wgpu::PrimitiveTopology::TriangleList;
     let lines = wgpu::PrimitiveTopology::LineList;
     // The hiding triangles sit a little behind their own edges.
@@ -413,7 +663,12 @@ fn mesh_pipelines(
         let pipeline = solid(device, format, &module, fragment, topology, bias, compare);
         let materials = (fragment == "fs_mesh").then_some(materials);
         let bindings = mesh_bind(device, &pipeline, frame, materials);
-        MeshPipeline { pipeline, bindings }
+        let sky = materials.map(|_| sky.bind(device, &pipeline));
+        MeshPipeline {
+            pipeline,
+            bindings,
+            sky,
+        }
     })
 }
 
@@ -435,14 +690,14 @@ fn solid(
             compilation_options: Default::default(),
             buffers: &[
                 wgpu::VertexBufferLayout {
-                    array_stride: 64,
+                    array_stride: 72,
                     step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x4, 4 => Float32x4],
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x4, 4 => Float32x4, 6 => Float32x2],
                 },
                 wgpu::VertexBufferLayout {
-                    array_stride: 12,
+                    array_stride: 20,
                     step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &wgpu::vertex_attr_array![5 => Float32x3],
+                    attributes: &wgpu::vertex_attr_array![5 => Float32x3, 7 => Float32x2],
                 },
             ],
         },
@@ -568,7 +823,191 @@ fn pieces(
     Ok(pieces)
 }
 
+/// How far away a part of the model still takes light from a surface, as a
+/// part of the model's longest side.
+const REACH: f32 = 0.1;
+
+/// The objects as the mesh view draws them: cut along the charts of one
+/// texture, and in that how open the surface is, from 0 to 255.
+struct Baked {
+    atlas: Atlas,
+    offsets: Vec<Vec<[f32; 3]>>,
+    open: Vec<u8>,
+    /// What it came to, in words.
+    summary: String,
+}
+
+impl Baked {
+    /// Bakes how much of the sky the rest of the model leaves to each part
+    /// of the objects. `apart` gives the copies of an object a bake each, if
+    /// they fit. Otherwise they share that of the middle one.
+    fn new(
+        field: &field::Field,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        program: &Program,
+        meshed: &[Meshed],
+        side: u32,
+        apart: bool,
+    ) -> Result<Self, String> {
+        let started = Instant::now();
+        let [low, high] = program.span;
+        let longest = (0..3).map(|i| high[i] - low[i]).fold(1e-6, f32::max);
+        let objects: Vec<_> = meshed
+            .iter()
+            .map(|(mesh, at)| (mesh, if apart { at.len() } else { 1 }))
+            .collect();
+        let atlas = crate::atlas::unwrap(&objects, side)?;
+        let [width, height] = atlas.size;
+        let (mut spots, mut texels) = (Vec::new(), Vec::new());
+        for (object, (_, offsets)) in atlas.objects.iter().zip(meshed) {
+            // Copies that share a block get what the middle one finds.
+            let blocks = &object.blocks;
+            let shared =
+                blocks.len() < offsets.len() || (blocks.len() > 1 && blocks[0] == blocks[1]);
+            let copies = if shared {
+                offsets.len() / 2..offsets.len() / 2 + 1
+            } else {
+                0..blocks.len()
+            };
+            for copy in copies {
+                let ([x, y, z], [left, top]) =
+                    (offsets[copy], blocks[if shared { 0 } else { copy }]);
+                for texel in &object.texels {
+                    let ([a, b, c], [n, m, o]) = (object.position(texel), object.normal(texel));
+                    spots.push([[a + x, b + y, c + z, 0.0], [n, m, o, 0.0]]);
+                    texels.push((top + texel.at[1]) * width + left + texel.at[0]);
+                }
+            }
+        }
+        // The mesh is this near to the surface, away from thin parts.
+        let off = 0.004 * longest;
+        let found = field.open(device, queue, program, &spots, REACH * longest, off)?;
+        let mut open = vec![255; width as usize * height as usize];
+        for (at, value) in texels.iter().zip(&found) {
+            open[*at as usize] = (value * 255.0).round() as u8;
+        }
+        Ok(Self {
+            atlas,
+            offsets: meshed.iter().map(|(_, offsets)| offsets.clone()).collect(),
+            open,
+            summary: format!(
+                "occlusion baked into {width} x {height} texels in {:.0?}",
+                started.elapsed()
+            ),
+        })
+    }
+
+    /// Group 2 of the pipeline that lights the mesh. `grade` holds a Grade.
+    fn bind(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        lit: &wgpu::RenderPipeline,
+        grade: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        let [width, height] = self.atlas.size;
+        let texture = device.create_texture_with_data(
+            queue,
+            &wgpu::TextureDescriptor {
+                label: Some("Openness"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::R8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            &self.open,
+        );
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Openness"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Openness"),
+            layout: &lit.get_bind_group_layout(2),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(
+                        &texture.create_view(&Default::default()),
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: grade.as_entire_binding(),
+                },
+            ],
+        })
+    }
+}
+
+/// What the shader reads a Grade from.
+fn grade_buffer(device: &wgpu::Device, grade: Grade) -> wgpu::Buffer {
+    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("Grade"),
+        contents: bytemuck::bytes_of(&grade),
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+    })
+}
+
+/// The objects as an export has them: cut along the charts of one texture,
+/// and what that texture holds. The copies of an object share its part.
+pub struct Skinned {
+    pub atlas: Atlas,
+    pub offsets: Vec<Vec<[f32; 3]>>,
+    pub skin: Skin,
+}
+
+fn skinned(
+    field: &field::Field,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    program: &Program,
+    meshed: &[Meshed],
+    side: u32,
+    grade: Grade,
+) -> Result<Skinned, String> {
+    let baked = Baked::new(field, device, queue, program, meshed, side, false)?;
+    Ok(Skinned {
+        skin: Skin::new(program, &baked.atlas, &baked.open, grade)?,
+        atlas: baked.atlas,
+        offsets: baked.offsets,
+    })
+}
+
+/// Meshes the objects of the program and bakes their textures without a
+/// window.
+pub async fn skinned_headless(
+    program: &Program,
+    resolution: u32,
+    side: u32,
+    grade: Grade,
+) -> Result<Skinned, Box<dyn std::error::Error>> {
+    let (_, adapter) = adapter(None).await?;
+    let (device, queue) = adapter.request_device(&Default::default(), None).await?;
+    let field = field::Field::new(&device);
+    let meshed = pieces(&field, &device, &queue, program, resolution)?;
+    Ok(skinned(
+        &field, &device, &queue, program, &meshed, side, grade,
+    )?)
+}
+
 /// Meshes the objects of the program without a window.
+#[cfg(test)]
 pub async fn pieces_headless(
     program: &Program,
     resolution: u32,
@@ -600,31 +1039,39 @@ pub async fn mesh_headless(
 }
 
 struct Picture {
+    /// Width and height in pixels.
+    size: [u32; 2],
     view: wgpu::TextureView,
     bindings: wgpu::BindGroup,
 }
 
 fn picture(
     device: &wgpu::Device,
-    config: &wgpu::SurfaceConfiguration,
+    format: wgpu::TextureFormat,
+    size: [u32; 2],
     show: &wgpu::RenderPipeline,
 ) -> Picture {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("Traced picture"),
         size: wgpu::Extent3d {
-            width: config.width,
-            height: config.height,
+            width: size[0],
+            height: size[1],
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: config.format,
+        format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
     let view = texture.create_view(&Default::default());
-    let nearest = device.create_sampler(&Default::default());
+    // Smooth between the pixels of a coarse picture. One of the window's own
+    // size is read at the centres of its pixels, which leaves it as it is.
+    let stretch = device.create_sampler(&wgpu::SamplerDescriptor {
+        mag_filter: wgpu::FilterMode::Linear,
+        ..Default::default()
+    });
     let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Traced picture"),
         layout: &show.get_bind_group_layout(0),
@@ -635,11 +1082,15 @@ fn picture(
             },
             wgpu::BindGroupEntry {
                 binding: 1,
-                resource: wgpu::BindingResource::Sampler(&nearest),
+                resource: wgpu::BindingResource::Sampler(&stretch),
             },
         ],
     });
-    Picture { view, bindings }
+    Picture {
+        size,
+        view,
+        bindings,
+    }
 }
 
 impl Renderer {
@@ -669,11 +1120,12 @@ impl Renderer {
         let bindings = bind(&device, &pipeline, &frame, program, &materials);
         let gui = egui_wgpu::Renderer::new(&device, config.format, None, 1, false);
         let show = fullscreen(&device, config.format, SHOW, "Show the picture");
-        let picture = picture(&device, &config, &show);
+        let picture = picture(&device, config.format, [1, 1], &show);
         let field = field::Field::new(&device);
         let [solid, hide, wire, checked] =
-            mesh_pipelines(&device, config.format, &frame, &materials);
+            mesh_pipelines(&device, &queue, config.format, &frame, &materials);
         let depth = depth(&device, &config);
+        let grade = grade_buffer(&device, Grade::default());
 
         Ok(Self {
             window,
@@ -687,8 +1139,12 @@ impl Renderer {
             gui,
             picture,
             show,
-            traced: None,
             pending: None,
+            changed: Instant::now(),
+            level: None,
+            refining: None,
+            finished: false,
+            records: program.ops.len(),
             field,
             solid,
             hide,
@@ -696,6 +1152,7 @@ impl Renderer {
             checked,
             depth,
             mesh: None,
+            grade,
         })
     }
 
@@ -714,7 +1171,8 @@ impl Renderer {
             &self.frame,
             Some(&materials),
         );
-        self.traced = None;
+        self.records = program.ops.len();
+        self.pending = None;
     }
 
     pub fn resize(&mut self, size: PhysicalSize<u32>) {
@@ -722,9 +1180,8 @@ impl Renderer {
             self.config.width = size.width;
             self.config.height = size.height;
             self.surface.configure(&self.device, &self.config);
-            self.picture = picture(&self.device, &self.config, &self.show);
             self.depth = depth(&self.device, &self.config);
-            self.traced = None;
+            self.pending = None;
         }
     }
 
@@ -737,8 +1194,36 @@ impl Renderer {
 
     /// Makes these the objects that the mesh view draws: each mesh once for
     /// every place that a copy of it stands.
-    pub fn show_meshes(&mut self, meshed: &[Meshed]) {
-        self.mesh = mesh_buffers(&self.device, meshed);
+    /// Bakes their occlusion into a texture with sides of at most `side`
+    /// texels, and says what that came to.
+    pub fn show_meshes(
+        &mut self,
+        program: &Program,
+        meshed: &[Meshed],
+        side: u32,
+    ) -> Result<String, String> {
+        let (device, queue) = (&self.device, &self.queue);
+        let baked = Baked::new(&self.field, device, queue, program, meshed, side, true)?;
+        self.mesh = mesh_buffers(device, queue, &self.solid.pipeline, &baked, &self.grade);
+        Ok(baked.summary)
+    }
+
+    /// Changes the colours of the mesh view.
+    pub fn set_grade(&self, grade: Grade) {
+        self.queue
+            .write_buffer(&self.grade, 0, bytemuck::bytes_of(&grade));
+    }
+
+    /// The objects with the textures that an export carries.
+    pub fn skinned(
+        &self,
+        program: &Program,
+        meshed: &[Meshed],
+        side: u32,
+        grade: Grade,
+    ) -> Result<Skinned, String> {
+        let (device, queue) = (&self.device, &self.queue);
+        skinned(&self.field, device, queue, program, meshed, side, grade)
     }
 
     /// Says what the next picture should show. Returns whether that differs
@@ -752,21 +1237,155 @@ impl Renderer {
         };
         overlay.write(&mut frame);
         camera.write(&mut frame);
-        if self.traced == Some(frame) {
+        if self.pending == Some(frame) {
             return false;
         }
         self.queue
             .write_buffer(&self.frame, 0, bytemuck::cast_slice(&frame));
-        self.traced = None;
         self.pending = Some(frame);
+        self.changed = Instant::now();
+        self.level = None;
+        self.refining = None;
+        self.finished = false;
         true
+    }
+
+    /// What the sides of the traced picture are divided by: 1 is as sharp as
+    /// the window.
+    pub fn divisor(&self) -> u32 {
+        self.level.map_or(1, |(divisor, _)| divisor)
+    }
+
+    /// How much of the sharp picture has been traced tile by tile, in
+    /// percent, while that goes on.
+    pub fn refined(&self) -> Option<u32> {
+        let whole = self.config.width as u64 * self.config.height as u64;
+        let refining = self.refining.as_ref()?;
+        let left = refining.left.iter().map(|[_, _, w, h]| (w * h) as u64);
+        Some(((whole - whole.min(left.sum())) * 100 / whole.max(1)) as u32)
+    }
+
+    /// Traces the pending view coarsely, and then again at twice the width
+    /// and height for as long as the estimate stays clear of TIMEOUT. From
+    /// there the full picture is traced over it tile by tile. Slow steps are
+    /// left to later calls. Returns how long the last picture took, or its
+    /// tiles so far, or None if there was nothing to do.
+    fn trace(&mut self) -> Option<Duration> {
+        let frame = self.pending?;
+        let started = Instant::now();
+        let mut last = None;
+        while !self.finished {
+            let divisor = match self.level {
+                None => first_divisor(self.config.width, self.config.height, self.records),
+                Some((1, _)) => {
+                    self.finished = true;
+                    break;
+                }
+                Some((divisor, took)) => {
+                    let Some(guess) = finer(took) else {
+                        // Show the coarse picture first, and only refine a
+                        // view that stays.
+                        if last.is_none() && self.changed.elapsed() >= SETTLE {
+                            last = Some(self.refine(divisor, took));
+                        }
+                        break;
+                    };
+                    let slow = guess > PROMPT;
+                    if slow && self.changed.elapsed() < SETTLE
+                        || last.is_some() && started.elapsed() + guess > PROMPT
+                    {
+                        break;
+                    }
+                    divisor / 2
+                }
+            };
+            let took = self.trace_at(frame, divisor);
+            self.level = Some((divisor, took));
+            last = Some(took);
+        }
+        last
+    }
+
+    /// Traces tiles of the full-size picture until TILES has passed, one
+    /// command for each, over the coarse picture that took `took`. Returns
+    /// how long all the tiles have taken so far.
+    fn refine(&mut self, divisor: u32, took: Duration) -> Duration {
+        let (width, height) = (self.config.width, self.config.height);
+        let mut refining = self.refining.take().unwrap_or_else(|| {
+            // Start from the coarse picture, stretched to the full size.
+            let full = picture(
+                &self.device,
+                self.config.format,
+                [width, height],
+                &self.show,
+            );
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            paint(&mut encoder, &full.view, &self.show, &self.picture.bindings);
+            self.queue.submit([encoder.finish()]);
+            self.picture = full;
+            let pixels = width.div_ceil(divisor) as u64 * height.div_ceil(divisor) as u64;
+            Refining::new(width, height, Some(took.as_secs_f64() / pixels as f64))
+        });
+        let started = Instant::now();
+        while started.elapsed() < TILES {
+            let Some(tile) = refining.next() else {
+                break;
+            };
+            let time = trace_tile(
+                &self.device,
+                &self.queue,
+                &self.picture.view,
+                &self.pipeline,
+                &self.bindings,
+                tile,
+            );
+            refining.took(tile, time);
+        }
+        let spent = refining.spent;
+        if refining.left.is_empty() {
+            self.level = Some((1, spent));
+            self.finished = true;
+        } else {
+            self.refining = Some(refining);
+        }
+        spent
+    }
+
+    /// Traces the picture with its sides divided by `divisor` and waits for
+    /// it. Returns how long that took.
+    fn trace_at(&mut self, frame: Frame, divisor: u32) -> Duration {
+        let size = [self.config.width, self.config.height].map(|side| side.div_ceil(divisor));
+        if self.picture.size != size {
+            self.picture = picture(&self.device, self.config.format, size, &self.show);
+        }
+        let mut coarse = frame;
+        coarse[0][0] = size[0] as f32;
+        coarse[0][1] = size[1] as f32;
+        self.queue
+            .write_buffer(&self.frame, 0, bytemuck::cast_slice(&coarse));
+        let started = Instant::now();
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        paint(
+            &mut encoder,
+            &self.picture.view,
+            &self.pipeline,
+            &self.bindings,
+        );
+        self.queue.submit([encoder.finish()]);
+        self.device.poll(wgpu::Maintain::Wait);
+        let took = started.elapsed();
+        // The mesh views read the size of the window from the same buffer.
+        self.queue
+            .write_buffer(&self.frame, 0, bytemuck::cast_slice(&frame));
+        took
     }
 
     /// Shows the model with the panel over it: the mesh or its edges in the
     /// mesh views, and otherwise the traced picture, tracing it first if it
-    /// is out of date.
-    /// Returns how long the frame took, from the first command to the GPU
-    /// finishing the last, unless it only showed the stored picture.
+    /// is out of date or can be made finer. Asks for another frame while the
+    /// picture is not finished.
+    /// Returns how long the mesh or the last trace took, unless it only
+    /// showed the stored picture.
     pub fn draw(
         &mut self,
         view_mode: View,
@@ -774,6 +1393,8 @@ impl Renderer {
         textures: &egui::TexturesDelta,
         pixels_per_point: f32,
     ) -> Result<Option<Duration>, wgpu::SurfaceError> {
+        let as_mesh = view_mode.meshed();
+        let traced = if as_mesh { None } else { self.trace() };
         let started = Instant::now();
         let output = self.surface.get_current_texture()?;
         let view = output.texture.create_view(&Default::default());
@@ -787,8 +1408,6 @@ impl Renderer {
         }
 
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        let as_mesh = view_mode.meshed();
-        let tracing = !as_mesh && self.traced.is_none();
         if as_mesh {
             let filled = match view_mode {
                 View::Wireframe => &self.hide,
@@ -799,15 +1418,6 @@ impl Renderer {
             let mesh = self.mesh.as_ref();
             draw_meshes(&mut encoder, &view, &self.depth, mesh, filled, wire);
         } else {
-            if tracing {
-                paint(
-                    &mut encoder,
-                    &self.picture.view,
-                    &self.pipeline,
-                    &self.bindings,
-                );
-                self.traced = self.pending;
-            }
             paint(&mut encoder, &view, &self.show, &self.picture.bindings);
         }
         let mut commands =
@@ -835,14 +1445,20 @@ impl Renderer {
         for id in &textures.free {
             self.gui.free_texture(id);
         }
-        // Wait for the GPU after drawing the model, so that the time is the
+        // Wait for the GPU after drawing the mesh, so that the time is the
         // frame's and not only the time it took to queue it.
-        let time = (tracing || as_mesh).then(|| {
+        let time = if as_mesh {
             self.device.poll(wgpu::Maintain::Wait);
-            started.elapsed()
-        });
+            Some(started.elapsed())
+        } else {
+            traced
+        };
         self.window.pre_present_notify();
         output.present();
+        // Also after the last trace, so that the panel shows its time.
+        if !as_mesh && (traced.is_some() || !self.finished) {
+            self.window.request_redraw();
+        }
         Ok(time)
     }
 }
@@ -940,6 +1556,53 @@ fn paint(
     pass.draw(0..3, 0..1);
 }
 
+/// Runs a fullscreen pipeline over one tile, waits for it, and returns how
+/// long it took.
+fn trace_tile(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    view: &wgpu::TextureView,
+    pipeline: &wgpu::RenderPipeline,
+    bindings: &wgpu::BindGroup,
+    tile: Tile,
+) -> Duration {
+    let began = Instant::now();
+    let mut encoder = device.create_command_encoder(&Default::default());
+    paint_tile(&mut encoder, view, pipeline, bindings, tile);
+    queue.submit([encoder.finish()]);
+    device.poll(wgpu::Maintain::Wait);
+    began.elapsed()
+}
+
+/// Records one pass that runs a fullscreen pipeline over one tile and leaves
+/// the rest of the target as it is.
+fn paint_tile(
+    encoder: &mut wgpu::CommandEncoder,
+    view: &wgpu::TextureView,
+    pipeline: &wgpu::RenderPipeline,
+    bindings: &wgpu::BindGroup,
+    [x, y, width, height]: Tile,
+) {
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("Tile"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Load,
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+    });
+    pass.set_scissor_rect(x, y, width, height);
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, bindings, &[]);
+    pass.draw(0..3, 0..1);
+}
+
 /// Side of one view in a preview image, in pixels. Readback rows must be a
 /// multiple of 256 bytes, which four bytes per pixel gives at this size.
 const TILE: u32 = 384;
@@ -950,20 +1613,32 @@ pub struct Image {
     pub height: u32,
     /// Three bytes per pixel, top row first.
     pub rgb: Vec<u8>,
+    /// How long tracing took, and the slowest tile. Zero for a mesh.
+    pub spent: Duration,
+    pub slowest: Duration,
 }
 
 /// The objects on the GPU, for drawing: each mesh once for every place that
 /// a copy of it stands. None without triangles.
-fn mesh_buffers(device: &wgpu::Device, meshed: &[Meshed]) -> Option<MeshBuffers> {
-    // Position, normal, texture coordinates and paint: sixteen numbers a
-    // vertex.
+/// `lit` is the pipeline that reads the baked texture.
+fn mesh_buffers(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    lit: &wgpu::RenderPipeline,
+    baked: &Baked,
+    grade: &wgpu::Buffer,
+) -> Option<MeshBuffers> {
+    // Position, normal, texture coordinates, paint and the place in the
+    // baked texture: NUMBERS for a vertex.
+    const NUMBERS: usize = 18;
     let mut both: Vec<f32> = Vec::new();
     let mut triangles: Vec<u32> = Vec::new();
     let mut edges: Vec<u32> = Vec::new();
-    let mut offsets: Vec<[f32; 3]> = Vec::new();
+    let mut offsets: Vec<[f32; 5]> = Vec::new();
     let mut objects = Vec::new();
-    for (mesh, places) in meshed {
-        let first = (both.len() / 16) as u32;
+    for (object, places) in baked.atlas.objects.iter().zip(&baked.offsets) {
+        let mesh = &object.mesh;
+        let first = (both.len() / NUMBERS) as u32;
         let starts = (
             triangles.len() as u32,
             edges.len() as u32,
@@ -975,6 +1650,7 @@ fn mesh_buffers(device: &wgpu::Device, meshed: &[Meshed]) -> Option<MeshBuffers>
             both.extend(mesh.uvs.get(i).copied().unwrap_or_default());
             both.extend(paint.map(|(material, _)| material));
             both.extend(paint.map(|(_, weight)| weight));
+            both.extend(object.places[i]);
         };
         let paints: Vec<Paint> = (0..mesh.positions.len())
             .map(|i| tidy(mesh.paints.get(i).unwrap_or(&UNPAINTED)))
@@ -994,14 +1670,15 @@ fn mesh_buffers(device: &wgpu::Device, meshed: &[Meshed]) -> Option<MeshBuffers>
                 continue;
             }
             for (corner, paint) in corners.iter().zip(shared([a, b, c])) {
-                triangles.push((both.len() / 16) as u32);
+                triangles.push((both.len() / NUMBERS) as u32);
                 vertex(&mut both, *corner as usize, paint);
             }
         }
         for t in mesh.indices.as_chunks::<3>().0 {
             edges.extend([t[0], t[1], t[1], t[2], t[2], t[0]].map(|i| first + i));
         }
-        offsets.extend(places);
+        let copies = places.iter().zip(&object.blocks);
+        offsets.extend(copies.map(|([x, y, z], [u, v])| [*x, *y, *z, *u as f32, *v as f32]));
         objects.push(Drawn {
             triangles: starts.0..triangles.len() as u32,
             edges: starts.1..edges.len() as u32,
@@ -1023,6 +1700,7 @@ fn mesh_buffers(device: &wgpu::Device, meshed: &[Meshed]) -> Option<MeshBuffers>
         edges: buffer("Mesh edges", bytemuck::cast_slice(&edges), index),
         offsets: buffer("Mesh copies", bytemuck::cast_slice(&offsets), vertex),
         objects,
+        baked: baked.bind(device, queue, lit, grade),
     })
 }
 
@@ -1063,6 +1741,10 @@ fn draw_meshes(
     pass.set_vertex_buffer(1, mesh.offsets.slice(..));
     pass.set_pipeline(&filled.pipeline);
     pass.set_bind_group(0, &filled.bindings, &[]);
+    if let Some(sky) = &filled.sky {
+        pass.set_bind_group(1, sky, &[]);
+        pass.set_bind_group(2, &mesh.baked, &[]);
+    }
     pass.set_index_buffer(mesh.triangles.slice(..), wgpu::IndexFormat::Uint32);
     for object in &mesh.objects {
         pass.draw_indexed(object.triangles.clone(), 0, object.copies.clone());
@@ -1077,6 +1759,15 @@ fn draw_meshes(
     }
 }
 
+/// How to render the mesh: the resolution of its grid, the longest side of
+/// the texture baked for it, and whether to draw only its edges.
+pub struct MeshView {
+    pub resolution: u32,
+    pub side: u32,
+    pub wire: bool,
+    pub grade: Grade,
+}
+
 /// Draws the program without a window. Given a camera, the image is the one
 /// view from it. Without one, the image holds four views in a two-by-two
 /// grid, with the camera a quarter turn further around the Y axis in each:
@@ -1088,7 +1779,7 @@ pub async fn render(
     show_bounds: bool,
     overlay: Overlay,
     camera: Option<Camera>,
-    meshed: Option<(u32, bool)>,
+    meshed: Option<MeshView>,
 ) -> Result<Image, Box<dyn std::error::Error>> {
     // The image has the same size either way.
     let (cameras, across, size) = match camera {
@@ -1131,10 +1822,16 @@ pub async fn render(
     let view = texture.create_view(&Default::default());
 
     let mesh = match meshed {
-        Some((resolution, wire)) => {
+        Some(MeshView {
+            resolution,
+            side,
+            wire,
+            grade,
+        }) => {
             let field = field::Field::new(&device);
             let pieces = pieces(&field, &device, &queue, program, resolution)?;
-            let [solid, hide, edges, _] = mesh_pipelines(&device, format, &frame, &materials);
+            let [solid, hide, edges, _] =
+                mesh_pipelines(&device, &queue, format, &frame, &materials);
             let depth = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("Preview depth"),
                 size: extent,
@@ -1146,7 +1843,15 @@ pub async fn render(
                 view_formats: &[],
             });
             let depth = depth.create_view(&Default::default());
-            let buffers = mesh_buffers(&device, &pieces);
+            let baked = Baked::new(&field, &device, &queue, program, &pieces, side, true)?;
+            println!("  {}", baked.summary);
+            let buffers = mesh_buffers(
+                &device,
+                &queue,
+                &solid.pipeline,
+                &baked,
+                &grade_buffer(&device, grade),
+            );
             let filled = if wire { hide } else { solid };
             Some((buffers, depth, filled, wire.then_some(edges)))
         }
@@ -1155,6 +1860,7 @@ pub async fn render(
 
     let (sender, mapped) = std::sync::mpsc::channel();
     let mut tiles = Vec::new();
+    let (mut spent, mut slowest) = (Duration::ZERO, Duration::ZERO);
     for camera in &cameras {
         let mut values = program.frame(size, size, show_bounds);
         overlay.write(&mut values);
@@ -1172,7 +1878,17 @@ pub async fn render(
                 let (buffers, wire) = (buffers.as_ref(), wire.as_ref());
                 draw_meshes(&mut encoder, &view, depth, buffers, filled, wire);
             }
-            None => paint(&mut encoder, &view, &pipeline, &bindings),
+            // Tile by tile, since a whole view of a large model can take
+            // longer than TIMEOUT.
+            None => {
+                let mut refining = Refining::new(size, size, None);
+                while let Some(tile) = refining.next() {
+                    let time = trace_tile(&device, &queue, &view, &pipeline, &bindings, tile);
+                    slowest = slowest.max(time);
+                    refining.took(tile, time);
+                }
+                spent += refining.spent;
+            }
         }
         encoder.copy_texture_to_buffer(
             texture.as_image_copy(),
@@ -1217,6 +1933,8 @@ pub async fn render(
         width: 2 * TILE,
         height: 2 * TILE,
         rgb,
+        spent,
+        slowest,
     })
 }
 
@@ -1399,5 +2117,6 @@ fn bind(
 }
 
 pub mod field;
+mod sky;
 #[cfg(test)]
 mod tests;
