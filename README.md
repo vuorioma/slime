@@ -147,6 +147,8 @@ The [compact language reference](web/slime.html) covers syntax, arguments, vecto
 | [lantern.slime](examples/lantern.slime) | A revolved polygon forms the lantern roof. A loop places the four posts. |
 | [gear.slime](examples/gear.slime) | The same radial pattern places teeth and cuts holes before extrusion. |
 | [solids.slime](examples/solids.slime) | Intersection, shell, subtraction and smooth union shape a hollow block. |
+| [demo.slime](examples/demo.slime) | A carousel that shows `ring`, `mirror`, `sweep`, `stroke`, `if`, the random numbers and metals. Look at it in the Mesh view. |
+| [skyhaven.slime](examples/skyhaven/skyhaven.slime) | A floating island of about 88,500 records with textured materials, from the `textures` folder beside it. |
 
 ## How it works
 
