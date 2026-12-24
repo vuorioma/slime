@@ -16,6 +16,7 @@ pub use params::Parameter;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 type Result<T> = std::result::Result<T, String>;
 pub type Instruction = [u32; 4];
 
@@ -139,7 +140,7 @@ pub struct Program {
     /// here. The first is the default material, for what nothing painted.
     pub materials: Vec<Material>,
     /// The image of each material that has a texture for its colour.
-    pub images: Vec<Option<Image>>,
+    pub images: Vec<Option<Arc<Image>>>,
     /// The parts that an export writes as objects of their own. Empty when
     /// the model is one object.
     pub objects: Vec<Object>,
@@ -451,7 +452,7 @@ fn build(source: &str, entry: &str, chosen: &[Parameter], folder: &Path) -> Resu
     let forms = syntax::parse(source)?;
     let (shape, params, materials) = eval::construct(&forms, entry, chosen)?;
     let image = |material: &Material| match &material.color {
-        Color::Texture(path) => crate::texture::read(&folder.join(path)).map(Some),
+        Color::Texture(path) => crate::texture::shared(&folder.join(path)).map(Some),
         Color::Rgb(_) => Ok(None),
     };
     let images = materials.iter().map(image).collect::<Result<Vec<_>>>()?;

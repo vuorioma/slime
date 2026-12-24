@@ -296,7 +296,7 @@ impl Skin {
         let images: Vec<Option<Levels>> = program
             .images
             .iter()
-            .map(|image| image.as_ref().map(Levels::new))
+            .map(|image| image.as_deref().map(Levels::new))
             .collect();
         let mut colour = vec![[0u8; 4]; width * height];
         let mut finish = vec![[0u8; 4]; width * height];

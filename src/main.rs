@@ -1,4 +1,5 @@
 mod atlas;
+mod benchmark;
 mod drop;
 mod gpu;
 mod mesh;
@@ -192,9 +193,15 @@ fn title(path: &std::path::Path) -> String {
     format!("Slime  |  {file}")
 }
 
+/// The function that a file draws: the one that has its name, with a dash for
+/// each underscore. my_shape.slime draws `my-shape`.
+fn entry(path: &std::path::Path) -> String {
+    let stem = path.file_stem().unwrap_or_default();
+    stem.to_string_lossy().replace('_', "-")
+}
+
 /// Encodes the file and prints what it came to. The function that is built
-/// is `shape`, or without one the function that has the file's name, with
-/// a dash for each underscore: my_shape.slime draws `my-shape`.
+/// is `shape`, or without one the function that has the file's name.
 /// Parameters named in `chosen` take their values from it.
 fn load(
     path: &std::path::Path,
@@ -202,13 +209,8 @@ fn load(
     chosen: &[slime::Parameter],
 ) -> Result<slime::Program, String> {
     let source = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let stem = path
-        .file_stem()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .replace('_', "-");
     let folder = path.parent().unwrap_or(std::path::Path::new(""));
-    let program = slime::encode_with(&source, shape.unwrap_or(&stem), chosen, folder)
+    let program = slime::encode_with(&source, shape.unwrap_or(&entry(path)), chosen, folder)
         .map_err(|e| format!("{}: {e}", path.display()))?;
     write!(
         std::io::stdout().lock(),
@@ -663,6 +665,8 @@ fn aim(
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let started = Instant::now();
     let mut dump = false;
+    let mut measure = false;
+    let mut save_baseline = false;
     let mut bounds = false;
     let mut as_mesh = None;
     let mut overlay = gpu::Overlay::None;
@@ -681,6 +685,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     while let Some(arg) = args.next() {
         if arg == "--dump" {
             dump = true;
+        } else if arg == "--benchmark" {
+            measure = true;
+        } else if arg == "--save-baseline" {
+            measure = true;
+            save_baseline = true;
         } else if arg == "--mesh" {
             as_mesh = Some(false);
         } else if arg == "--wireframe" {
@@ -761,7 +770,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!(
                 "slime [--dump] [--render out.png [--bounds] [--uv] [--mesh] [--wireframe] [--camera-position x,y,z]\n      \
                  [--camera-target x,y,z]] [--export out.glb] [--resolution n] [--bake-resolution n] [--keep-images] [--contrast x] [--saturation x] [--brightness x] [--ao x] [--shape name] [--set name=value]... [--no-cull]\n      \
-                 [file.slime]\n  \
+                 [file.slime]\n\
+                 slime --benchmark [--save-baseline]\n  \
                  --dump    Print bytecode and exit without opening a window.\n  \
                  --render  Write four views of the model to a PNG and exit without opening a window.\n  \
                  --bounds  Draw the bounding boxes of the model and of every union instead of the surface.\n  \
@@ -778,12 +788,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                  baked occlusion is. 1 leaves them as they are.\n  \
                  --shape   Draw the function with this name. Without it, the function named as the file is, with - for each _.\n  \
                  --set     Give a parameter of that function a value. Repeat it for more parameters.\n  \
-                 --no-cull Encode without SKIP records or a bounding box, for comparison."
+                 --no-cull Encode without SKIP records or a bounding box, for comparison.\n  \
+                 --benchmark  Measure the scenes in the benchmark folder and compare them with the baseline.\n  \
+                 --save-baseline  Do the same and make the numbers the baseline."
             );
             return Ok(());
         } else if path.replace(PathBuf::from(arg)).is_some() {
             return Err("Expected one .slime file".into());
         }
+    }
+    if measure {
+        if path.is_some() {
+            return Err(
+                "--benchmark measures the scenes in the benchmark folder and takes no file".into(),
+            );
+        }
+        return benchmark::run(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
+            save_baseline,
+        );
     }
     let session = path.is_none();
     let path = path.unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(SESSION_FILE));

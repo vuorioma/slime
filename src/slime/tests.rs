@@ -1280,3 +1280,38 @@ fn populate_stands_copies_along_a_path() {
     };
     assert_eq!((row(0.4), row(0.6)), (2, 50));
 }
+
+#[test]
+fn a_repeated_call_gives_what_it_gave_before() {
+    let functions = "(def red (material :color [1 0 0]))
+        (def blue (material :color [0 0 1]))
+        (defn ball [m (r 1)] (paint m (sphere :r r)))
+        (defn pair [s x] (union s (translate [x 0 0] s)))";
+    let of = |body: &str| encode(&format!("{functions} (defn myshape [] {body})")).unwrap();
+    // Each argument tells calls apart: a number, a material and a shape.
+    let called = of("(union (ball red) (ball blue) (ball red) (ball red :r 2) \
+        (pair (ball blue) 3) (pair (ball red) 3) (pair (ball red) 4) (pair (ball red) 4))");
+    let ball = |m: &str, r: u32| format!("(paint {m} (sphere :r {r}))");
+    let pair = |m: &str, x: u32| format!("(union {0} (translate [{x} 0 0] {0}))", ball(m, 1));
+    let written = of(&format!(
+        "(union {} {} {} {} {} {} {} {})",
+        ball("red", 1),
+        ball("blue", 1),
+        ball("red", 1),
+        ball("red", 2),
+        pair("blue", 3),
+        pair("red", 3),
+        pair("red", 4),
+        pair("red", 4)
+    ));
+    assert_eq!(called.ops, written.ops);
+    assert_eq!(called.materials, written.materials);
+
+    // Repeating is quick, but what it makes still counts: 2^40 spheres.
+    let mut doubling = String::from("(defn f0 [] (sphere))");
+    for i in 1..=40 {
+        doubling += &format!("(defn f{i} [] (union (f{0}) (f{0})))", i - 1);
+    }
+    let error = encode(&format!("{doubling} (defn myshape [] (f40))")).unwrap_err();
+    assert!(error.contains("expansion limit"), "{error}");
+}

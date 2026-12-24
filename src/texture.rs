@@ -1,5 +1,11 @@
 //! Reads the image of a textured material.
-use std::{fs::File, path::Path};
+use std::{
+    collections::HashMap,
+    fs::File,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError, Weak},
+    time::SystemTime,
+};
 
 /// The longest side a texture may have, which is what every GPU takes.
 const MAX_SIDE: u32 = 8192;
@@ -16,6 +22,46 @@ impl std::fmt::Debug for Image {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Image({} x {})", self.width, self.height)
     }
+}
+
+/// An image that some model still uses, and what its file was like then.
+struct Loaded {
+    modified: SystemTime,
+    length: u64,
+    image: Weak<Image>,
+}
+
+/// Reads a PNG file, unless a model in memory still has the image and the
+/// file has not changed since. Decoding takes most of the time of a reload,
+/// and the model on the screen has nearly always the same images as the next.
+pub fn shared(path: &Path) -> Result<Arc<Image>, String> {
+    static LOADED: Mutex<Option<HashMap<PathBuf, Loaded>>> = Mutex::new(None);
+    // Without a time to compare, the file is read every time.
+    let file = std::fs::metadata(path).ok();
+    let state = file.and_then(|file| Some((file.modified().ok()?, file.len())));
+    let mut loaded = LOADED.lock().unwrap_or_else(PoisonError::into_inner);
+    let loaded = loaded.get_or_insert_default();
+    if let Some(known) = loaded.get(path) {
+        if state == Some((known.modified, known.length)) {
+            if let Some(image) = known.image.upgrade() {
+                return Ok(image);
+            }
+        }
+    }
+    let image = Arc::new(read(path)?);
+    if let Some((modified, length)) = state {
+        loaded.retain(|_, known| known.image.strong_count() > 0);
+        let image = Arc::downgrade(&image);
+        loaded.insert(
+            path.to_owned(),
+            Loaded {
+                modified,
+                length,
+                image,
+            },
+        );
+    }
+    Ok(image)
 }
 
 /// Reads a PNG file.
@@ -57,4 +103,31 @@ pub fn read(path: &Path) -> Result<Image, String> {
         height: info.height,
         rgba,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_image_is_kept_while_it_is_used_and_unchanged() {
+        let path = std::env::temp_dir().join(format!("slime-shared-{}.png", std::process::id()));
+        let save = |width: u32, rgb: &[u8]| {
+            std::fs::write(&path, crate::png::bytes(width, 1, rgb)).unwrap();
+        };
+        save(1, &[255, 0, 0]);
+        let red = shared(&path).unwrap();
+        assert!(Arc::ptr_eq(&red, &shared(&path).unwrap()));
+        // A changed file is read again, though the old image is in use.
+        save(2, &[0, 0, 255, 0, 0, 255]);
+        let blue = shared(&path).unwrap();
+        assert_eq!((red.width, blue.width), (1, 2));
+        assert_eq!(blue.rgba[..4], [0, 0, 255, 255]);
+        // Nothing keeps an image that no model uses.
+        let unused = Arc::downgrade(&blue);
+        drop(blue);
+        assert!(unused.upgrade().is_none());
+        std::fs::remove_file(&path).unwrap();
+        assert!(shared(&path).is_err());
+    }
 }

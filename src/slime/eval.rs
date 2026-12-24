@@ -16,6 +16,16 @@ enum Value {
     HalfSpace(HalfSpace),
 }
 
+/// A function call that has been worked out.
+struct Known {
+    result: Value,
+    /// The work it took.
+    work: usize,
+    /// Its arguments. The key of the call holds addresses of what is in
+    /// them, which must not be used for anything else.
+    _arguments: Env,
+}
+
 /// Everything on the side of a plane that the normal points to. It has no
 /// size, so it becomes a box when it is known what it cuts.
 #[derive(Clone, Copy)]
@@ -54,6 +64,29 @@ impl Value {
             Err(format!("expected a scalar, got string {text:?}"))
         } else {
             Err("expected a scalar".into())
+        }
+    }
+    /// Adds words to `key` that no other value has: the value itself, or the
+    /// address of what is shared and never changes.
+    fn identify(&self, key: &mut Vec<usize>) {
+        match self {
+            Self::Num(x) => key.extend([0, x.to_bits() as usize]),
+            Self::Text(text) => {
+                key.extend([1, text.len()]);
+                key.extend(text.bytes().map(usize::from));
+            }
+            Self::List(items) => {
+                key.extend([2, items.len()]);
+                items.iter().for_each(|item| item.identify(key));
+            }
+            Self::Shape(shape) => key.extend([3, Rc::as_ptr(shape) as usize]),
+            Self::Material(material) => key.extend([4, Rc::as_ptr(material) as usize]),
+            Self::Segment(segment) => key.extend([5, Rc::as_ptr(segment) as usize]),
+            Self::HalfSpace(half) => {
+                key.extend([6, half.dim as usize]);
+                let numbers = half.at.iter().chain(&half.normal);
+                key.extend(numbers.map(|x| x.to_bits() as usize));
+            }
         }
     }
     fn items(&self) -> Result<&[Value]> {
@@ -478,6 +511,10 @@ struct Eval<'a> {
     params: Vec<Parameter>,
     /// Every material that a paint has used so far.
     materials: Vec<Material>,
+    /// The calls of the file's functions so far. The same function with the
+    /// same arguments always gives the same result, and a scene repeats a
+    /// good part of its calls.
+    known: HashMap<Vec<usize>, Known>,
     depth: usize,
     work: usize,
 }
@@ -691,7 +728,26 @@ impl<'a> Eval<'a> {
                 locals.insert(key.into(), v);
             }
             args.finish()?;
-            return self.eval(body, &locals);
+            let mut key = vec![std::ptr::from_ref(body) as usize];
+            for param in params {
+                locals[param_parts(param)?.0].identify(&mut key);
+            }
+            if let Some(known) = self.known.get(&key) {
+                let (result, work) = (known.result.clone(), known.work);
+                // The shape is as large as if it had been made again, so it
+                // counts towards the limit in the same way.
+                self.tick(work)?;
+                return Ok(result);
+            }
+            let before = self.work;
+            let result = self.eval(body, &locals)?;
+            let known = Known {
+                result: result.clone(),
+                work: self.work - before,
+                _arguments: locals,
+            };
+            self.known.insert(key, known);
+            return Ok(result);
         }
         let value = match name {
             "+" | "-" | "*" | "/" | "min" | "max" | "sqrt" | "abs" | "sin" | "cos" | "dot"

@@ -1,0 +1,2 @@
+# Where the camera stands and what it looks at.
+50,13,-62 2,-1,0

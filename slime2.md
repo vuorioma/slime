@@ -1,21 +1,23 @@
 # Slime 2: the next steps
 
-A plan, judged by `PILLARS.md`. Nothing here is built yet.
+A plan, judged by `PILLARS.md`. Step 1 is built, and part of step 4. The rest is not.
 
 
-## 1. A benchmark that runs with one command
+## 1. A benchmark that runs with one command (built)
+
+`cargo run -- --benchmark`, and `--save-baseline` to change the baseline. The README says how it measures.
 
 For every scene in `benchmark`:
 
-- **Correctness:** draw it from a few fixed cameras and count the pixels that visibly differ from the saved pictures.
+- **Correctness:** draw it from one fixed camera and measure the PSNR against the scene's reference picture, typically a photo.
 - **Context:** the lines of the scene, and of the language page and the small examples.
-- **Time:** reading and encoding, and drawing, each by itself. Draw one frame first and leave it out. Then take the middle of a few.
+- **Time:** from code to screen, in the SDF view with a warm interpreter, and drawing by itself. Do it once first and leave that out. Then take the middle of a few.
 
 It saves a baseline to compare with, which changes only on request. It draws few and small frames: 384 x 384 was enough to see a difference of 1%.
 
 ## 2. A terrain scene with a reference
 
-A real landscape as a 3D model, made from a height map, with fixed cameras. Make it in Slime as well as it goes today, and measure how far off the outline and the depth are. This is what `DISPLACE` has to beat.
+A photo of a real landscape, with the camera placed to match it. Make it in Slime as well as it goes today. This is what `DISPLACE` has to beat.
 
 ## 3. `DISPLACE`
 
@@ -44,7 +46,9 @@ Pushes the surface out along its normal by a height map. The image is read at `p
 ## 4. Faster without changing the pictures
 
 - **Tighter boxes around a turned `revolve`.** Today it gets the box of a cylinder around it. Measuring the profile itself gives a smaller one, so more can be skipped. Time it by itself.
-- **Reading and encoding** took 350 to 390 ms for the two scenes. That includes listing the program and comes from the debug build. Find out how much is really encoding, and where it goes.
+- **Images are kept (built).** They stay in memory and on the GPU while the model uses them and their files do not change.
+- **Repeated calls are remembered (built).** A function called again with the same arguments gives the shape it gave before, within one evaluation. With the images, this took code to screen from 259 to about 116 ms for Sanctum and from 374 to about 195 ms for Skyhaven, in the debug build.
+- **Remembering calls between changes** would save more after a small edit. It needs to know what each function depends on, and shapes hold the numbers of their materials, which can change. Evaluating takes about 26 and 59 ms now.
 
 ## Waiting for a scene
 

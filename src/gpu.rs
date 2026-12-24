@@ -485,6 +485,7 @@ pub struct Renderer {
     pipeline: wgpu::RenderPipeline,
     frame: wgpu::Buffer,
     bindings: wgpu::BindGroup,
+    materials: Materials,
     gui: egui_wgpu::Renderer,
     /// Tracing is slow, so the traced model is kept as a picture and only
     /// traced again when what it shows has changed.
@@ -1120,7 +1121,7 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let materials = Materials::new(&device, &queue, program);
+        let materials = Materials::new(&device, &queue, program, None);
         let bindings = bind(&device, &pipeline, &frame, program, &materials);
         let gui = egui_wgpu::Renderer::new(&device, config.format, None, 1, false);
         let show = fullscreen(&device, config.format, SHOW, "Show the picture");
@@ -1140,6 +1141,7 @@ impl Renderer {
             pipeline,
             frame,
             bindings,
+            materials,
             gui,
             picture,
             show,
@@ -1161,19 +1163,19 @@ impl Renderer {
     }
 
     pub fn replace_program(&mut self, program: &Program) {
-        let materials = Materials::new(&self.device, &self.queue, program);
+        self.materials = Materials::new(&self.device, &self.queue, program, Some(&self.materials));
         self.bindings = bind(
             &self.device,
             &self.pipeline,
             &self.frame,
             program,
-            &materials,
+            &self.materials,
         );
         self.solid.bindings = mesh_bind(
             &self.device,
             &self.solid.pipeline,
             &self.frame,
-            Some(&materials),
+            Some(&self.materials),
         );
         self.records = program.ops.len();
         self.pending = None;
@@ -1816,7 +1818,7 @@ pub async fn render(
         usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
-    let materials = Materials::new(&device, &queue, program);
+    let materials = Materials::new(&device, &queue, program, None);
     let bindings = bind(&device, &pipeline, &frame, program, &materials);
     let extent = wgpu::Extent3d {
         width: size,
@@ -1980,26 +1982,26 @@ fn material_data(program: &Program) -> Vec<[[f32; 4]; 2]> {
 /// array are all one size, so each image is brought to this one.
 const IMAGE_SIDE: u32 = 1024;
 
-/// The image at IMAGE_SIDE by IMAGE_SIDE pixels. A larger image is averaged
-/// down and a smaller one repeats its pixels.
-fn resized(image: &crate::texture::Image) -> Vec<u8> {
-    let side = IMAGE_SIDE as usize;
+/// The pixels of an image brought to another width and height. A larger image
+/// is averaged down and a smaller one repeats its pixels.
+pub fn resized(image: &crate::texture::Image, size: [u32; 2]) -> Vec<u8> {
+    let [across, down] = size.map(|side| side as usize);
     let (width, height) = (image.width as usize, image.height as usize);
-    if (width, height) == (side, side) {
+    if (width, height) == (across, down) {
         return image.rgba.clone();
     }
     // The source pixels that one pixel of the result covers along an axis.
-    let covered = |at: usize, length: usize| {
+    let covered = |at: usize, length: usize, side: usize| {
         let from = at * length / side;
         from..((at + 1) * length / side).max(from + 1).min(length)
     };
-    let mut out = Vec::with_capacity(side * side * 4);
-    for y in 0..side {
-        for x in 0..side {
+    let mut out = Vec::with_capacity(across * down * 4);
+    for y in 0..down {
+        for x in 0..across {
             let mut sum = [0u32; 4];
             let mut count = 0;
-            for row in covered(y, height) {
-                for column in covered(x, width) {
+            for row in covered(y, height, down) {
+                for column in covered(x, width, across) {
                     let at = (row * width + column) * 4;
                     for (total, byte) in sum.iter_mut().zip(&image.rgba[at..at + 4]) {
                         *total += *byte as u32;
@@ -2017,21 +2019,63 @@ fn resized(image: &crate::texture::Image) -> Vec<u8> {
 struct Materials {
     data: wgpu::Buffer,
     images: wgpu::TextureView,
+    /// What `images` was made from, a layer for each.
+    layers: Vec<Arc<crate::texture::Image>>,
     tiling: wgpu::Sampler,
 }
 
 impl Materials {
-    fn new(device: &wgpu::Device, queue: &wgpu::Queue, program: &Program) -> Self {
+    /// The images stay on the GPU if they are the same as in `last`, the
+    /// materials of the program before. Copying them takes longer than all
+    /// the rest.
+    fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        program: &Program,
+        last: Option<&Self>,
+    ) -> Self {
         let data = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Materials"),
             contents: bytemuck::cast_slice(&material_data(program)),
             usage: wgpu::BufferUsages::STORAGE,
         });
-        // A layer for each image, in the order of material_data. An array
-        // cannot be empty, so without images there is one unused layer.
+        // In the order of material_data.
+        let layers: Vec<_> = program.images.iter().flatten().cloned().collect();
+        let same = |last: &&Self| {
+            let pairs = || last.layers.iter().zip(&layers);
+            last.layers.len() == layers.len() && pairs().all(|(a, b)| Arc::ptr_eq(a, b))
+        };
+        let images = match last.filter(same) {
+            Some(last) => last.images.clone(),
+            None => Self::upload(device, queue, &layers),
+        };
+        let tiling = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Material images"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        Self {
+            data,
+            images,
+            layers,
+            tiling,
+        }
+    }
+
+    /// Sends the images to the GPU as the layers of one texture.
+    fn upload(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        layers: &[Arc<crate::texture::Image>],
+    ) -> wgpu::TextureView {
+        // An array cannot be empty, so without images there is one unused
+        // layer.
         let mut pixels = Vec::new();
-        for image in program.images.iter().flatten() {
-            pixels.extend(resized(image));
+        for image in layers {
+            pixels.extend(resized(image, [IMAGE_SIDE; 2]));
         }
         let layer = (IMAGE_SIDE * IMAGE_SIDE * 4) as usize;
         pixels.resize(pixels.len().max(layer), 255);
@@ -2054,23 +2098,10 @@ impl Materials {
             wgpu::util::TextureDataOrder::LayerMajor,
             &pixels,
         );
-        let images = texture.create_view(&wgpu::TextureViewDescriptor {
+        texture.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
             ..Default::default()
-        });
-        let tiling = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Material images"),
-            address_mode_u: wgpu::AddressMode::Repeat,
-            address_mode_v: wgpu::AddressMode::Repeat,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
-        Self {
-            data,
-            images,
-            tiling,
-        }
+        })
     }
 
     /// Bindings 4 to 6 of trace.wgsl.
@@ -2130,6 +2161,7 @@ fn bind(
     })
 }
 
+pub mod benchmark;
 pub mod field;
 mod sky;
 #[cfg(test)]
