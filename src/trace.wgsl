@@ -274,13 +274,6 @@ fn cone_uv(p: vec3f, size: vec3f) -> vec3f {
     return vec3f(p.x, sign(p.y) * p.z, 0.0);
 }
 
-// The round ends of a capsule go on where its wall stops.
-fn capsule_uv(p: vec3f, radius: f32, half: f32) -> vec3f {
-    let end = clamp(p.y, -half, half);
-    let q = vec3f(p.x, p.y - end, p.z);
-    return sphere_uv(q, radius) + vec3f(0.0, end, 0.0);
-}
-
 // u around the ring and v around the tube, from its outside upwards.
 fn torus_uv(p: vec3f, radius: f32, tube: f32) -> vec3f {
     let out = length(p.xz) - radius;

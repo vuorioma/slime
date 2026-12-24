@@ -1,6 +1,6 @@
 //! Turns a grid of distances into triangles, and writes them as glTF.
 
-use crate::skin::Skin;
+use crate::skin::{heaviest, Skin, Textures};
 
 /// A box of evenly spaced sample points. Sample (i, j, k) is at
 /// `origin + cell * (i, j, k)`.
@@ -11,6 +11,11 @@ pub struct Grid {
     /// Samples along each axis.
     pub counts: [u32; 3],
 }
+
+/// How many cells the grid starts before the box. Not a whole number: the
+/// flat sides of a model often are the sides of its box, and samples right on
+/// a surface are inside or outside by chance.
+const MARGIN: f32 = 1.9;
 
 /// The finest grid: this many cells along the model's longest side.
 pub const MAX_RESOLUTION: u32 = 1024;
@@ -24,7 +29,7 @@ impl Grid {
         let longest = (0..3).map(|i| max[i] - min[i]).fold(1e-6, f32::max);
         let cell = longest / resolution.clamp(4, MAX_RESOLUTION) as f32;
         Self {
-            origin: min.map(|x| x - 2.0 * cell),
+            origin: min.map(|x| x - MARGIN * cell),
             cell,
             counts: [0, 1, 2].map(|i| ((max[i] - min[i]) / cell).ceil() as u32 + 5),
         }
@@ -33,7 +38,7 @@ impl Grid {
     /// the same margin.
     pub fn with_cell(min: [f32; 3], max: [f32; 3], cell: f32) -> Self {
         Self {
-            origin: min.map(|x| x - 2.0 * cell),
+            origin: min.map(|x| x - MARGIN * cell),
             cell,
             counts: [0, 1, 2].map(|i| ((max[i] - min[i]) / cell).ceil() as u32 + 5),
         }
@@ -592,8 +597,11 @@ pub fn glb(mesh: &Mesh, name: &str) -> Result<Vec<u8>, String> {
 /// in a glTF viewer as in Slime's, instead of mirrored. glTF also has v
 /// pointing down the picture, so v is negated.
 ///
-/// The textures of a skin make one material for all pieces. They go by a
-/// second set of texture coordinates, in which no two parts overlap.
+/// The baked textures of a skin make one material for all pieces. They go by
+/// a second set of texture coordinates, in which no two parts overlap. A skin
+/// that keeps the images has a material for each of the model's, and a piece
+/// a set of triangles for each material on it. The images go by the first set
+/// of coordinates and only the occlusion by the second.
 pub fn scene(pieces: &[Piece], name: &str, skin: Option<&Skin>) -> Result<Vec<u8>, String> {
     let pieces: Vec<&Piece> = pieces
         .iter()
@@ -619,7 +627,7 @@ pub fn scene(pieces: &[Piece], name: &str, skin: Option<&Skin>) -> Result<Vec<u8
     let (mut meshes, mut views, mut accessors, mut nodes) = (vec![], vec![], vec![], vec![]);
     for (number, piece) in pieces.iter().enumerate() {
         let mesh = piece.mesh;
-        let (vertices, corners) = (mesh.positions.len(), mesh.indices.len());
+        let vertices = mesh.positions.len();
         let textured = mesh.uvs.len() == vertices;
         // Positions, normals, texture coordinates if there are any, and
         // triangles, one after the other. Each is a view and an accessor.
@@ -674,7 +682,7 @@ pub fn scene(pieces: &[Piece], name: &str, skin: Option<&Skin>) -> Result<Vec<u8
             ));
             uv_attribute = format!(r#","TEXCOORD_0":{}"#, first + 2);
         }
-        let mut material = "";
+        let mut worn = false;
         if skin.is_some() && textured && piece.places.len() == vertices {
             let start = data.len();
             for x in piece.places.iter().flatten() {
@@ -686,23 +694,42 @@ pub fn scene(pieces: &[Piece], name: &str, skin: Option<&Skin>) -> Result<Vec<u8
                 first + 3
             ));
             uv_attribute += &format!(r#","TEXCOORD_1":{}"#, first + 3);
-            material = r#","material":0"#;
+            worn = true;
         }
-        let start = data.len();
+        // The triangles of each material.
+        let mut parts = std::collections::BTreeMap::<Option<usize>, Vec<&[u32; 3]>>::new();
         for triangle in mesh.indices.as_chunks::<3>().0 {
-            for corner in [triangle[0], triangle[2], triangle[1]] {
-                data.extend(corner.to_le_bytes());
-            }
+            let material = match skin.map(|skin| &skin.textures) {
+                Some(Textures::Tiled { looks, .. }) if worn => {
+                    let heaviest = heaviest(mesh, triangle);
+                    looks.iter().position(|look| look.material == heaviest)
+                }
+                Some(Textures::Baked { .. }) if worn => Some(0),
+                _ => None,
+            };
+            parts.entry(material).or_default().push(triangle);
         }
-        view(&data, start, 34963);
-        let last = accessors.len();
-        accessors.push(format!(
-            r#"{{"bufferView":{last},"componentType":5125,"count":{corners},"type":"SCALAR"}}"#
-        ));
-        meshes.push(format!(
-            r#"{{"primitives":[{{"attributes":{{"POSITION":{first},"NORMAL":{}{uv_attribute}}},"indices":{last}{material}}}]}}"#,
-            first + 1
-        ));
+        let mut primitives = Vec::new();
+        for (material, triangles) in parts {
+            let start = data.len();
+            for triangle in &triangles {
+                for corner in [triangle[0], triangle[2], triangle[1]] {
+                    data.extend(corner.to_le_bytes());
+                }
+            }
+            view(&data, start, 34963);
+            let last = accessors.len();
+            accessors.push(format!(
+                r#"{{"bufferView":{last},"componentType":5125,"count":{},"type":"SCALAR"}}"#,
+                triangles.len() * 3
+            ));
+            let material = material.map_or(String::new(), |m| format!(r#","material":{m}"#));
+            primitives.push(format!(
+                r#"{{"attributes":{{"POSITION":{first},"NORMAL":{}{uv_attribute}}},"indices":{last}{material}}}"#,
+                first + 1
+            ));
+        }
+        meshes.push(format!(r#"{{"primitives":[{}]}}"#, primitives.join(",")));
         for (copy, offset) in piece.offsets.iter().enumerate() {
             // A lone object has the file's name. Otherwise each piece has a
             // number, and each of its copies another.
@@ -726,7 +753,11 @@ pub fn scene(pieces: &[Piece], name: &str, skin: Option<&Skin>) -> Result<Vec<u8
     let mut look = String::new();
     if let Some(skin) = skin {
         let mut images = Vec::new();
-        for file in [&skin.colour, &skin.finish] {
+        let files: Vec<&Vec<u8>> = match &skin.textures {
+            Textures::Baked { colour, finish } => vec![colour, finish],
+            Textures::Tiled { open, images, .. } => std::iter::once(open).chain(images).collect(),
+        };
+        for file in files {
             images.push(format!(
                 r#"{{"bufferView":{},"mimeType":"image/png"}}"#,
                 views.len()
@@ -739,16 +770,65 @@ pub fn scene(pieces: &[Piece], name: &str, skin: Option<&Skin>) -> Result<Vec<u8
             data.extend(file);
             data.resize(data.len().next_multiple_of(4), 0);
         }
-        look = format!(
+        // What is baked stops at the rim of its picture. An image repeats.
+        let textures: Vec<String> = (0..images.len())
+            .map(|i| {
+                let repeats = i > 0 && matches!(skin.textures, Textures::Tiled { .. });
+                format!(r#"{{"sampler":{},"source":{i}}}"#, repeats as u8)
+            })
+            .collect();
+        let materials = match &skin.textures {
+            Textures::Baked { .. } => format!(
+                concat!(
+                    r#"{{"name":"{}","pbrMetallicRoughness":{{"#,
+                    r#""baseColorTexture":{{"index":0,"texCoord":1}},"#,
+                    r#""metallicRoughnessTexture":{{"index":1,"texCoord":1}}}}}}"#
+                ),
+                name
+            ),
+            Textures::Tiled { looks, .. } => {
+                let looks = looks.iter().map(|look| {
+                    let [r, g, b] = look.colour;
+                    // The occlusion is the first texture.
+                    let image = look.image.map_or(String::new(), |image| {
+                        let scale = 1.0 / look.scale;
+                        format!(
+                            concat!(
+                                r#""baseColorTexture":{{"index":{},"texCoord":0,"extensions":{{"#,
+                                r#""KHR_texture_transform":{{"scale":[{},{}]}}}}}},"#
+                            ),
+                            image + 1,
+                            scale,
+                            scale
+                        )
+                    });
+                    format!(
+                        concat!(
+                            r#"{{"name":"{}-{}","pbrMetallicRoughness":{{{}"#,
+                            r#""baseColorFactor":[{},{},{},1],"#,
+                            r#""roughnessFactor":{},"metallicFactor":{}}},"#,
+                            r#""occlusionTexture":{{"index":0,"texCoord":1}}}}"#
+                        ),
+                        name, look.material, image, r, g, b, look.roughness, look.metallic
+                    )
+                });
+                looks.collect::<Vec<_>>().join(",")
+            }
+        };
+        // Needed to have the images at their size, but a program without it
+        // can still show the model.
+        if materials.contains("KHR_texture_transform") {
+            look = r#""extensionsUsed":["KHR_texture_transform"],"#.into();
+        }
+        look += &format!(
             concat!(
-                r#""materials":[{{"name":"{}","pbrMetallicRoughness":{{"#,
-                r#""baseColorTexture":{{"index":0,"texCoord":1}},"#,
-                r#""metallicRoughnessTexture":{{"index":1,"texCoord":1}}}}}}],"#,
-                r#""textures":[{{"sampler":0,"source":0}},{{"sampler":0,"source":1}}],"#,
-                r#""samplers":[{{"magFilter":9729,"minFilter":9987,"wrapS":33071,"wrapT":33071}}],"#,
+                r#""materials":[{}],"textures":[{}],"#,
+                r#""samplers":[{{"magFilter":9729,"minFilter":9987,"wrapS":33071,"wrapT":33071}},"#,
+                r#"{{"magFilter":9729,"minFilter":9987,"wrapS":10497,"wrapT":10497}}],"#,
                 r#""images":[{}],"#
             ),
-            name,
+            materials,
+            textures.join(","),
             images.join(",")
         );
     }
@@ -839,8 +919,10 @@ mod tests {
         let places = vec![[0.25, 0.75]; mesh.positions.len()];
         let skin = Skin {
             size: [1, 1],
-            colour: vec![1, 2, 3],
-            finish: vec![4, 5],
+            textures: Textures::Baked {
+                colour: vec![1, 2, 3],
+                finish: vec![4, 5],
+            },
         };
         let piece = Piece {
             mesh: &mesh,
@@ -860,6 +942,58 @@ mod tests {
         );
         // The two images are at the end, each from a multiple of four.
         assert_eq!(file[file.len() - 8..], [1, 2, 3, 0, 4, 5, 0, 0]);
+    }
+
+    #[test]
+    fn a_skin_that_keeps_the_images_splits_the_triangles() {
+        let (_, mut mesh) = ball(1.0, 8);
+        mesh.uvs = mesh.positions.iter().map(|p| [p[0], p[1]]).collect();
+        // Material 3 above, and what nothing painted below.
+        let paint = |p: &[f32; 3]| [3.0, 0., 0., 0., (p[1] > 0.0) as u8 as f32, 0., 0., 0.];
+        mesh.paints = mesh.positions.iter().map(paint).collect();
+        let places = vec![[0.25, 0.75]; mesh.positions.len()];
+        let look = |material, image| crate::skin::Look {
+            material,
+            colour: [1.0, 0.5, 0.25],
+            image,
+            roughness: 0.5,
+            metallic: 0.0,
+            scale: 4.0,
+        };
+        let skin = Skin {
+            size: [1, 1],
+            textures: Textures::Tiled {
+                open: vec![1, 2, 3, 4],
+                images: vec![vec![5, 6, 7, 8]],
+                looks: vec![look(0, None), look(3, Some(0))],
+            },
+        };
+        let piece = Piece {
+            mesh: &mesh,
+            offsets: &[[0.0; 3]],
+            places: &places,
+        };
+        let file = scene(&[piece], "ball", Some(&skin)).unwrap();
+        let json = u32::from_le_bytes(file[12..16].try_into().unwrap()) as usize;
+        let text = std::str::from_utf8(&file[20..20 + json]).unwrap();
+        for part in [
+            r#""indices":4,"material":0}"#,
+            r#""indices":5,"material":1}"#,
+            r#""extensionsUsed":["KHR_texture_transform"]"#,
+            r#""baseColorTexture":{"index":1,"texCoord":0,"extensions":{"KHR_texture_transform":{"scale":[0.25,0.25]}}}"#,
+            r#""occlusionTexture":{"index":0,"texCoord":1}"#,
+            r#""textures":[{"sampler":0,"source":0},{"sampler":1,"source":1}]"#,
+        ] {
+            assert!(text.contains(part), "{part} in {text}");
+        }
+        assert_eq!(file[file.len() - 8..], [1, 2, 3, 4, 5, 6, 7, 8]);
+        // Every triangle is in one of the two.
+        let above = mesh.indices.as_chunks::<3>().0;
+        let above = above.iter().filter(|t| heaviest(&mesh, t) == 3).count();
+        assert!(above > 0 && above * 3 < mesh.indices.len());
+        for count in [above * 3, mesh.indices.len() - above * 3] {
+            assert!(text.contains(&format!(r#""componentType":5125,"count":{count},"#)));
+        }
     }
 
     #[test]

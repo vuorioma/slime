@@ -37,7 +37,9 @@ fn decode(op: Instruction) -> String {
             HALF_SIZE => ("  HALF_SIZE", 3),
             VERTEX if op[3] != 0 => ("  VERTEX", 3),
             VERTEX => ("  VERTEX", 2),
+            SLAB if op[3] != 0 => ("SLAB", 3),
             SLAB => ("SLAB", 1),
+            EXTRUDE if op[3] != 0 => ("EXTRUDE", 3),
             EXTRUDE => ("EXTRUDE", 0),
             REVOLVE => ("REVOLVE", 1),
             REVOLVED => ("REVOLVED", 0),
@@ -55,7 +57,7 @@ fn decode(op: Instruction) -> String {
             CYLINDER => ("CYLINDER", 2),
             CONE => ("CONE", 3),
             TORUS => ("TORUS", 2),
-            CAPSULE => ("CAPSULE", 2),
+            ELONGATE => ("ELONGATE", 3),
             STROKE => {
                 let half = f32::from_bits(op[2]);
                 return format!("STROKE {} vertices, half width {half}", op[1]);

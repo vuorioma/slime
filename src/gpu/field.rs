@@ -227,6 +227,10 @@ const BATCH: usize = 1 << 23;
 /// Points looked up by one command, for the reason LAYERS has.
 const POINTS: u32 = 1 << 16;
 
+/// Points looked up into one buffer: as many as fit in what every GPU
+/// allows a buffer to hold.
+const POINT_BATCH: usize = 1 << 21;
+
 pub struct Field {
     pipeline: wgpu::ComputePipeline,
     probe: wgpu::ComputePipeline,
@@ -727,14 +731,22 @@ impl Field {
         program: &Program,
         points: &[[f32; 3]],
     ) -> Result<Vec<[f32; 12]>, String> {
-        if points.is_empty() {
-            return Ok(Vec::new());
+        let mut all = Vec::with_capacity(points.len());
+        for batch in points.chunks(POINT_BATCH) {
+            all.extend(self.surfaces_in(device, queue, program, batch)?);
         }
+        Ok(all)
+    }
+
+    /// The same for as many points as fit in a buffer, at least one.
+    fn surfaces_in(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        program: &Program,
+        points: &[[f32; 3]],
+    ) -> Result<Vec<[f32; 12]>, String> {
         let size = (points.len() * 48) as u64;
-        let limit = device.limits().max_storage_buffer_binding_size as u64;
-        if size > limit || points.len() > u32::MAX as usize {
-            return Err(format!("{} points are too many for this GPU", points.len()));
-        }
         let padded: Vec<[f32; 4]> = points.iter().map(|p| [p[0], p[1], p[2], 0.0]).collect();
         let code = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Slime instructions"),

@@ -71,9 +71,6 @@ impl Aabb {
         }
         ends
     }
-    fn map(&self, place: impl Fn([f32; 3]) -> [f32; 3]) -> Self {
-        Self::around(self.corners().into_iter().map(place))
-    }
     pub fn corners(&self) -> [[f32; 3]; 8] {
         let pick = |n: usize, i: usize| {
             if n >> i & 1 == 0 {
@@ -120,9 +117,43 @@ pub fn reflected(p: [f32; 3], normal: [f32; 3]) -> [f32; 3] {
     AXES.map(|i| p[i] - 2.0 * off * normal[i])
 }
 
+/// How far from the z axis any surface in a profile is, also one that is cut
+/// away or only cuts.
+pub fn extent(kind: &Kind) -> f32 {
+    let n = number;
+    let size = |op: &Instruction| n(op, 1).hypot(n(op, 2));
+    match kind {
+        Kind::Leaf(_) | Kind::Points(..) => of(2, 0.0, kind, true).reach(),
+        Kind::Transform(op, s) => match op[0] {
+            TRANSLATE | ELONGATE => s.extent + size(op),
+            SCALE => s.extent * n(op, 1),
+            _ => s.extent,
+        },
+        Kind::Modifier(op, s) => match op[0] {
+            OFFSET => s.extent + n(op, 1).abs(),
+            SHELL => s.extent + n(op, 1) / 2.0,
+            _ => s.extent,
+        },
+        Kind::Copies(fold, s) if fold[0][0] == ARRAY => {
+            s.extent + (n(&fold[0], 1) - 1.0) * size(&fold[1])
+        }
+        Kind::Extrude(_, s) | Kind::Sweep(_, _, s) | Kind::Copies(_, s) => s.extent,
+        Kind::Fold(op, shapes) => {
+            let blend = if op[0] == SMOOTH { n(op, 1) } else { 0.0 };
+            shapes.iter().map(|s| s.extent).fold(0.0, f32::max) + blend
+        }
+    }
+}
+
 /// The box around `kind`. `radius` is the reach that construction worked
 /// out, used where nothing better is known.
-pub fn of(dim: u8, radius: f32, kind: &Kind) -> Aabb {
+///
+/// There are two. The `tight` one holds the surface and no more than it can
+/// help. The other is never farther from a sample than the distance that the
+/// shape itself gives there. They differ where shapes intersect: a sample can
+/// be nearer to each of two shapes than to their overlap.
+pub fn of(dim: u8, radius: f32, kind: &Kind, tight: bool) -> Aabb {
+    let bound = |s: &Shape| s.boxed(tight);
     let n = number;
     let loose = Aabb::cube(dim, radius);
     match kind {
@@ -139,7 +170,6 @@ pub fn of(dim: u8, radius: f32, kind: &Kind) -> Aabb {
                 let r = n(op, 1) + n(op, 2);
                 Aabb::symmetric([r, n(op, 2), r])
             }
-            CAPSULE => Aabb::symmetric([n(op, 1), n(op, 1) + n(op, 2), n(op, 1)]),
             _ => loose,
         },
         Kind::Points(op, points) => {
@@ -151,7 +181,7 @@ pub fn of(dim: u8, radius: f32, kind: &Kind) -> Aabb {
             }
         }
         Kind::Transform(op, s) => {
-            let inner = s.bound;
+            let inner = bound(s);
             match op[0] {
                 TRANSLATE => Aabb {
                     min: AXES.map(|i| inner.min[i] + n(op, 1 + i)),
@@ -161,12 +191,17 @@ pub fn of(dim: u8, radius: f32, kind: &Kind) -> Aabb {
                     min: inner.min.map(|x| x * n(op, 1)),
                     max: inner.max.map(|x| x * n(op, 1)),
                 },
-                ROTATE => {
-                    let angles = [n(op, 1), n(op, 2), n(op, 3)];
-                    inner.map(|c| rotated(c, angles))
-                }
-                REFLECT | MIRROR => {
-                    let image = inner.map(|c| reflected(c, [n(op, 1), n(op, 2), n(op, 3)]));
+                // A part that does not reach the origin only moves, but the
+                // box starts there, or it would be farther than the part.
+                ELONGATE => Aabb {
+                    min: AXES.map(|i| inner.min[i] - n(op, 1 + i)),
+                    max: AXES.map(|i| inner.max[i] + n(op, 1 + i)),
+                },
+                // A box around a turned box is loose, and one more around that is
+                // looser. This looks at the parts where they end up.
+                ROTATE | REFLECT | MIRROR => {
+                    let turned = Placement::WORLD.child(op);
+                    let image = placed(s, &turned, tight, &mut 512);
                     if op[0] == MIRROR {
                         inner.join(image)
                     } else {
@@ -184,9 +219,9 @@ pub fn of(dim: u8, radius: f32, kind: &Kind) -> Aabb {
             }
         }
         Kind::Modifier(op, s) => match op[0] {
-            OFFSET => s.bound.grow(n(op, 1).max(0.0)),
-            SHELL => s.bound.grow(n(op, 1) / 2.0),
-            PAINT => s.bound,
+            OFFSET => bound(s).grow(n(op, 1).max(0.0)),
+            SHELL => bound(s).grow(n(op, 1) / 2.0),
+            PAINT => bound(s),
             _ => loose,
         },
         Kind::Sweep(_, path, s) => {
@@ -210,27 +245,23 @@ pub fn of(dim: u8, radius: f32, kind: &Kind) -> Aabb {
                 }
             }
             let line = Aabb::around((0..=ends).map(|i| point(2 * i)));
-            line.grow(s.bound.reach() * stretch)
+            line.grow(bound(s).reach() * stretch)
         }
         Kind::Copies(fold, s) if fold[0][0] != ARRAY => {
             let count = n(&fold[0], 1);
             let flat = fold[0][0] == RING_FLAT;
             if count <= 64.0 {
                 let copies = (0..count as u32).map(|k| {
-                    let angle = std::f32::consts::TAU * k as f32 / count;
-                    let turn = if flat {
-                        [0.0, 0.0, angle]
-                    } else {
-                        [0.0, angle, 0.0]
-                    };
-                    s.bound.map(|c| rotated(c, turn))
+                    let op = ring_turn(k, count, flat);
+                    placed(s, &Placement::WORLD.child(&op), tight, &mut 128)
                 });
                 return copies.reduce(Aabb::join).unwrap_or(loose);
             }
             let other = if flat { 1 } else { 2 };
-            let side = |i: usize| s.bound.min[i].abs().max(s.bound.max[i].abs());
+            let inner = bound(s);
+            let side = |i: usize| inner.min[i].abs().max(inner.max[i].abs());
             let reach = side(0).hypot(side(other));
-            let mut all = s.bound;
+            let mut all = inner;
             for i in [0, other] {
                 (all.min[i], all.max[i]) = (-reach, reach);
             }
@@ -238,37 +269,198 @@ pub fn of(dim: u8, radius: f32, kind: &Kind) -> Aabb {
         }
         Kind::Copies(fold, s) => {
             let (fold, step) = (&fold[0], &fold[1]);
+            let inner = bound(s);
             // From the first copy to the last.
             let last = n(fold, 1) - 1.0;
             let moved = Aabb {
-                min: AXES.map(|i| s.bound.min[i] + last * n(step, 1 + i)),
-                max: AXES.map(|i| s.bound.max[i] + last * n(step, 1 + i)),
+                min: AXES.map(|i| inner.min[i] + last * n(step, 1 + i)),
+                max: AXES.map(|i| inner.max[i] + last * n(step, 1 + i)),
             };
-            s.bound.join(moved)
+            inner.join(moved)
         }
         Kind::Extrude(slab, s) => {
-            let (inner, half) = (s.bound, n(slab, 1) / 2.0);
+            let (mut inner, half) = (bound(s), n(slab, 1) / 2.0);
+            // A taper scales the profile around its origin, more at one end.
+            if slab[3] != 0 {
+                let ends = [-half, half].map(|z| n(slab, 3) + n(slab, 2) * z);
+                let scaled = |x: f32| ends.map(|width| x * width);
+                inner.min = inner.min.map(|x| scaled(x)[0].min(scaled(x)[1]));
+                inner.max = inner.max.map(|x| scaled(x)[0].max(scaled(x)[1]));
+            }
             Aabb {
                 min: [inner.min[0], inner.min[1], -half],
                 max: [inner.max[0], inner.max[1], half],
             }
         }
         Kind::Fold(op, ss) => {
-            let mut boxes = ss.iter().map(|s| s.bound);
+            let mut boxes = ss.iter().map(bound);
             let all = |boxes: &mut dyn Iterator<Item = Aabb>| boxes.reduce(Aabb::join);
-            let bound = match op[0] {
+            let whole = match op[0] {
                 UNION => all(&mut boxes),
                 // A blend bulges past both operands by at most a quarter of its width.
                 SMOOTH => all(&mut boxes).map(|b| b.grow(n(op, 1) / 4.0)),
                 DIFFERENCE => boxes.next(),
-                // The overlap of the boxes would be tighter, but a sample can be
-                // nearer to two operands than to their overlap, and SKIP needs
-                // the distance to the box never to exceed the operand's own.
-                _ => boxes.min_by(|a, b| a.size(dim).total_cmp(&b.size(dim))),
+                _ => overlap(boxes, dim, tight),
             };
-            bound.unwrap_or(loose)
+            whole.unwrap_or(loose)
         }
     }
+}
+
+/// The box of an intersection from those of its shapes: what they share, or
+/// where that may be too far away, the smallest of them.
+fn overlap(boxes: impl Iterator<Item = Aabb> + Clone, dim: u8, tight: bool) -> Option<Aabb> {
+    let smallest = boxes
+        .clone()
+        .min_by(|a, b| a.size(dim).total_cmp(&b.size(dim)))?;
+    let shared = boxes.reduce(|a, b| Aabb {
+        min: AXES.map(|i| a.min[i].max(b.min[i])),
+        max: AXES.map(|i| a.max[i].min(b.max[i])),
+    })?;
+    // Shapes that do not meet leave nothing, which has no box.
+    let some = AXES.iter().all(|i| shared.min[*i] < shared.max[*i]);
+    Some(if tight && some { shared } else { smallest })
+}
+
+/// What turns the first copy of a ring to where copy `k` is.
+fn ring_turn(k: u32, count: f32, flat: bool) -> Instruction {
+    let angle = std::f32::consts::TAU * k as f32 / count;
+    let turn = if flat {
+        [0.0, 0.0, angle]
+    } else {
+        [0.0, angle, 0.0]
+    };
+    instruction(ROTATE, &turn)
+}
+
+/// The box, on the world's axes, around a shape that is placed there. It
+/// goes down to the shape's parts, and looks at no more than `budget` of
+/// them. After that it takes the box that a part already has.
+fn placed(s: &Shape, at: &Placement, tight: bool, budget: &mut usize) -> Aabb {
+    let n = number;
+    let row = |i: usize| [at.m[0][i], at.m[1][i], at.m[2][i]];
+    let size = |v: [f32; 3]| v[0].hypot(v[1]).hypot(v[2]);
+    // From the middle of something and how far it goes along each axis.
+    let around = |middle: [f32; 3], reach: &dyn Fn([f32; 3]) -> f32| {
+        let moved = at.direction(middle);
+        let reach = AXES.map(|i| reach(row(i)));
+        Aabb {
+            min: AXES.map(|i| moved[i] + at.t[i] - reach[i]),
+            max: AXES.map(|i| moved[i] + at.t[i] + reach[i]),
+        }
+    };
+    let boxed = |half: [f32; 3]| {
+        move |r: [f32; 3]| -> f32 { AXES.iter().map(|i| r[*i].abs() * half[*i]).sum() }
+    };
+    let own = s.boxed(tight);
+    let whole = around(own.centre(), &boxed(own.half()));
+    if *budget == 0 {
+        return whole;
+    }
+    *budget -= 1;
+    // What a cone reaches, or a cylinder when both radii are the same.
+    let round = |low: f32, high: f32, bottom: f32, top: f32| {
+        let rim = |y: f32, radius: f32| around([0.0, y, 0.0], &|r| radius * r[0].hypot(r[2]));
+        rim(low, bottom).join(rim(high, top))
+    };
+    let mut down = |s: &Shape, at: &Placement| placed(s, at, tight, budget);
+    let found = match &s.kind {
+        Kind::Leaf(op) => match op[0] {
+            SPHERE => around([0.0; 3], &|r| n(op, 1) * size(r)),
+            CIRCLE => around([0.0; 3], &|r| {
+                n(op, 1) * r[0].hypot(r[1]) + r[2].abs() * FLAT
+            }),
+            CYLINDER => round(-n(op, 2), n(op, 2), n(op, 1), n(op, 1)),
+            CONE => round(-n(op, 3), n(op, 3), n(op, 1), n(op, 2)),
+            TORUS => around([0.0; 3], &|r| {
+                n(op, 1) * r[0].hypot(r[2]) + n(op, 2) * size(r)
+            }),
+            _ => return whole,
+        },
+        Kind::Points(op, points) => {
+            let wide = if op[0] == STROKE { n(op, 2) } else { 0.0 };
+            let point = |p: &Instruction| {
+                around([n(p, 1), n(p, 2), 0.0], &|r| {
+                    wide * r[0].hypot(r[1]) + r[2].abs() * FLAT
+                })
+            };
+            points.iter().map(point).reduce(Aabb::join).unwrap_or(whole)
+        }
+        Kind::Transform(op, child) => match op[0] {
+            TRANSLATE | ROTATE | REFLECT => down(child, &at.child(op)),
+            SCALE if s.dim == 3 => down(child, &at.child(op)),
+            MIRROR => {
+                let image = down(child, &at.child(op));
+                down(child, at).join(image)
+            }
+            ELONGATE => {
+                let inner = down(child, at);
+                let more = AXES.map(|i| boxed([n(op, 1), n(op, 2), n(op, 3)])(row(i)));
+                Aabb {
+                    min: AXES.map(|i| inner.min[i] - more[i]),
+                    max: AXES.map(|i| inner.max[i] + more[i]),
+                }
+            }
+            REVOLVE => {
+                let profile = child.boxed(tight);
+                let far = profile.min[0].abs().max(profile.max[0].abs());
+                round(profile.min[1], profile.max[1], far, far)
+            }
+            _ => return whole,
+        },
+        Kind::Modifier(op, child) => {
+            let by = match op[0] {
+                OFFSET => n(op, 1).max(0.0),
+                SHELL => n(op, 1) / 2.0,
+                _ => 0.0,
+            };
+            // As much along each axis as a ball of that size.
+            let more = AXES.map(|i| by * size(row(i)));
+            let inner = down(child, at);
+            Aabb {
+                min: AXES.map(|i| inner.min[i] - more[i]),
+                max: AXES.map(|i| inner.max[i] + more[i]),
+            }
+        }
+        Kind::Copies(fold, child) if fold[0][0] == ARRAY => {
+            let last = n(&fold[0], 1) - 1.0;
+            let step = [1, 2, 3].map(|i| n(&fold[1], i) * last);
+            let far = at.child(&instruction(TRANSLATE, &step));
+            let end = down(child, &far);
+            down(child, at).join(end)
+        }
+        Kind::Fold(op, shapes) => {
+            let parts: Vec<Aabb> = shapes
+                .iter()
+                .take(if op[0] == DIFFERENCE { 1 } else { shapes.len() })
+                .map(|s| down(s, at))
+                .collect();
+            let blend = if op[0] == SMOOTH { n(op, 1) / 4.0 } else { 0.0 };
+            let more = AXES.map(|i| blend * size(row(i)));
+            let all = if op[0] == INTERSECTION {
+                overlap(parts.into_iter(), s.dim, tight)
+            } else {
+                parts.into_iter().reduce(Aabb::join)
+            };
+            all.map_or(whole, |b| Aabb {
+                min: AXES.map(|i| b.min[i] - more[i]),
+                max: AXES.map(|i| b.max[i] + more[i]),
+            })
+        }
+        Kind::Copies(fold, child) => {
+            let count = n(&fold[0], 1);
+            if count > 64.0 {
+                return whole;
+            }
+            let flat = fold[0][0] == RING_FLAT;
+            let copies =
+                (0..count as u32).map(|k| down(child, &at.child(&ring_turn(k, count, flat))));
+            copies.reduce(Aabb::join).unwrap_or(whole)
+        }
+        Kind::Extrude(..) | Kind::Sweep(..) => return whole,
+    };
+    // Both hold the shape.
+    overlap([found, whole].into_iter(), 3, tight).unwrap_or(whole)
 }
 
 /// Where a shape's local space sits in the world: world = m * local + t.
@@ -286,6 +478,19 @@ impl Placement {
     };
     fn direction(&self, v: [f32; 3]) -> [f32; 3] {
         AXES.map(|row| AXES.iter().map(|col| self.m[*col][row] * v[*col]).sum())
+    }
+    /// The placement of what is inside this ROTATE, TRANSLATE or SCALE, or the
+    /// mirror image that a REFLECT or MIRROR adds.
+    fn child(&self, op: &Instruction) -> Self {
+        if !matches!(op[0], REFLECT | MIRROR) {
+            return self.under(op).unwrap_or(*self);
+        }
+        let normal = [1, 2, 3].map(|i| number(op, i));
+        let unit = |i: usize| AXES.map(|j| (i == j) as u8 as f32);
+        Self {
+            m: AXES.map(|i| self.direction(reflected(unit(i), normal))),
+            t: self.t,
+        }
     }
     /// The box as the sphere tracer draws it: a centre and three half axes.
     /// `level` rides along with the centre and picks the colour.

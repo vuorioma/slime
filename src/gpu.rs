@@ -972,6 +972,7 @@ pub struct Skinned {
     pub skin: Skin,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn skinned(
     field: &field::Field,
     device: &wgpu::Device,
@@ -980,29 +981,32 @@ fn skinned(
     meshed: &[Meshed],
     side: u32,
     grade: Grade,
+    tiled: bool,
 ) -> Result<Skinned, String> {
     let baked = Baked::new(field, device, queue, program, meshed, side, false)?;
+    let skin = if tiled { Skin::tiled } else { Skin::new };
     Ok(Skinned {
-        skin: Skin::new(program, &baked.atlas, &baked.open, grade)?,
+        skin: skin(program, &baked.atlas, &baked.open, grade)?,
         atlas: baked.atlas,
         offsets: baked.offsets,
     })
 }
 
 /// Meshes the objects of the program and bakes their textures without a
-/// window.
+/// window. `tiled` keeps the images of the materials.
 pub async fn skinned_headless(
     program: &Program,
     resolution: u32,
     side: u32,
     grade: Grade,
+    tiled: bool,
 ) -> Result<Skinned, Box<dyn std::error::Error>> {
     let (_, adapter) = adapter(None).await?;
     let (device, queue) = adapter.request_device(&Default::default(), None).await?;
     let field = field::Field::new(&device);
     let meshed = pieces(&field, &device, &queue, program, resolution)?;
     Ok(skinned(
-        &field, &device, &queue, program, &meshed, side, grade,
+        &field, &device, &queue, program, &meshed, side, grade, tiled,
     )?)
 }
 
@@ -1221,9 +1225,19 @@ impl Renderer {
         meshed: &[Meshed],
         side: u32,
         grade: Grade,
+        tiled: bool,
     ) -> Result<Skinned, String> {
         let (device, queue) = (&self.device, &self.queue);
-        skinned(&self.field, device, queue, program, meshed, side, grade)
+        skinned(
+            &self.field,
+            device,
+            queue,
+            program,
+            meshed,
+            side,
+            grade,
+            tiled,
+        )
     }
 
     /// Says what the next picture should show. Returns whether that differs

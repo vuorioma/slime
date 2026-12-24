@@ -41,8 +41,10 @@ section:last-child{margin-bottom:12px}
 <tr><th scope="row"><code>(ball 0.4)</code></th><td>Call it. An argument without a default is given by position.</td></tr>
 <tr><th scope="row"><code>(let [x 2 y (* x x)] y)</code></th><td>Bind locals in order, then evaluate the body.</td></tr>
 <tr><th scope="row"><code>(for [i (range n)] (* i i))</code></th><td>Collect results. More binding pairs nest loops.</td></tr>
+<tr><th scope="row"><code>(for [[x r] [[1 2] [3 4]]] …)</code></th><td>A list of names unpacks a row, here in turn <code>x</code> 1 and <code>r</code> 2, then 3 and 4. <code>let</code> does it too. The row must have as many items as there are names.</td></tr>
 <tr><th scope="row"><code>(if (&lt; i 3) a b)</code></th><td><code>a</code> when the test is not 0, otherwise <code>b</code>. Only that branch is evaluated, so a function can call itself. Without <code>b</code> the result is an empty list, which adds nothing to a union.</td></tr>
 <tr><th scope="row"><code>(range 1 7 2)</code></th><td>Produces <code>[1 3 5]</code>. Stop is exclusive. Start defaults to 0, step to 1.</td></tr>
+<tr><th scope="row"><code>(nth items 2)</code></th><td>One item of a list, counted from 0. It can be anything: a number, a vector, a material or a shape.</td></tr>
 </tbody></table><p>Write <code>(r 0.5)</code> in a parameter list for a default. An argument that has a default is given by name, as <code>:r 0.4</code>, or left out. One without a default is required and is given by position. Commas count as spaces. <code>;</code> starts a line comment.</p></section>
 <section id="math"><h2>Math &amp; vectors</h2><table aria-label="Vocabulary"><thead><tr><th scope="col">Vocabulary</th><th scope="col">Use</th></tr></thead><tbody>
 <tr><th scope="row"><code>[x y]  [x y z]</code></th><td>Vectors, also <code>(vec2 x y)</code> and <code>(vec3 x y z)</code>.</td></tr>
@@ -86,6 +88,7 @@ section:last-child{margin-bottom:12px}
 <tr><th scope="row"><code>(scale 2 s)</code></th><td>Solid or profile</td><td>Uniform positive factor.</td></tr>
 <tr><th scope="row"><code>(union a b …)</code></th><td>Solid or profile</td><td>Inside any operand.</td></tr>
 <tr><th scope="row"><code>(intersection a b …)</code></th><td>Solid or profile</td><td>Inside every operand.</td></tr>
+<tr><th scope="row"><code>(intersection s (half-space :at [0 0 4] :normal [0 0 1]))</code></th><td>Solid or profile</td><td>Keep the side of a plane that <code>:normal</code> points to. In <code>difference</code>, remove it. A half-space goes only in these two. <code>:at</code> is a point on the plane, the origin unless given. Use <code>[x y]</code> for a profile.</td></tr>
 <tr><th scope="row"><code>(difference a b c)</code></th><td>Solid or profile</td><td>Remove both <code>b</code> and <code>c</code> from <code>a</code>.</td></tr>
 <tr><th scope="row"><code>(smooth-union 0.1 a b)</code></th><td>Solid or profile</td><td>Blend left to right. Width must be positive.</td></tr>
 <tr><th scope="row"><code>(offset 0.1 s)</code></th><td>Solid or profile</td><td>Positive expands, negative erodes.</td></tr>
@@ -93,10 +96,13 @@ section:last-child{margin-bottom:12px}
 <tr><th scope="row"><code>(array :count 10 :axis [2 0 0] s)</code></th><td>Solid or profile</td><td>Repeat in a row. <code>:axis</code> is the step from one copy to the next. Copies must not overlap.</td></tr>
 <tr><th scope="row"><code>(ring 6 s)</code></th><td>Solid or profile</td><td>Repeat evenly around Y, or around the origin for a profile. The first copy stands where <code>s</code> is.</td></tr>
 <tr><th scope="row"><code>(mirror [1 0 0] s)</code></th><td>Solid or profile</td><td>Add the mirror image across the plane through the origin that faces along the vector. Use <code>[x y]</code> in 2D.</td></tr>
+<tr><th scope="row"><code>(elongate [1 0 0] s)</code></th><td>Solid or profile</td><td>Pull apart at the origin by these full lengths and fill the gap, without distorting the rest: <code>(elongate [1 0 0] (torus))</code> is a chain link. Textures smear along the stretched part.</td></tr>
+<tr><th scope="row"><code>(look-at [1 0 0] s)</code></th><td>Solid</td><td>Turn the front, which faces −Z, toward a direction, with Y kept up.</td></tr>
+<tr><th scope="row"><code>(populate :count 14 s path)</code></th><td>Solid or profile</td><td>Stand copies at equal distances along a path, each turned to it. <code>:spacing 0.8</code> instead of a count sets about how far apart. See Paths.</td></tr>
 <tr><th scope="row"><code>(paint m s)</code></th><td>Solid</td><td>Give the material <code>m</code> to what is not painted yet, so the inner paint wins.</td></tr>
 </tbody></table><p>Wherever a shape goes, a list of shapes can go too, such as the result of <code>for</code>. It becomes a hard union: <code>(paint m (for [i (range 5)] …))</code>. Boolean operations flatten lists into operands, in order. A list as the first of several operands of <code>difference</code> is one union, from which the rest is cut.</p>
 <p><code>ring</code> costs two copies however many there are, as long as each stays within its own slice of the circle. Otherwise it costs all of them, at most 4,096. <code>mirror</code> costs one copy when the shape stays on one side of the plane.</p>
-<p><code>array</code> folds space onto one copy, so a million copies cost what two do. Nest arrays for a grid: <code>(array :count 4 :axis [0 0 3] (array :count 4 :axis [2 0 0] s))</code>. The fraction of a count is dropped. <code>paint</code> takes a material, not a number. A hard operation keeps the material of the operand that owns the surface, so a painted cutter colours the cut it leaves. <code>smooth-union</code> blends the two materials across the blend.</p></section>
+<p><code>array</code> folds space onto one copy, so a million copies cost what two do. Nest arrays for a grid: <code>(array :count 4 :axis [0 0 3] (array :count 4 :axis [2 0 0] s))</code>. The fraction of a count is dropped. <code>paint</code> takes a material, not a number. A hard operation keeps the material of the operand that owns the surface, so a painted cutter colours the cut it leaves. Cut a little past a face: a cut that ends exactly on one leaves a speckled film. <code>smooth-union</code> blends the two materials across the blend.</p></section>
 <section id="materials"><h2>Materials</h2>
 <p>A material says what a painted surface is made of. Make one with <code>material</code>, name it with <code>def</code>, and give it to <code>paint</code>.</p>
 <table aria-label="Materials"><thead><tr><th scope="col">Form</th><th scope="col">Meaning</th></tr></thead><tbody>
@@ -109,12 +115,22 @@ section:last-child{margin-bottom:12px}
 <tr><th scope="row"><code>(def gold (material :color [1 0.8 0.3] :metallic 1))</code></th><td>Name a material to use it in several places.</td></tr>
 <tr><th scope="row"><code>(paint gold (sphere))</code></th><td>Paint with it. The inner paint wins: <code>(paint a (union (paint b s) t))</code> leaves <code>s</code> in <code>b</code>.</td></tr>
 </tbody></table><p>What nothing paints gets the default material, which is <code>(material)</code>. A model can use 255 materials besides the default. Images are drawn at 1024 by 1024 pixels. The <b>SDF</b> and <b>Mesh</b> views and <code>--render out.png</code> draw them.</p></section>
+<section id="paths"><h2>Paths</h2>
+<p>A path is a list of points. Give it to <code>polygon</code>, <code>stroke</code>, <code>sweep</code> or <code>populate</code>. <code>path</code> makes one with curves, in 2D or 3D.</p>
+<table aria-label="Paths"><thead><tr><th scope="col">Form</th><th scope="col">Meaning</th></tr></thead><tbody>
+<tr><th scope="row"><code>(path [-1 0] (line [-1 3]) (arc [1 3] :r 1) (line [1 0]))</code></th><td>Starts at a point. Each piece goes on from where the last one ended. This is a round arch.</td></tr>
+<tr><th scope="row"><code>(line [1 0] [1 2])</code></th><td>Straight to each point in turn.</td></tr>
+<tr><th scope="row"><code>(arc [1 3] :r 2)</code></th><td>To a point, around a circle of this radius, the short way. In 2D only. A positive radius turns right on the way, a negative one left.</td></tr>
+<tr><th scope="row"><code>(arc [1 3] :through [0 4])</code></th><td>To a point by way of another. Works in 3D too.</td></tr>
+<tr><th scope="row"><code>(bezier [0 1] [1 1] [1 0])</code></th><td>A Bézier curve: one or two control points, then the end.</td></tr>
+</tbody></table><p>Curves are cut into short lines when the file is read, and every line costs time. <code>(path :tolerance 0.01 …)</code> sets how far they may be off the curve. Unless given, that is 0.0005 of the path’s size.</p><p><code>populate</code> takes a profile along a 2D path and a solid along a 3D one. The copy’s x follows the path. In 2D, y points to the left of the way. In 3D, y stays as near to <code>:up</code> as it can, <code>[0 1 0]</code> unless given. An open path has copies on both ends. Each copy costs a whole copy, at most 4,096, except in a straight row without overlap, which costs two.</p></section>
 <section id="conversions"><h2>Conversions</h2>
 <p>A conversion returns geometry of a different type from its input.</p>
 <table aria-label="Conversions"><thead><tr><th scope="col">Conversion</th><th scope="col">Input type</th><th scope="col">Output type</th><th scope="col">Effect</th></tr></thead><tbody>
 <tr><th scope="row"><code>(extrude 2 p)</code></th><td>Profile</td><td>Solid</td><td>Extend an XY profile along Z from −1 to +1.</td></tr>
 <tr><th scope="row"><code>(extrude 2 :axis [0 1 0] p)</code></th><td>Profile</td><td>Solid</td><td>Along another direction. Along Y the profile is a floor plan, its y along Z. Along X it stands upright, its x along Z.</td></tr>
 <tr><th scope="row"><code>(extrude :from [0 0 0] :to [1 2 0] p)</code></th><td>Profile</td><td>Solid</td><td>From one point to another, with the profile’s x level.</td></tr>
+<tr><th scope="row"><code>(extrude 4 :taper 0.3 p)</code></th><td>Profile</td><td>Solid</td><td>End at 0.3 of the full size, scaled around the profile’s origin. The far end is the one along <code>:axis</code> or at <code>:to</code>, or else +Z. 0 ends in a point, more than 1 widens.</td></tr>
 <tr><th scope="row"><code>(sweep [[0 0 0] [2 0 0] [2 0 2]] p)</code></th><td>Profile</td><td>Solid</td><td>Along a path of points, with mitred corners and flat ends. The profile’s x starts out level. End at the first point to close the path; a closed path should lie flat.</td></tr>
 <tr><th scope="row"><code>(revolve p)</code></th><td>Profile</td><td>Solid</td><td>Spin around Y. The profile receives radius and height.</td></tr>
 </tbody></table><p><code>p</code> is an XY profile. To make a filled body of revolution, extend the profile slightly across the axis.</p></section>

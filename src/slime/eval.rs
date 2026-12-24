@@ -1,3 +1,4 @@
+use super::curve::{self, Bend, Many, Segment};
 use super::params::{apply, positive, random, Parameter};
 use super::syntax::{Expr, Form};
 use super::*;
@@ -10,7 +11,35 @@ enum Value {
     List(Rc<Vec<Value>>),
     Shape(Shape),
     Material(Rc<Material>),
+    /// A piece of a path, which only `path` can use.
+    Segment(Rc<Segment>),
+    HalfSpace(HalfSpace),
 }
+
+/// Everything on the side of a plane that the normal points to. It has no
+/// size, so it becomes a box when it is known what it cuts.
+#[derive(Clone, Copy)]
+struct HalfSpace {
+    dim: u8,
+    at: [f32; 3],
+    normal: [f32; 3],
+}
+
+/// What a half-space does to a shape.
+enum Cut {
+    /// All of the shape is in it.
+    Whole,
+    /// None of the shape is.
+    Nothing,
+    /// This box does the same to the shape as the half-space.
+    Box(Shape),
+}
+
+enum Operand {
+    Shape(Shape),
+    HalfSpace(HalfSpace),
+}
+
 impl Value {
     fn num(x: f32) -> Self {
         Self::Num(x)
@@ -33,6 +62,10 @@ impl Value {
         } else {
             Err("expected a vector or list".into())
         }
+    }
+    /// Numbers, as many as there are.
+    fn numbers(&self) -> Result<Vec<f32>> {
+        self.items()?.iter().map(Value::scalar).collect()
     }
     fn vector(&self, n: usize) -> Result<Vec<f32>> {
         let v = self.items()?;
@@ -141,6 +174,11 @@ pub(super) const BUILT_IN: &[&str] = &[
     "vec2",
     "vec3",
     "range",
+    "nth",
+    "path",
+    "line",
+    "arc",
+    "bezier",
     "sphere",
     "circle",
     "box",
@@ -168,6 +206,10 @@ pub(super) const BUILT_IN: &[&str] = &[
     "array",
     "ring",
     "mirror",
+    "elongate",
+    "look-at",
+    "half-space",
+    "populate",
 ];
 
 fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
@@ -197,6 +239,142 @@ fn from_z(way: [f32; 3]) -> [f32; 3] {
         return [std::f32::consts::FRAC_PI_2, 0.0, 0.0];
     }
     [(-way[1]).atan2(level), way[0].atan2(way[2]), 0.0]
+}
+
+/// The angles that turn a front, -z, toward `way` and keep y up. Straight up
+/// and straight down, x stays.
+fn from_front(way: [f32; 3]) -> [f32; 3] {
+    let level = way[0].hypot(way[2]);
+    let turn = if level < 1e-6 {
+        0.0
+    } else {
+        (-way[0]).atan2(-way[2])
+    };
+    [way[1].atan2(level), turn, 0.0]
+}
+
+/// Pulls a shape apart at the origin by these half lengths. What was at the
+/// origin fills the gap.
+fn elongated(shape: Shape, half: [f32; 3]) -> Result<Shape> {
+    if half == [0.0; 3] {
+        return Ok(shape);
+    }
+    Node::new(
+        shape.dim,
+        shape.radius + distance(half, [0.0; 3]),
+        Kind::Transform(instruction(ELONGATE, &half), shape),
+    )
+}
+
+/// A shape in a row: how far apart the copies are, and where the shape
+/// starts and ends along the row.
+struct Row {
+    count: f32,
+    step: [f32; 3],
+    apart: f32,
+    low: f32,
+    high: f32,
+}
+
+impl Row {
+    fn new(count: f32, step: [f32; 3], s: &Shape) -> Self {
+        let apart = distance(step, [0.0; 3]);
+        let [low, high] = s.bound.along(step.map(|x| x / apart));
+        Self {
+            count,
+            step,
+            apart,
+            low,
+            high,
+        }
+    }
+    /// The interpreter looks at two copies only, which finds the nearest
+    /// surface as long as no copy reaches into the next.
+    fn overlaps(&self) -> bool {
+        self.high - self.low > self.apart * 1.0001
+    }
+    fn of(&self, s: Shape) -> Result<Shape> {
+        let middle = (self.low + self.high) / 2.0 / self.apart;
+        let reach = s.radius + (self.count - 1.0) * self.apart;
+        let fold = instruction(ARRAY, &[self.count, 0.0, middle]);
+        Node::new(
+            s.dim,
+            reach,
+            Kind::Copies(vec![fold, instruction(STEP, &self.step)], s),
+        )
+    }
+}
+
+impl HalfSpace {
+    /// The half-space as a box around the part of a shape that is in it.
+    fn cut(&self, shape: &Shape) -> Result<Cut> {
+        if self.dim != shape.dim {
+            return Err(
+                "a half-space for a solid has a :normal [x y z], and one for a profile [x y]"
+                    .into(),
+            );
+        }
+        let dim = self.dim as usize;
+        let n = self.normal;
+        // The box stays on the shape's own axes when the plane does.
+        let straight = n.iter().filter(|x| **x != 0.0).count() == 1;
+        let angles = match (straight, dim) {
+            (true, _) => [0.0; 3],
+            (_, 2) => [0.0, 0.0, (-n[0]).atan2(n[1])],
+            _ => from_y(n),
+        };
+        let unit = |i: usize| [0, 1, 2].map(|j| (i == j) as u8 as f32);
+        let axes = [0, 1, 2].map(|i| bounds::rotated(unit(i), angles));
+        let ends = [0, 1, 2].map(|i| {
+            if i < dim {
+                shape
+                    .bound
+                    .along(axes[i].map(|x| if x.abs() < 1e-7 { 0.0 } else { x }))
+            } else {
+                [0.0; 2]
+            }
+        });
+        // The axis across the plane, and whether the kept side is up it.
+        let across = if straight {
+            (0..3).find(|i| n[*i] != 0.0).unwrap()
+        } else {
+            1
+        };
+        let up = curve::dot(axes[across], n) > 0.0;
+        let plane = curve::dot(self.at, axes[across]);
+        let [low, high] = ends[across];
+        let near = 1e-5 * (high - low);
+        let (inside, outside) = if up {
+            (low >= plane - near, high <= plane + near)
+        } else {
+            (high <= plane + near, low >= plane - near)
+        };
+        if inside {
+            return Ok(Cut::Whole);
+        }
+        if outside {
+            return Ok(Cut::Nothing);
+        }
+        // Its other faces stay clear of the shape, so that only the plane
+        // makes a surface.
+        let clear = 0.01
+            * ends
+                .iter()
+                .map(|[low, high]| high - low)
+                .fold(0.0, f32::max);
+        let mut ends = ends.map(|[low, high]| [low - clear, high + clear]);
+        ends[across][!up as usize] = plane;
+        let half = ends.map(|[low, high]| (high - low) / 2.0);
+        let mut at = [0.0; 3];
+        for i in 0..dim {
+            let middle = (ends[i][0] + ends[i][1]) / 2.0;
+            at = [0, 1, 2].map(|k| at[k] + middle * axes[i][k]);
+        }
+        let op = if dim == 3 { BOX } else { RECTANGLE };
+        let radius = half[..dim].iter().fold(0.0f32, |sum, x| sum.hypot(*x));
+        let part = Node::new(self.dim, radius, Kind::Leaf(instruction(op, &half[..dim])))?;
+        Ok(Cut::Box(placed(part, angles, at)?))
+    }
 }
 
 /// Turns a shape around the origin and then moves it.
@@ -461,7 +639,7 @@ impl<'a> Eval<'a> {
             }
             for pair in pairs.as_chunks::<2>().0 {
                 let value = self.eval(&pair[1], &local)?;
-                local.insert(pair[0].name()?.into(), value);
+                located(pair[0].line, bind(&pair[0], &value, &mut local))?;
             }
             return self.eval(body, &local);
         }
@@ -519,6 +697,10 @@ impl<'a> Eval<'a> {
             "+" | "-" | "*" | "/" | "min" | "max" | "sqrt" | "abs" | "sin" | "cos" | "dot"
             | "length" | "normalize" | "cross" | "vec2" | "vec3" | "range" | "mod" | "floor"
             | "<" | ">" | "<=" | ">=" | "=" | "randf" | "randn" => self.numeric(name, &mut args)?,
+            "nth" => nth(&mut args)?,
+            "path" => self.path(&mut args)?,
+            "line" | "arc" | "bezier" => Value::Segment(Rc::new(segment(name, &mut args)?)),
+            "half-space" => Value::HalfSpace(half_space(&mut args)?),
             "material" => Value::Material(Rc::new(material(&mut args)?)),
             _ => Value::Shape(self.geometry(name, &mut args)?),
         };
@@ -537,18 +719,21 @@ impl<'a> Eval<'a> {
             out.push(self.eval(body, env)?);
             return Ok(());
         }
-        let name = pairs[0].name()?;
+        let mut names = Vec::new();
+        located(pairs[0].line, bound_names(&pairs[0], &mut names))?;
         let seq = self.eval(&pairs[1], env)?;
-        let old = env.get(name).cloned();
+        let old: Vec<_> = names.iter().map(|name| env.get(*name).cloned()).collect();
         for item in seq.items()? {
             self.tick(1)?;
-            env.insert(name.into(), item.clone());
+            located(pairs[0].line, bind(&pairs[0], item, env))?;
             self.expand(&pairs[2..], body, env, out)?;
         }
-        if let Some(v) = old {
-            env.insert(name.into(), v);
-        } else {
-            env.remove(name);
+        for (name, old) in names.into_iter().zip(old) {
+            if let Some(v) = old {
+                env.insert(name.into(), v);
+            } else {
+                env.remove(name);
+            }
         }
         Ok(())
     }
@@ -674,11 +859,21 @@ impl<'a> Eval<'a> {
         }
     }
 
-    // Visit collections without recursing on shared or deeply nested lists.
     fn collect_shapes(
         &mut self,
         values: impl DoubleEndedIterator<Item = Value>,
     ) -> Result<Vec<Shape>> {
+        let shape = |operand| match operand {
+            Operand::Shape(s) => Ok(s),
+            Operand::HalfSpace(_) => {
+                Err("a half-space only goes inside intersection or difference, by itself".into())
+            }
+        };
+        self.collect(values)?.into_iter().map(shape).collect()
+    }
+
+    // Visit collections without recursing on shared or deeply nested lists.
+    fn collect(&mut self, values: impl DoubleEndedIterator<Item = Value>) -> Result<Vec<Operand>> {
         let mut shapes = Vec::new();
         let mut pending: Vec<_> = values.rev().collect();
         while let Some(value) = pending.pop() {
@@ -687,11 +882,152 @@ impl<'a> Eval<'a> {
                     self.tick(items.len())?;
                     pending.extend(items.iter().rev().cloned());
                 }
-                Value::Shape(s) => shapes.push(s),
+                Value::Shape(s) => shapes.push(Operand::Shape(s)),
+                Value::HalfSpace(h) => shapes.push(Operand::HalfSpace(h)),
                 _ => return Err("expected a shape or a list of shapes".into()),
             }
         }
         Ok(shapes)
+    }
+
+    /// The operands of an intersection or a difference, each half-space as a
+    /// box. One that changes nothing is left out, and then the second value is
+    /// true.
+    fn cut_shapes(
+        &mut self,
+        opcode: u32,
+        values: impl DoubleEndedIterator<Item = Value>,
+    ) -> Result<(Vec<Shape>, bool)> {
+        let operands = self.collect(values)?;
+        let mut shapes = operands.iter().filter_map(|operand| match operand {
+            Operand::Shape(s) => Some(s),
+            Operand::HalfSpace(_) => None,
+        });
+        let whole = if opcode == DIFFERENCE {
+            if let Some(Operand::HalfSpace(_)) = operands.first() {
+                return Err("difference cannot cut from a half-space".into());
+            }
+            shapes.next()
+        } else {
+            // The result is inside every shape, so any will do.
+            shapes.min_by(|a, b| a.bound.size(a.dim).total_cmp(&b.bound.size(b.dim)))
+        };
+        let whole = whole.cloned();
+        let mut out = Vec::new();
+        let mut idle = false;
+        for operand in operands {
+            let half = match operand {
+                Operand::Shape(s) => {
+                    out.push(s);
+                    continue;
+                }
+                Operand::HalfSpace(half) => half,
+            };
+            let whole = whole.as_ref().ok_or("a half-space needs a shape to cut")?;
+            match (half.cut(whole)?, opcode) {
+                (Cut::Box(part), _) => out.push(part),
+                (Cut::Whole, INTERSECTION) | (Cut::Nothing, DIFFERENCE) => idle = true,
+                _ => return Err("the half-space leaves nothing of the shape".into()),
+            }
+        }
+        Ok((out, idle))
+    }
+
+    /// (path start segment ...): the points of a line, in as many dimensions
+    /// as the start has.
+    fn path(&mut self, a: &mut Args) -> Result<Value> {
+        let tolerance = match a.option("tolerance") {
+            Some(x) => {
+                let x = x.scalar()?;
+                positive(x, "tolerance")?;
+                Some(x)
+            }
+            None => None,
+        };
+        let start = a.need("start")?.numbers()?;
+        if !(2..=3).contains(&start.len()) {
+            return Err("a path starts at a point, [x y] or [x y z]".into());
+        }
+        let mut segments = Vec::new();
+        let mut pending: Vec<_> = a.pos.drain(..).rev().collect();
+        while let Some(value) = pending.pop() {
+            match value {
+                Value::Segment(segment) => segments.push(segment),
+                Value::List(items) => {
+                    self.tick(items.len())?;
+                    pending.extend(items.iter().rev().cloned());
+                }
+                _ => {
+                    return Err(
+                        "after its start, a path takes line, arc and bezier, as in (line [1 0])"
+                            .into(),
+                    )
+                }
+            }
+        }
+        let points = curve::flatten(&start, &segments, tolerance)?;
+        self.tick(points.len())?;
+        let point = |p: Vec<f32>| Value::list(p.into_iter().map(Value::Num).collect());
+        Ok(Value::list(points.into_iter().map(point).collect()))
+    }
+
+    /// Copies of a shape at equal distances along a path, turned to it.
+    fn populate(&mut self, a: &mut Args) -> Result<Shape> {
+        let many = match (a.option("count"), a.option("spacing")) {
+            (Some(count), None) => {
+                let count = count.scalar()?.floor();
+                if !(1.0..=curve::MAX_COPIES as f32).contains(&count) {
+                    return Err(format!(
+                        "populate needs a count from 1 to {}, not {count}",
+                        curve::MAX_COPIES
+                    ));
+                }
+                Many::Count(count as usize)
+            }
+            (None, Some(apart)) => {
+                let apart = apart.scalar()?;
+                positive(apart, "spacing")?;
+                Many::Spacing(apart)
+            }
+            _ => return Err("populate needs either :count or :spacing".into()),
+        };
+        let up = a.option("up");
+        let s = self.shape(a, "shape")?;
+        let points = line(&a.need("path|points")?, s.dim as usize)?;
+        let up = match up {
+            Some(_) if s.dim == 2 => return Err(":up is for solids along a 3D path".into()),
+            Some(up) => direction(&up, 3)?,
+            None => [0.0, 1.0, 0.0],
+        };
+        let places = curve::places(&points, many)?;
+        let mut before = None;
+        let mut turned = Vec::new();
+        for (at, way) in places {
+            let angles = if s.dim == 2 {
+                [0.0, 0.0, way[1].atan2(way[0])]
+            } else {
+                let y = curve::upright(way, up, before);
+                before = Some(y);
+                curve::angles(way, y)
+            };
+            turned.push((at, angles));
+        }
+        // In a straight row that leaves room, two copies do for all.
+        if points.len() == 2 && turned.len() > 2 {
+            let (first, angles) = turned[0];
+            let gaps = (turned.len() - 1) as f32;
+            let step = [0, 1, 2].map(|i| (points[1][i] - points[0][i]) / gaps);
+            let one = placed(s.clone(), angles, [0.0; 3])?;
+            let row = Row::new(turned.len() as f32, step, &one);
+            if !row.overlaps() {
+                return placed(row.of(one)?, [0.0; 3], first);
+            }
+        }
+        self.tick(turned.len())?;
+        let copies = turned
+            .into_iter()
+            .map(|(at, angles)| placed(s.clone(), angles, at));
+        fold(UNION, 0.0, copies.collect::<Result<_>>()?)
     }
 
     /// One shape. The shapes in a list become their hard union.
@@ -762,36 +1098,54 @@ impl<'a> Eval<'a> {
     fn extrude(&mut self, a: &mut Args) -> Result<Shape> {
         let between = a.between()?;
         let axis = a.option("axis");
-        let (height, angles, at) = match between {
+        let taper = match a.option("taper") {
+            Some(x) => x.scalar()?,
+            None => 1.0,
+        };
+        if taper < 0.0 {
+            return Err("a taper cannot be negative. 0 ends in a point".into());
+        }
+        let (height, angles, at, way) = match between {
             Some(_) if axis.is_some() => {
                 return Err("extrude takes :axis or :from and :to, not both".into())
             }
             Some([from, to]) => {
                 let way = [0, 1, 2].map(|i| to[i] - from[i]);
                 let middle = [0, 1, 2].map(|i| (from[i] + to[i]) / 2.0);
-                (distance(from, to), from_z(way), middle)
+                (distance(from, to), from_z(way), middle, way)
             }
             None => {
                 let height = a.need("height")?.scalar()?;
                 positive(height, "extrude")?;
                 // A solid lies the same way along an axis and against it.
                 // This way round, a profile along x has its x along z.
-                let angles = match axis {
+                let (angles, way) = match axis {
                     Some(axis) => {
                         let way = direction(&axis, 3)?;
-                        from_z(if way[2] <= 0.0 { way.map(|x| -x) } else { way })
+                        let turned = if way[2] <= 0.0 { way.map(|x| -x) } else { way };
+                        (from_z(turned), way)
                     }
-                    None => [0.0; 3],
+                    None => ([0.0; 3], [0.0, 0.0, 1.0]),
                 };
-                (height, angles, [0.0; 3])
+                (height, angles, [0.0; 3], way)
             }
         };
         let s = self.shape(a, "shape|profile")?;
         if s.dim != 2 {
             return Err("extrude needs a 2D profile".into());
         }
-        let radius = s.radius.hypot(height * 0.5);
-        let solid = Node::new(3, radius, Kind::Extrude(instruction(SLAB, &[height]), s))?;
+        let radius = (s.radius * taper.max(1.0)).hypot(height * 0.5);
+        let slab = if taper == 1.0 {
+            instruction(SLAB, &[height])
+        } else {
+            // The far end is where the solid goes, whichever way its z lies.
+            // Even a point keeps some width, to divide by.
+            let taper = taper.max(1e-3);
+            let far = curve::dot(bounds::rotated([0.0, 0.0, 1.0], angles), way);
+            let gained = (taper - 1.0) / height * far.signum();
+            instruction(SLAB, &[height, gained, (1.0 + taper) / 2.0])
+        };
+        let solid = Node::new(3, radius, Kind::Extrude(slab, s))?;
         placed(solid, angles, at)
     }
 
@@ -803,25 +1157,21 @@ impl<'a> Eval<'a> {
                 positive(r, "radius")?;
                 let (height, between) = a.height()?;
                 let mut half = height * 0.5;
-                let op = if name == "capsule" {
+                // A capsule is a sphere pulled long.
+                let round = name == "capsule";
+                if round {
                     // The height counts the round ends, but :from and :to
                     // are the points that they are around.
                     if between.is_none() {
                         half = (half - r).max(0.0);
                     }
-                    CAPSULE
-                } else {
-                    CYLINDER
-                };
-                let radius = if op == CAPSULE {
-                    half + r
-                } else {
-                    half.hypot(r)
-                };
-                upright(
-                    Node::new(3, radius, Kind::Leaf(instruction(op, &[r, half])))?,
-                    between,
-                )
+                    // Then its texture goes on up the wall.
+                    let wall = (half > 0.0) as u8 as f32;
+                    let ball = Node::new(3, r, Kind::Leaf(instruction(SPHERE, &[r, wall])))?;
+                    return upright(elongated(ball, [0.0, half, 0.0])?, between);
+                }
+                let wall = Kind::Leaf(instruction(CYLINDER, &[r, half]));
+                upright(Node::new(3, half.hypot(r), wall)?, between)
             }
             "cone" => {
                 let r = a.option("r|radius").unwrap_or(Value::num(0.5)).scalar()?;
@@ -904,6 +1254,27 @@ impl<'a> Eval<'a> {
                 }
             }
             "extrude" => self.extrude(a),
+            "populate" => self.populate(a),
+            "elongate" => {
+                let by = a.need("by")?;
+                let s = self.shape(a, "shape")?;
+                let mut half = [0.0; 3];
+                for (half, by) in half.iter_mut().zip(by.vector(s.dim as usize)?) {
+                    if by < 0.0 {
+                        return Err("elongate takes lengths, which cannot be negative".into());
+                    }
+                    *half = by / 2.0;
+                }
+                elongated(s, half)
+            }
+            "look-at" => {
+                let way = direction(&a.need("direction")?, 3)?;
+                let s = self.shape(a, "shape")?;
+                if s.dim != 3 {
+                    return Err("look-at needs a solid. Turn a profile with rotate".into());
+                }
+                placed(s, from_front(way), [0.0; 3])
+            }
             "sphere" | "circle" => {
                 let (dim, op) = if name == "sphere" {
                     (3, SPHERE)
@@ -987,7 +1358,14 @@ impl<'a> Eval<'a> {
                     let first = self.solid(first)?;
                     operands.push_front(Value::Shape(first));
                 }
-                let shapes = self.collect_shapes(operands.into_iter())?;
+                let (shapes, idle) = if matches!(opcode, INTERSECTION | DIFFERENCE) {
+                    self.cut_shapes(opcode, operands.into_iter())?
+                } else {
+                    (self.collect_shapes(operands.into_iter())?, false)
+                };
+                if idle && shapes.len() == 1 {
+                    return Ok(shapes.into_iter().next().unwrap());
+                }
                 if shapes.is_empty() {
                     return Err(format!("{name} needs at least one shape"));
                 }
@@ -1100,33 +1478,17 @@ impl<'a> Eval<'a> {
                 }
                 let mut step = [0.0; 3];
                 step[..s.dim as usize].copy_from_slice(&axis.vector(s.dim as usize)?);
-                let apart = step.iter().fold(0.0_f32, |sum, x| sum.hypot(*x));
-                positive(apart, "the length of the axis")?;
-                // Where the shape starts and ends along the axis. A profile's
-                // box is endless along z, where its step is zero.
-                let along = s.bound.corners().map(|c| {
-                    let reach = |i: usize| if step[i] == 0.0 { 0.0 } else { c[i] * step[i] };
-                    (reach(0) + reach(1) + reach(2)) / apart
-                });
-                let low = along.iter().copied().fold(f32::MAX, f32::min);
-                let high = along.iter().copied().fold(f32::MIN, f32::max);
-                // The interpreter looks at two copies only, which finds the
-                // nearest surface as long as no copy reaches into the next.
-                if high - low > apart * 1.0001 {
+                positive(distance(step, [0.0; 3]), "the length of the axis")?;
+                let row = Row::new(count, step, &s);
+                if row.overlaps() {
                     return Err(format!(
                         "the copies of the array overlap: the shape is {} long along the axis \
-                         and the copies are {apart} apart",
-                        high - low
+                         and the copies are {} apart",
+                        row.high - row.low,
+                        row.apart
                     ));
                 }
-                let middle = (low + high) / 2.0 / apart;
-                let reach = s.radius + (count - 1.0) * apart;
-                let fold = instruction(ARRAY, &[count, 0.0, middle]);
-                Node::new(
-                    s.dim,
-                    reach,
-                    Kind::Copies(vec![fold, instruction(STEP, &step)], s),
-                )
+                row.of(s)
             }
             "revolve" => {
                 let profile = self.shape(a, "profile")?;
@@ -1148,6 +1510,100 @@ impl<'a> Eval<'a> {
             _ => Err(format!("unknown function '{name}'")),
         }
     }
+}
+
+/// The names that a binding gives values to: one name, or a vector of
+/// bindings for the items of a list.
+fn bound_names<'f>(target: &'f Form, out: &mut Vec<&'f str>) -> Result<()> {
+    let Expr::Vector(items) = &target.expr else {
+        out.push(target.name()?);
+        return Ok(());
+    };
+    if items.is_empty() {
+        return Err("expected names to unpack into".into());
+    }
+    items.iter().try_for_each(|item| bound_names(item, out))
+}
+
+fn bind(target: &Form, value: &Value, env: &mut Env) -> Result<()> {
+    let Expr::Vector(names) = &target.expr else {
+        env.insert(target.name()?.into(), value.clone());
+        return Ok(());
+    };
+    let Value::List(items) = value else {
+        return Err(format!(
+            "expected a list of {} items to unpack",
+            names.len()
+        ));
+    };
+    if items.len() != names.len() {
+        return Err(format!(
+            "cannot unpack a list of {} items into {} names",
+            items.len(),
+            names.len()
+        ));
+    }
+    let mut pairs = names.iter().zip(items.iter());
+    pairs.try_for_each(|(name, item)| bind(name, item, env))
+}
+
+/// (nth list index), from 0. An item can be anything.
+fn nth(a: &mut Args) -> Result<Value> {
+    let list = a.need("list")?;
+    let index = a.need("index")?.scalar()?;
+    let items = list.items()?;
+    if index.fract() != 0.0 || index < 0.0 || index >= items.len() as f32 {
+        return Err(format!(
+            "nth has no item {index} in a list of {}. The first is 0",
+            items.len()
+        ));
+    }
+    Ok(items[index as usize].clone())
+}
+
+fn segment(name: &str, a: &mut Args) -> Result<Segment> {
+    if name == "arc" {
+        let bend = match (a.option("r|radius"), a.option("through")) {
+            (Some(r), None) => {
+                let r = r.scalar()?;
+                positive(r.abs(), "the size of the radius")?;
+                Bend::Radius(r)
+            }
+            (None, Some(middle)) => Bend::Through(middle.numbers()?),
+            _ => return Err("arc needs either :r or :through".into()),
+        };
+        let end = a.need("end")?.numbers()?;
+        if end.len() == 3 && matches!(bend, Bend::Radius(_)) {
+            return Err("an arc in 3D needs :through, a point on the way".into());
+        }
+        return Ok(Segment::Arc { end, bend });
+    }
+    let points = a.pos.drain(..).map(|p| p.numbers());
+    let points = points.collect::<Result<Vec<_>>>()?;
+    match (name, points.len()) {
+        ("line", 1..) => Ok(Segment::Line(points)),
+        ("line", _) => Err("line needs a point to go to".into()),
+        (_, 2 | 3) => Ok(Segment::Bezier(points)),
+        _ => Err("bezier needs one or two control points, and then the end".into()),
+    }
+}
+
+fn half_space(a: &mut Args) -> Result<HalfSpace> {
+    let at = a.option("at");
+    let normal = a.need("normal")?;
+    let dim = normal.items()?.len();
+    if !(2..=3).contains(&dim) {
+        return Err("the normal of a half-space is [x y z], or [x y] for a profile".into());
+    }
+    let mut from = [0.0; 3];
+    if let Some(at) = at {
+        from[..dim].copy_from_slice(&at.vector(dim)?);
+    }
+    Ok(HalfSpace {
+        dim: dim as u8,
+        at: from,
+        normal: direction(&normal, dim as u8)?,
+    })
 }
 
 /// Combines shapes of one kind, at least one. `k` is the width of a smooth

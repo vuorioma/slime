@@ -26,6 +26,7 @@ fn surface_within(world: vec3f, limit: f32) -> Surface { // uv
     var places: array<vec3f, STACK_SIZE>; // uv
     var paints: array<mat2x4f, STACK_SIZE>; // uv
     var around = 0.0; // uv
+    var stretched = 0.0; // uv
     var sp = 0u;
     var sd = 1u;
     distances[0] = limit;
@@ -44,9 +45,10 @@ fn surface_within(world: vec3f, limit: f32) -> Surface { // uv
                 paints[sd] = NO_PAINT; // uv
                 sd++;
             }
-            case 3u: { // SPHERE: radius
+            case 3u: { // SPHERE: radius, and 1 in a capsule, whose wall goes on in v
                 distances[sd] = length(p) - args.x;
                 places[sd] = sphere_uv(p, args.x); // uv
+                places[sd].y += args.y * stretched; // uv
                 paints[sd] = NO_PAINT; // uv
                 sd++;
             }
@@ -111,14 +113,25 @@ fn surface_within(world: vec3f, limit: f32) -> Surface { // uv
                 sd++;
                 pc += inst.y;
             }
-            case 19u: { // SLAB
+            case 19u: { // SLAB: height. For a taper, the width per unit of z and at z = 0.
                 distances[sd] = abs(p.z) - 0.5 * args.x;
                 places[sd] = p; // uv
                 paints[sd] = NO_PAINT; // uv
                 sd++;
+                if args.z > 0.0 {
+                    let wide = args.z + args.y * clamp(p.z, -0.5 * args.x, 0.5 * args.x);
+                    p = vec3f(p.xy / wide, p.z);
+                }
             }
-            case 20u: { // EXTRUDE
+            case 20u: { // EXTRUDE. For a taper, what the slant takes off, then the widths of its SLAB.
                 sd--;
+                if args.z > 0.0 {
+                    // The SLAB left how far the sample is beyond half its height.
+                    let half = abs(p.z) - distances[sd - 1u];
+                    let wide = args.z + args.y * clamp(p.z, -half, half);
+                    distances[sd] *= wide * args.x;
+                    places[sd].x *= wide; // uv
+                }
                 places[sd - 1u] = extrude_uv(places[sd - 1u], places[sd].x, distances[sd - 1u], distances[sd]); // uv
                 distances[sd - 1u] = corner(vec2f(distances[sd - 1u], distances[sd]));
             }
@@ -174,11 +187,9 @@ fn surface_within(world: vec3f, limit: f32) -> Surface { // uv
                 paints[sd] = NO_PAINT; // uv
                 sd++;
             }
-            case 33u: { // CAPSULE: radius, half length between the ends' centres
-                distances[sd] = length(vec3f(p.x, p.y - clamp(p.y, -args.y, args.y), p.z)) - args.x;
-                places[sd] = capsule_uv(p, args.x, args.y); // uv
-                paints[sd] = NO_PAINT; // uv
-                sd++;
+            case 33u: { // ELONGATE: half lengths
+                stretched = clamp(p.y, -args.y, args.y); // uv
+                p -= clamp(p, -args, args);
             }
             case 34u: { // STROKE: count, half width. Then the vertex records.
                 let line = stroke(p.xy, pc + 1u, inst.y);

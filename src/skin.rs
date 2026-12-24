@@ -1,6 +1,7 @@
 //! Bakes the materials of a mesh into the textures that an export carries, on
 //! the places that the atlas gives its parts.
 use crate::atlas::{Atlas, Object};
+use crate::mesh::Mesh;
 use crate::slime::{Color, Program};
 use crate::texture::Image;
 
@@ -169,11 +170,72 @@ fn png(pixels: &[[u8; 4]], [width, height]: [u32; 2]) -> Result<Vec<u8>, String>
 
 /// The textures of an export, as PNG files.
 pub struct Skin {
+    /// Of the textures that something is baked into.
     pub size: [u32; 2],
-    /// The colour, darkened by the occlusion.
-    pub colour: Vec<u8>,
-    /// Roughness in green and metalness in blue, as glTF has them.
-    pub finish: Vec<u8>,
+    pub textures: Textures,
+}
+
+pub enum Textures {
+    /// One look for the whole model.
+    Baked {
+        /// The colour, darkened by the occlusion.
+        colour: Vec<u8>,
+        /// Roughness in green and metalness in blue, as glTF has them.
+        finish: Vec<u8>,
+    },
+    /// The materials as the file has them, whose images tile. Only the
+    /// occlusion is baked.
+    Tiled {
+        open: Vec<u8>,
+        images: Vec<Vec<u8>>,
+        looks: Vec<Look>,
+    },
+}
+
+/// One material of the model.
+pub struct Look {
+    /// Its number in the program.
+    pub material: usize,
+    /// As light. White where there is an image.
+    pub colour: Rgb,
+    /// Its place in the list of images.
+    pub image: Option<usize>,
+    pub roughness: f32,
+    pub metallic: f32,
+    /// How many units wide and high the image is.
+    pub scale: f32,
+}
+
+/// The material that weighs most on a triangle.
+pub fn heaviest(mesh: &Mesh, triangle: &[u32; 3]) -> usize {
+    let mut all: Vec<(usize, f32)> = Vec::new();
+    for paint in triangle.iter().filter_map(|i| mesh.paints.get(*i as usize)) {
+        for k in 0..4 {
+            let (material, weight) = (paint[k] as usize, paint[4 + k]);
+            match all.iter_mut().find(|(known, _)| *known == material) {
+                Some(entry) => entry.1 += weight,
+                None => all.push((material, weight)),
+            }
+        }
+    }
+    let most = all.into_iter().filter(|(_, weight)| *weight > 0.0);
+    most.max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)))
+        .map_or(0, |(material, _)| material)
+}
+
+/// An image with its colours changed, as a PNG file.
+fn graded(image: &Image, grade: &Grade) -> Result<Vec<u8>, String> {
+    let mut pixels = image.rgba.as_chunks::<4>().0.to_vec();
+    if [grade.contrast, grade.saturation, grade.brightness] != [1.0; 3] {
+        for p in &mut pixels {
+            let light = [p[0], p[1], p[2]].map(|x| decoded(x as f32 / 255.0));
+            let [r, g, b] = grade
+                .colour(light)
+                .map(|x| (encoded(x) * 255.0).round() as u8);
+            *p = [r, g, b, p[3]];
+        }
+    }
+    png(&pixels, [image.width, image.height])
 }
 
 /// What the materials come to at a texel: the colour as light, roughness
@@ -275,8 +337,80 @@ impl Skin {
         fill(&mut finish, width, height);
         Ok(Self {
             size: atlas.size,
-            colour: png(&colour, atlas.size)?,
-            finish: png(&finish, atlas.size)?,
+            textures: Textures::Baked {
+                colour: png(&colour, atlas.size)?,
+                finish: png(&finish, atlas.size)?,
+            },
+        })
+    }
+
+    /// The same with the images of the materials at their own size, for
+    /// surfaces that stay sharp up close. A triangle has one material, so a
+    /// blend of two becomes an edge.
+    pub fn tiled(
+        program: &Program,
+        atlas: &Atlas,
+        open: &[u8],
+        grade: Grade,
+    ) -> Result<Self, String> {
+        let width = atlas.size[0] as usize;
+        let mut baked = vec![[0u8; 4]; width * atlas.size[1] as usize];
+        let mut used = std::collections::BTreeSet::new();
+        for object in &atlas.objects {
+            let triangles = object.mesh.indices.as_chunks::<3>().0;
+            used.extend(triangles.iter().map(|t| heaviest(&object.mesh, t)));
+            let Some([left, top]) = object.blocks.first() else {
+                continue;
+            };
+            for texel in &object.texels {
+                let at = (top + texel.at[1]) as usize * width + (left + texel.at[0]) as usize;
+                let light = (open[at] as f32 / 255.0).powf(grade.occlusion);
+                let light = (light * 255.0).round() as u8;
+                baked[at] = [light, light, light, 255];
+            }
+        }
+        fill(&mut baked, width, atlas.size[1] as usize);
+
+        let (mut files, mut images, mut looks) = (Vec::new(), Vec::new(), Vec::new());
+        for number in used {
+            let Some(material) = program.materials.get(number) else {
+                continue;
+            };
+            let image = program.images.get(number).and_then(Option::as_ref);
+            let place = match (&material.color, image) {
+                (Color::Texture(path), Some(image)) => {
+                    // Materials that share an image share it here too.
+                    let known = files.iter().position(|file| file == path);
+                    Some(match known {
+                        Some(place) => place,
+                        None => {
+                            files.push(path.clone());
+                            images.push(graded(image, &grade)?);
+                            images.len() - 1
+                        }
+                    })
+                }
+                _ => None,
+            };
+            looks.push(Look {
+                material: number,
+                colour: match material.color {
+                    Color::Rgb(rgb) => grade.colour(rgb).map(|x| x.clamp(0.0, 1.0)),
+                    Color::Texture(_) => [1.0; 3],
+                },
+                image: place,
+                roughness: material.roughness.clamp(0.0, 1.0),
+                metallic: material.metallic.clamp(0.0, 1.0),
+                scale: material.scale,
+            });
+        }
+        Ok(Self {
+            size: atlas.size,
+            textures: Textures::Tiled {
+                open: png(&baked, atlas.size)?,
+                images,
+                looks,
+            },
         })
     }
 }

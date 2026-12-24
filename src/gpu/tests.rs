@@ -250,6 +250,18 @@ fn texture_coordinates_follow_the_primitives() {
         ("(box :size 1.3)", [0.65, 0.1, 0.2], [0.2, 0.1]),
         ("(box :size 1.3)", [0.3, 0.65, 0.2], [0.3, 0.2]),
         ("(translate [1 0 0] (box :size 1.3))", [1.3, 0.1, -0.65], [0.3, 0.1]),
+        // The wall of a capsule goes on in v where a sphere would stand still.
+        ("(capsule :r 0.5 :h 3)", [0.0, 0.7, -0.5], [0.0, 0.7]),
+        ("(capsule :r 0.5 :h 3)", [0.5, -0.4, 0.0], [quarter * 0.5, -0.4]),
+        ("(capsule :r 0.5 :h 3)", [0.0, 1.35355339, -0.35355339], [0.0, 1.0 + quarter * 0.25]),
+        // And a sphere after one is a plain sphere.
+        (
+            "(union (capsule :r 0.5 :h 3) (translate [3 0 0] (sphere :r 1)))",
+            [3.0, 0.0, -1.0],
+            [0.0, 0.0],
+        ),
+        // Around a tapered wire the outline is as long as it is there.
+        ("(extrude 2 :taper 0.5 (circle :r 1))", [0.0, 0.75, 0.0], [0.0, quarter * 0.75]),
         // A wire: u along it, v around it.
         ("(extrude 2 (circle :r 0.5))", [0.5, 0.0, 0.3], [0.3, 0.0]),
         ("(extrude 2 (circle :r 0.5))", [0.0, 0.5, -0.7], [-0.7, quarter * 0.5]),
@@ -417,25 +429,27 @@ fn a_meshed_box_keeps_its_corners_and_flat_faces() {
     // along an edge up to a third of a cell inside.
     let worst = far.iter().map(|f| f[3].abs()).fold(0.0, f32::max);
     assert!(worst < 0.1 * cell, "{worst} of a cell of {cell}");
-    // Nearly every normal is the normal of one of the six faces. The rest
-    // are at the few places where an edge of the box passes through a cell
-    // without crossing its sides on both faces.
-    let mut faces: Vec<([f32; 3], usize)> = Vec::new();
-    for n in &mesh.normals {
-        let dot = |m: &[f32; 3]| (0..3).map(|i| n[i] * m[i]).sum::<f32>();
-        match faces.iter_mut().find(|(m, _)| dot(m) > 0.9999) {
-            Some((_, count)) => *count += 1,
-            None => faces.push((*n, 1)),
+    // Most normals are the normal of one of the six faces. The rest are at
+    // the places where an edge of the box passes through a cell without
+    // crossing its sides on both faces. How many there are changes a lot with
+    // where the grid falls, so this counts them over several grids.
+    let (mut flat, mut all) = (0, 0);
+    for resolution in 36..46 {
+        let mesh = pollster::block_on(mesh_headless(&program, resolution)).unwrap();
+        let mut faces: Vec<([f32; 3], usize)> = Vec::new();
+        for n in &mesh.normals {
+            let dot = |m: &[f32; 3]| (0..3).map(|i| n[i] * m[i]).sum::<f32>();
+            match faces.iter_mut().find(|(m, _)| dot(m) > 0.9999) {
+                Some((_, count)) => *count += 1,
+                None => faces.push((*n, 1)),
+            }
         }
+        faces.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+        flat += faces.iter().take(6).map(|(_, count)| count).sum::<usize>();
+        all += mesh.normals.len();
     }
-    faces.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
-    let flat: usize = faces.iter().take(6).map(|(_, count)| count).sum();
-    println!("{flat} of {} normals are a face's", mesh.normals.len());
-    assert!(
-        flat * 100 >= mesh.normals.len() * 80,
-        "{flat} of {}",
-        mesh.normals.len()
-    );
+    println!("{flat} of {all} normals are a face's");
+    assert!(flat * 100 >= all * 75, "{flat} of {all}");
     assert_eq!(mesh.uvs.len(), mesh.positions.len());
     // The flat faces are few triangles, and the mesh is still closed: no
     // edge, by the places of its ends, has a triangle on one side only.
@@ -644,6 +658,43 @@ fn new_shapes_measure_as_what_they_stand_for() {
             "(extrude 1 :axis [0 1 0] (polygon [[0 0] [2 0] [0 1]]))",
             "(rotate [1.5707964 0 0] (extrude 1 (polygon [[0 0] [2 0] [0 1]])))",
         ),
+        ("(elongate [1 0 2] (box :size 1))", "(box :size [2 1 3])"),
+        (
+            "(extrude 1 (elongate [1.5 0] (circle :r 0.5)))",
+            "(extrude 1 (stroke :width 1 [[-0.75 0] [0.75 0]]))",
+        ),
+        (
+            "(elongate [0 2 0] (union (sphere :r 0.5) (box :size [2 0.5 0.5]) (translate [1 0 0] (sphere :r 0.6))))",
+            "(union (capsule :r 0.5 :h 3) (box :size [2 2.5 0.5]) (translate [1 0 0] (capsule :r 0.6 :h 3.2)))",
+        ),
+        (
+            "(look-at [1 0 0] (translate [0 1 -2] (sphere :r 0.5)))",
+            "(translate [2 1 0] (sphere :r 0.5))",
+        ),
+        (
+            "(look-at [1 2 2] (cone :r 0.5 :from [0 0 0] :to [0 0 -3]))",
+            "(cone :r 0.5 :from [0 0 0] :to [1 2 2])",
+        ),
+        (
+            "(look-at [0 1 0] (translate [1 0 -2] (sphere :r 0.5)))",
+            "(translate [1 2 0] (sphere :r 0.5))",
+        ),
+        // x goes along the path and y stays up.
+        (
+            "(populate :count 3 (translate [0.5 1 0] (sphere :r 0.3)) [[-2 0 0] [0 0 0] [0 0 -2]])",
+            "(union (translate [-1.5 1 0] (sphere :r 0.3)) (translate [0 1 -2.5] (sphere :r 0.3)) \
+             (translate [0.35355339 1 -0.35355339] (sphere :r 0.3)))",
+        ),
+        (
+            "(populate :count 4 (translate [0.2 0.7 0] (sphere :r 0.3)) [[-3 0 0] [3 0 0]])",
+            "(union (for [x [-3 -1 1 3]] (translate [(+ x 0.2) 0.7 0] (sphere :r 0.3))))",
+        ),
+        // In a profile, y points away from a curve that goes around clockwise.
+        (
+            "(extrude 1 (populate :count 4 (translate [0 0.5] (circle :r 0.3)) \
+             (path [0 2] (arc [0 -2] :r 2) (arc [0 2] :r 2))))",
+            "(extrude 1 (ring 4 (translate [2.5 0] (circle :r 0.3))))",
+        ),
         // A straight sweep is an extrusion.
         (
             "(sweep [[1 0 -1] [1 0 0] [1 0 2]] (polygon [[0 0] [1 0] [0 0.5]]))",
@@ -720,6 +771,75 @@ fn a_sweep_meets_itself_in_mitres() {
         inside += (*a < 0.0) as u32;
     }
     assert!(inside > 100);
+}
+
+// A half-space becomes a box, whose other faces must stay out of the shape.
+#[test]
+#[ignore = "requires a GPU"]
+fn a_half_space_cuts_as_a_huge_box_does() {
+    let probe = Probe::new(4.0);
+    let shape = "(translate [0.5 0 0.2] (rotate [0.3 0.5 0] (box :size [3 4 5])))";
+    // The third is the angle that turns y to the normal.
+    for (normal, at, turn) in [
+        ("[0 0 -1]", "[0 0 0.5]", "[-1.5707964 0 0]"),
+        ("[0 1 0]", "[0 -1 0]", "[0 0 0]"),
+        ("[3 4 0]", "[0.3 0.4 0]", "[0 0 -0.6435011]"),
+    ] {
+        for name in ["intersection", "difference"] {
+            let cut = probe.measure(&format!(
+                "({name} {shape} (half-space :at {at} :normal {normal}))"
+            ));
+            let huge = probe.measure(&format!(
+                "({name} {shape} (translate {at} (rotate {turn} (translate [0 50 0] (box :size 100)))))"
+            ));
+            for ((a, b), p) in cut.iter().zip(&huge).zip(&probe.points) {
+                let wrong = (*a < 0.0) != (*b < 0.0) && b.abs() > 1e-4;
+                assert!(!wrong, "{name} {normal} at {p:?}: {a}, not {b}");
+            }
+        }
+    }
+}
+
+// The walls of a taper slant, so its distance is too short, but never too
+// long, and the surface is where a cone's is.
+#[test]
+#[ignore = "requires a GPU"]
+fn a_tapered_extrusion_is_safe_to_trace() {
+    let mut probe = Probe::new(4.0);
+    for (top, axis, cone) in [
+        ("0.4", "[0 1 0]", "(cone :r 1.5 :top 0.6 :h 2)"),
+        ("0", "[0 1 0]", "(cone :r 1.5 :top 0.0015 :h 2)"),
+        ("0.4", "[0 -1 0]", "(cone :r 0.6 :top 1.5 :h 2)"),
+        ("2", "[0 1 0]", "(cone :r 1.5 :top 3 :h 2)"),
+    ] {
+        let taper = probe.measure(&format!(
+            "(extrude 2 :axis {axis} :taper {top} (circle :r 1.5))"
+        ));
+        let cone = probe.measure(cone);
+        for ((a, b), p) in taper.iter().zip(&cone).zip(&probe.points) {
+            assert!(
+                (*a < 0.0) == (*b < 0.0) || b.abs() < 1e-3,
+                "at {p:?}: {a}, not {b}"
+            );
+            assert!(a.abs() <= b.abs() + 1e-3, "at {p:?}: {a}, longer than {b}");
+        }
+    }
+    // Away from the middle, and cut: no two samples differ by more than they
+    // are apart.
+    let body = "(extrude 3 :taper 0.2 (smooth-union 0.3 (translate [1.5 0.5] (circle :r 0.6)) \
+        (difference (rectangle :size 2) (translate [0.5 1.8] (circle :r 1.2)) (offset 0.1 (rectangle :size 0.5)))))";
+    let here = probe.measure(body);
+    for step in [[0.02, 0.0, 0.0], [0.0, 0.0, 0.02], [0.01, 0.01, -0.014142]] {
+        let points = probe.points.clone();
+        for p in &mut probe.points {
+            *p = [0, 1, 2].map(|i| p[i] + step[i]);
+        }
+        let there = probe.measure(body);
+        for ((a, b), p) in here.iter().zip(&there).zip(&points) {
+            assert!((a - b).abs() < 0.02 * 1.001 + 2e-5, "at {p:?}: {a} {b}");
+        }
+        probe.points = points;
+    }
 }
 
 // Skipping changes nothing that surface_at finds: a program without its SKIP

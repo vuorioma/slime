@@ -433,7 +433,7 @@ fn turned_operand_is_tested_on_its_own_axes() {
     // First the box around the turned beam, on the union's axes. Then, past
     // the ROTATE, the beam's own box. Both pass the whole beam.
     for (at, half) in [
-        (turn - 3, [1.584, 1.584, 0.24]),
+        (turn - 3, [1.4495689, 1.4495689, 0.24]),
         (turn + 1, [2.0, 0.24, 0.24]),
     ] {
         assert_eq!(p.ops[at][0], SKIP, "{}", p.listing());
@@ -1019,4 +1019,264 @@ fn a_sweep_carries_its_profile_around_corners() {
         let err = body(expr).unwrap_err();
         assert!(err.contains(why), "{expr}: {err}");
     }
+}
+
+#[test]
+fn lists_can_be_read_and_unpacked() {
+    let same = |new: &str, old: &str| {
+        let ops = |expr: &str| body(expr).unwrap_or_else(|e| panic!("{expr}: {e}")).ops;
+        assert_eq!(ops(new), ops(old), "{new}");
+    };
+    same("(box :size (nth [3 4 5] 1))", "(box :size 4)");
+    // An item can be anything.
+    same("(nth [(box) (sphere)] 1)", "(sphere)");
+    same("(box :size (nth (nth [[1 2] [3 4]] 1) 0))", "(box :size 3)");
+    same(
+        "(union (for [[x r] [[1 2] [3 4]]] (translate [x 0 0] (sphere :r r))))",
+        "(union (translate [1 0 0] (sphere :r 2)) (translate [3 0 0] (sphere :r 4)))",
+    );
+    same(
+        "(let [[x [y z]] [1 [2 3]]] (box :size [x y z]))",
+        "(box :size [1 2 3])",
+    );
+    // A name from outside has its own value again after the loop.
+    same(
+        "(let [x 5] (union (for [[x y] [[1 2]]] (box :size [x y 1])) (sphere :r x)))",
+        "(union (box :size [1 2 1]) (sphere :r 5))",
+    );
+    for (expr, why) in [
+        ("(box :size (nth [1 2] 2))", "no item 2 in a list of 2"),
+        ("(box :size (nth [1 2] -1))", "no item -1"),
+        ("(box :size (nth [1 2] 0.5))", "no item 0.5"),
+        ("(let [[x y] [1 2 3]] (box))", "3 items into 2 names"),
+        ("(let [[x y] 3] (box))", "2 items to unpack"),
+        ("(for [[] [[]]] (box))", "names to unpack"),
+    ] {
+        let err = body(expr).unwrap_err();
+        assert!(
+            err.contains(why) && err.starts_with("line 1:"),
+            "{expr}: {err}"
+        );
+    }
+}
+
+/// The points that a path becomes.
+fn path_points(path: &str) -> Vec<[f32; 2]> {
+    let p = body(&format!("(extrude 1 (stroke {path}))")).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let points = p.ops.iter().filter(|op| op[0] == VERTEX);
+    points
+        .map(|op| [1, 2].map(|i| f32::from_bits(op[i])))
+        .collect()
+}
+
+#[test]
+fn paths_join_lines_arcs_and_curves() {
+    // A pointed arch: up, over the top in two arcs, and down.
+    let arch = path_points(
+        "(path [-1 0] (line [-1 3]) (arc [0 4.7320508] :r 2) (arc [1 3] :r 2) (line [1 0]))",
+    );
+    assert_eq!(arch.first(), Some(&[-1.0, 0.0]));
+    assert_eq!(arch.last(), Some(&[1.0, 0.0]));
+    assert!(arch.len() > 12 && arch.len() < 80, "{}", arch.len());
+    for p in &arch {
+        // The left arc is around [1 3] and the right one around [-1 3].
+        let centre = if p[0] <= 0.0 { 1.0 } else { -1.0 };
+        if p[1] > 3.0 {
+            let r = (p[0] - centre).hypot(p[1] - 3.0);
+            assert!((r - 2.0).abs() < 1e-4, "{p:?}");
+        }
+    }
+    // A negative radius turns the other way, and :through finds its own.
+    let left = path_points("(path [-1 0] (arc [1 0] :r -1))");
+    let right = path_points("(path [-1 0] (arc [1 0] :r 1) :tolerance 0.001)");
+    let through = path_points("(path [-1 0] (arc [1 0] :through [0 1]) :tolerance 0.001)");
+    assert!(left
+        .iter()
+        .all(|p| p[1] <= 1e-6 && (p[0].hypot(p[1]) - 1.0).abs() < 1e-5));
+    assert_eq!(right.len(), through.len());
+    for (a, b) in right.iter().zip(&through) {
+        assert!((a[0] - b[0]).hypot(a[1] - b[1]) < 1e-5, "{a:?} {b:?}");
+    }
+    // More than half a turn.
+    let most = path_points("(path [0 -1] (arc [1 0] :through [-1 0]))");
+    assert!(most.iter().any(|p| p[1] > 0.99));
+    // A Bézier stays within the tolerance: the middle of this one is known.
+    let curve = path_points("(path [0 0] (bezier [1 2] [2 0]) :tolerance 0.0001)");
+    for p in &curve {
+        let t = p[0] / 2.0;
+        assert!((p[1] - 4.0 * t * (1.0 - t)).abs() < 1e-5, "{p:?}");
+    }
+    let rough = path_points("(path [0 0] (bezier [1 2] [2 0]) :tolerance 0.1)");
+    assert!(rough.len() < curve.len() / 4);
+    assert_eq!(
+        path_points("(path [0 0] (bezier [1 0] [2 0] [3 0]))").len(),
+        2
+    );
+    // Pieces can come from a loop, and a path goes where points go.
+    assert_eq!(
+        path_points("(path [0 0] (for [i [1 2 3]] (line [i (* i i)])))"),
+        [[0., 0.], [1., 1.], [2., 4.], [3., 9.]]
+    );
+    assert!(body("(sweep (path [0 0 0] (arc [2 0 0] :through [1 1 1])) (circle :r 0.1))").is_ok());
+    assert!(body("(extrude 1 (polygon (path [0 0] (line [1 0]) (arc [0 0] :r -1))))").is_ok());
+    for (expr, why) in [
+        ("(path [0 0] (arc [4 0] :r 1))", "cannot reach"),
+        ("(path [0 0] (arc [1 0]))", "either :r or :through"),
+        ("(path [0 0] (arc [0 0] :r 1))", "two arcs"),
+        ("(path [0 0] (arc [1 0] :through [2 0]))", "not between"),
+        ("(path [0 0] (line [1 0 0]))", "2 numbers"),
+        ("(path [0 0] [1 0])", "takes line, arc and bezier"),
+        ("(path [0 0] (bezier [1 0]))", "control points"),
+        ("(path [0 0 0] (arc [1 0 0] :r 1))", "needs :through"),
+        (
+            "(path [0 0] (arc [1 0] :r 5) :tolerance 1e-12)",
+            "larger :tolerance",
+        ),
+        ("(path 3)", "vector"),
+    ] {
+        let err = body(&format!("(extrude 1 (stroke {expr}))")).unwrap_err();
+        assert!(err.contains(why), "{expr}: {err}");
+    }
+    assert!(body("(line [1 0])").is_err());
+}
+
+#[test]
+fn new_operations_have_boxes_and_errors() {
+    for (expr, low, high) in [
+        (
+            "(elongate [2 0 1] (sphere :r 1))",
+            [-2., -1., -1.5],
+            [2., 1., 1.5],
+        ),
+        (
+            "(extrude 2 (elongate [2 0] (circle :r 1)))",
+            [-2., -1., -1.],
+            [2., 1., 1.],
+        ),
+        // It narrows toward where it goes, whichever way that is.
+        (
+            "(extrude 4 :taper 0.5 (translate [2 0] (rectangle :size 2)))",
+            [0.5, -1., -2.],
+            [3., 1., 2.],
+        ),
+        (
+            "(extrude 4 :taper 3 (rectangle :size 2))",
+            [-3., -3., -2.],
+            [3., 3., 2.],
+        ),
+        // The box of what is left is that of the half that was kept.
+        (
+            "(intersection (box :size 4) (half-space :at [0 0 1] :normal [0 0 1]))",
+            [-2., -2., 1.],
+            [2., 2., 2.],
+        ),
+        (
+            "(look-at [1 0 0] (box :size [1 2 3]))",
+            [-1.5, -1., -0.5],
+            [1.5, 1., 0.5],
+        ),
+        (
+            "(look-at [0 1 0] (box :size [1 2 3]))",
+            [-0.5, -1.5, -1.],
+            [0.5, 1.5, 1.],
+        ),
+        (
+            "(populate :count 5 (box :size 1) [[0 0 0] [0 0 8]])",
+            [-0.5, -0.5, -0.5],
+            [0.5, 0.5, 8.5],
+        ),
+    ] {
+        let p = body(expr).unwrap_or_else(|e| panic!("{expr}: {e}"));
+        assert!(
+            near(p.span[0], low) && near(p.span[1], high),
+            "{expr}: {:?}",
+            p.span
+        );
+    }
+    for (expr, why) in [
+        ("(elongate [1 -1 0] (box))", "negative"),
+        ("(elongate [1 0] (box))", "3 vector components"),
+        ("(extrude 1 :taper -1 (circle))", "negative"),
+        ("(half-space :normal [0 1 0])", "only goes inside"),
+        (
+            "(union (box) (half-space :normal [0 1 0]))",
+            "only goes inside",
+        ),
+        (
+            "(intersection (half-space :normal [0 1 0]))",
+            "needs a shape",
+        ),
+        (
+            "(difference (half-space :normal [0 1 0]) (box))",
+            "half-space",
+        ),
+        (
+            "(intersection (box) (half-space :at [0 9 0] :normal [0 1 0]))",
+            "leaves nothing",
+        ),
+        (
+            "(difference (box) (half-space :at [0 -9 0] :normal [0 1 0]))",
+            "leaves nothing",
+        ),
+        (
+            "(intersection (box) (half-space :normal [0 1]))",
+            "for a solid",
+        ),
+        ("(extrude 1 (look-at [1 0 0] (circle)))", "needs a solid"),
+        (
+            "(populate (box) [[0 0 0] [1 0 0]])",
+            "either :count or :spacing",
+        ),
+        (
+            "(populate :count 0 (box) [[0 0 0] [1 0 0]])",
+            "count from 1",
+        ),
+        (
+            "(populate :count 2 (box) [[0 0] [1 0]])",
+            "3 vector components",
+        ),
+    ] {
+        let err = body(expr).unwrap_err();
+        assert!(err.contains(why), "{expr}: {err}");
+    }
+    // A plane that misses the shape costs nothing.
+    let plain = body("(box)").unwrap().ops;
+    for expr in [
+        "(intersection (box) (half-space :at [0 -9 0] :normal [0 1 0]))",
+        "(difference (box) (half-space :at [0 9 0] :normal [0 1 0]))",
+        "(elongate [0 0 0] (box))",
+        "(look-at [0 0 -1] (box))",
+    ] {
+        assert_eq!(body(expr).unwrap().ops, plain, "{expr}");
+    }
+}
+
+#[test]
+fn populate_stands_copies_along_a_path() {
+    let moves = |expr: &str| {
+        let ops = body(expr).unwrap_or_else(|e| panic!("{expr}: {e}")).ops;
+        let moves = ops.iter().filter(|op| op[0] == TRANSLATE);
+        moves.map(numbers).collect::<Vec<_>>()
+    };
+    // Both ends of an open path, and once around a closed one.
+    let open = "(sphere :r 1) [[0 0 0] [4 0 0] [4 0 4]]";
+    assert_eq!(
+        moves(&format!("(populate :count 3 {open})")),
+        [[4., 0., 0.], [4., 0., 4.]]
+    );
+    assert_eq!(moves(&format!("(populate :spacing 1.9 {open})")).len(), 4);
+    let closed =
+        moves("(populate :count 4 (sphere :r 1) [[1 0 1] [5 0 1] [5 0 5] [1 0 5] [1 0 1]])");
+    assert_eq!(
+        closed,
+        [[1., 0., 1.], [5., 0., 1.], [5., 0., 5.], [1., 0., 5.]]
+    );
+    // A straight row that leaves room is an array.
+    let row = |r: f32| {
+        let p = body(&format!(
+            "(populate :count 50 (sphere :r {r}) [[0 0 0] [49 0 0]])"
+        ));
+        p.unwrap().ops.iter().filter(|op| op[0] == SPHERE).count()
+    };
+    assert_eq!((row(0.4), row(0.6)), (2, 50));
 }

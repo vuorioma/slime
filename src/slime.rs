@@ -1,5 +1,6 @@
 //! Construction produces typed shape trees. Emission visits them in sample order.
 mod bounds;
+mod curve;
 mod dump;
 mod emit;
 mod eval;
@@ -18,6 +19,22 @@ use std::sync::atomic::{AtomicBool, Ordering};
 type Result<T> = std::result::Result<T, String>;
 pub type Instruction = [u32; 4];
 
+/// How many materials a model can have, the default one included. The
+/// interpreter keeps the four that weigh most at each point of the surface.
+pub const MAX_MATERIALS: usize = 256;
+
+// The instructions of the interpreter: 40 in total.
+//   Solids:           BOX, SPHERE, CYLINDER, CONE, TORUS
+//   Profiles:         CIRCLE, RECTANGLE, POLYGON, STROKE
+//   Profile to solid: SLAB, EXTRUDE, REVOLVE, REVOLVED, SWEEP
+//   Move the sample:  ROTATE, TRANSLATE, SCALE, ELONGATE, REFLECT, MIRROR
+//   Repeat:           ARRAY, RING, RING_FLAT
+//   Combine:          UNION, INTERSECTION, DIFFERENCE, SMOOTH
+//   Change distance:  OFFSET, SHELL, SCALE_DISTANCE
+//   Material:         PAINT
+//   Stack:            PUSH_POSITION, POP_POSITION, SEED
+//   Culling:          SKIP
+//   Data for others:  VERTEX, STEP, SIDE, CENTRE, HALF_SIZE
 const ROTATE: u32 = 1;
 const BOX: u32 = 2;
 const SPHERE: u32 = 3;
@@ -36,56 +53,28 @@ const CIRCLE: u32 = 15;
 const RECTANGLE: u32 = 16;
 const POLYGON: u32 = 17;
 const VERTEX: u32 = 18;
-const SLAB: u32 = 19;
-const EXTRUDE: u32 = 20;
+const SLAB: u32 = 19; // height; with a taper also the width gained per unit of z, and at z = 0
+const EXTRUDE: u32 = 20; // joins SLAB or SWEEP and profile; for a taper, a safety factor and SLAB's widths
 const REVOLVE: u32 = 21;
 const SKIP: u32 = 22;
 const CENTRE: u32 = 23;
 const HALF_SIZE: u32 = 24;
-/// Follows the profile of a REVOLVE, to finish its texture coordinates.
-const REVOLVED: u32 = 25;
-/// Gives a material the weight that no paint inside has claimed.
-const PAINT: u32 = 26;
-/// How many materials a model can have, the default one included. `paint`
-/// turns every material into its number in the list, and the interpreter
-/// keeps the four that weigh most at each point of the surface.
-pub const MAX_MATERIALS: usize = 256;
-/// Folds space onto one copy of what follows: the count, 0 for the nearest
-/// copy or 1 for the second nearest, and where the shape's middle is along
-/// the step, in steps. A STEP follows it.
-const ARRAY: u32 = 27;
-/// The vector from one copy of an ARRAY to the next.
-const STEP: u32 = 28;
-/// Pushes the distance on top of the stack once more, for the shapes that
-/// follow to be merged into. It can grow by a small part of itself.
-const SEED: u32 = 29;
-/// Radius and half height, along y.
-const CYLINDER: u32 = 30;
-/// The radius at the bottom and at the top, and half the height, along y.
-const CONE: u32 = 31;
-/// The radius of the ring, around y, and of the tube.
-const TORUS: u32 = 32;
-/// The radius, and half the length between the centres of the round ends.
-const CAPSULE: u32 = 33;
-/// A band along a line of VERTEX records: how many, and half its width.
-const STROKE: u32 = 34;
-/// A profile along a path: how many records of the path follow and 1 if it
-/// is closed. They are a VERTEX for each point, and after each but the last
-/// the SIDE of the piece that starts there.
-const SWEEP: u32 = 35;
-/// The direction in space of the profile's x along one piece of a SWEEP.
-const SIDE: u32 = 36;
-/// Folds space onto one copy of what follows, as ARRAY does, around y: the
-/// count, 0 for the nearest copy or 1 for the second nearest, and the angle
-/// that the shape's middle is at.
-const RING: u32 = 37;
-/// The same in the plane of a profile, around the origin.
-const RING_FLAT: u32 = 38;
-/// Moves the sample to the other side of a plane through the origin with
-/// this normal.
-const REFLECT: u32 = 39;
-/// The same, but only a sample behind the plane.
-const MIRROR: u32 = 40;
+const REVOLVED: u32 = 25; // ends a REVOLVE profile, finishes its texture coordinates
+const PAINT: u32 = 26; // gives a material the weight no paint inside has claimed
+const ARRAY: u32 = 27; // count, 0 nearest or 1 second nearest copy, middle in steps; then a STEP
+const STEP: u32 = 28; // vector from one ARRAY copy to the next
+const SEED: u32 = 29; // pushes the top distance again, can grow it slightly
+const CYLINDER: u32 = 30; // radius, half height, along y
+const CONE: u32 = 31; // bottom radius, top radius, half height, along y
+const TORUS: u32 = 32; // ring radius around y, tube radius
+const ELONGATE: u32 = 33; // pulls space apart at the origin by these half lengths
+const STROKE: u32 = 34; // VERTEX count, half width
+const SWEEP: u32 = 35; // path record count, 1 if closed; then VERTEX records with a SIDE between
+const SIDE: u32 = 36; // direction of the profile's x along one SWEEP piece
+const RING: u32 = 37; // ARRAY around y: count, 0 or 1 as in ARRAY, angle of the shape's middle
+const RING_FLAT: u32 = 38; // RING in the plane of a profile, around the origin
+const REFLECT: u32 = 39; // reflects the sample in the plane through the origin with this normal
+const MIRROR: u32 = 40; // REFLECT, but only for a sample behind the plane
 
 /// What a painted surface is made of.
 #[derive(Debug, Clone, PartialEq)]
@@ -299,6 +288,12 @@ struct Node {
     radius: f32,
     /// A box on the local axes that encloses the shape.
     bound: Aabb,
+    /// A larger one, for where distances count beyond their sign: no sample
+    /// is farther from it than from the shape.
+    safe: Aabb,
+    /// How far any surface in a profile is from the origin, that of a cutter
+    /// included. A taper needs it to keep distances safe.
+    extent: f32,
     depth: usize,
     /// About how many records the shape takes.
     records: usize,
@@ -354,12 +349,21 @@ impl Node {
         }
         Ok(Rc::new(Node {
             dim,
-            bound: bounds::of(dim, radius, &kind),
+            bound: bounds::of(dim, radius, &kind, true),
+            safe: bounds::of(dim, radius, &kind, false),
+            extent: bounds::extent(&kind),
             radius,
             depth,
             records,
             kind,
         }))
+    }
+    fn boxed(&self, tight: bool) -> Aabb {
+        if tight {
+            self.bound
+        } else {
+            self.safe
+        }
     }
     /// Collects the box of every hard union of solids, placed in the world.
     /// `level` counts the unions around this shape, starting at 1.
@@ -401,12 +405,12 @@ fn stack_depths(ops: &[Instruction]) -> Result<(usize, usize)> {
             PUSH_POSITION => p += 1,
             POP_POSITION if p > 0 => p -= 1,
             BOX | SPHERE | CIRCLE | RECTANGLE | POLYGON | SLAB => d += 1,
-            CYLINDER | CONE | TORUS | CAPSULE | STROKE | SWEEP => d += 1,
+            CYLINDER | CONE | TORUS | STROKE | SWEEP => d += 1,
             SEED if d > 0 => d += 1,
             UNION | INTERSECTION | DIFFERENCE | SMOOTH | EXTRUDE if d >= 2 => d -= 1,
             OFFSET | SHELL | SCALE_DISTANCE | REVOLVED | PAINT if d > 0 => {}
             ROTATE | TRANSLATE | SCALE | REVOLVE | VERTEX | CENTRE | HALF_SIZE | ARRAY | STEP => {}
-            SIDE | RING | RING_FLAT | REFLECT | MIRROR => {}
+            SIDE | RING | RING_FLAT | REFLECT | MIRROR | ELONGATE => {}
             // SKIP reads the distance below it and jumps over a balanced run.
             SKIP if d > 0 => {}
             _ => return Err("invalid instruction or stack underflow".into()),

@@ -56,6 +56,8 @@ struct App {
     baked: Option<String>,
     /// How the mesh view and an export change the colours.
     grade: skin::Grade,
+    /// An export keeps the images of the materials instead of baking them.
+    keep_images: bool,
     /// What the panel says about the last meshing and the last export.
     meshed: Option<String>,
     exported: Option<String>,
@@ -132,6 +134,12 @@ fn export(out: &std::path::Path, skinned: &gpu::Skinned) -> Result<String, Strin
     let name = out.file_stem().unwrap_or_default().to_string_lossy();
     let objects = &skinned.atlas.objects;
     let [width, height] = skinned.skin.size;
+    let kept = match &skinned.skin.textures {
+        skin::Textures::Baked { .. } => String::new(),
+        skin::Textures::Tiled { images, .. } => {
+            format!(" for the occlusion, {} images as they are", images.len())
+        }
+    };
     // Texels to a part of the picture. The copies share the first block.
     let places: Vec<Vec<[f32; 2]>> = objects
         .iter()
@@ -161,7 +169,7 @@ fn export(out: &std::path::Path, skinned: &gpu::Skinned) -> Result<String, Strin
     let count =
         |of: &dyn Fn(&mesh::Mesh) -> usize| pieces.iter().map(|p| of(p.mesh)).sum::<usize>();
     Ok(format!(
-        "{}: {} objects from {} meshes, {} vertices, {} triangles, textures of {width} x {height}, {} bytes",
+        "{}: {} objects from {} meshes, {} vertices, {} triangles, textures of {width} x {height}{kept}, {} bytes",
         out.display(),
         pieces.iter().map(|p| p.offsets.len()).sum::<usize>(),
         pieces.len(),
@@ -355,6 +363,10 @@ impl App {
                     ui.weak(done);
                 }
                 ui.separator();
+                ui.checkbox(&mut self.keep_images, "keep original images")
+                    .on_hover_text(
+                        "Export the images at full size, and bake only the occlusion",
+                    );
                 asked.export = ui.button("Export glTF").clicked();
                 if let Some(exported) = &self.exported {
                     ui.label(exported);
@@ -548,8 +560,14 @@ impl ApplicationHandler<PathBuf> for App {
                     // The objects that the mesh view shows, if they are up
                     // to date. Otherwise they are meshed for the export.
                     let bake = |meshed: &[gpu::Meshed]| {
-                        gpu.skinned(&self.program, meshed, self.bake_resolution, self.grade)
-                            .and_then(|skinned| export(&out, &skinned))
+                        gpu.skinned(
+                            &self.program,
+                            meshed,
+                            self.bake_resolution,
+                            self.grade,
+                            self.keep_images,
+                        )
+                        .and_then(|skinned| export(&out, &skinned))
                     };
                     let written = match &self.mesh {
                         Some(meshed) if !self.mesh_stale => bake(meshed),
@@ -655,6 +673,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut resolution = RESOLUTION;
     let mut bake_resolution = BAKE_RESOLUTION;
     let mut grade = skin::Grade::default();
+    let mut keep_images = false;
     let mut path = None;
     let mut shape = None;
     let mut chosen = Vec::new();
@@ -670,6 +689,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             bounds = true;
         } else if arg == "--uv" {
             overlay = gpu::Overlay::Uv;
+        } else if arg == "--keep-images" {
+            keep_images = true;
         } else if arg == "--no-cull" {
             slime::CULL.store(false, std::sync::atomic::Ordering::Relaxed);
         } else if arg == "--set" {
@@ -739,7 +760,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else if arg == "--help" || arg == "-h" {
             println!(
                 "slime [--dump] [--render out.png [--bounds] [--uv] [--mesh] [--wireframe] [--camera-position x,y,z]\n      \
-                 [--camera-target x,y,z]] [--export out.glb] [--resolution n] [--bake-resolution n] [--contrast x] [--saturation x] [--brightness x] [--ao x] [--shape name] [--set name=value]... [--no-cull]\n      \
+                 [--camera-target x,y,z]] [--export out.glb] [--resolution n] [--bake-resolution n] [--keep-images] [--contrast x] [--saturation x] [--brightness x] [--ao x] [--shape name] [--set name=value]... [--no-cull]\n      \
                  [file.slime]\n  \
                  --dump    Print bytecode and exit without opening a window.\n  \
                  --render  Write four views of the model to a PNG and exit without opening a window.\n  \
@@ -752,6 +773,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                  --export  Mesh the model, write it as binary glTF and exit without opening a window.\n  \
                  --resolution  Cells along the model's longest side when meshing. 96 unless given.\n  \
                  --bake-resolution  Longest side of the texture that --mesh and --export bake into. 2048 unless given.\n  \
+                 --keep-images  Export the images of the materials at full size, tiling, and bake only the occlusion.\n  \
                  --contrast, --saturation, --brightness, --ao  Change the colours of --mesh and --export, and how strong the\n            \
                  baked occlusion is. 1 leaves them as they are.\n  \
                  --shape   Draw the function with this name. Without it, the function named as the file is, with - for each _.\n  \
@@ -823,6 +845,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             resolution,
             bake_resolution,
             grade,
+            keep_images,
         ))?;
         println!("{} in {:.0?}", export(&out, &meshed)?, started.elapsed());
         return Ok(());
@@ -852,6 +875,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         bake_stale: false,
         baked: None,
         grade,
+        keep_images,
         meshed: None,
         exported: None,
         minimized: false,

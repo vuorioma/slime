@@ -1,0 +1,10 @@
+Textures of sanctum.slime, resized to 1024x1024 and colour-graded.
+
+stone.png       Poly Haven, Sandstone Blocks 08        https://polyhaven.com/a/sandstone_blocks_08 (2x2 repeats, soft tint)
+stone_dark.png  Poly Haven, Seaworn Sandstone Brick    https://polyhaven.com/a/seaworn_sandstone_brick
+trim.png        ambientCG, Marble 015                  https://ambientcg.com/a/Marble015
+roof.png        Poly Haven, Grey Roof Tiles 02         https://polyhaven.com/a/grey_roof_tiles_02
+lead.png        3DTextures, Roof Tiles Japanese 001    https://3dtextures.me/2020/04/30/roof-tiles-japanese-001/
+wood.png        cgbookcase, Wooden Planks 05           https://www.cgbookcase.com/textures/wooden-planks-05
+paving.png      ambientCG, Bricks 008                  https://ambientcg.com/a/Bricks008
+ground.png      ambientCG, Grass 001                   https://ambientcg.com/a/Grass001 (2x2 repeats, soft tint)

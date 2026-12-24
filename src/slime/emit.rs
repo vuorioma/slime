@@ -81,30 +81,34 @@ fn cut(shapes: &[Shape]) -> usize {
 /// Combines each shape with the top of the stack by `op`, in order. Boxes
 /// around ever shorter runs of the shapes let the interpreter pass over many
 /// of them with one test. `boxed` says that the box around all of them has
-/// been tested already.
+/// been tested already. `strict` says that the distance goes into a blend or an
+/// offset, where it counts beyond its sign.
 fn combine(
     ops: &mut Vec<Instruction>,
     shapes: &[Shape],
     op: &Instruction,
     preserve: bool,
     boxed: bool,
+    strict: bool,
 ) -> Result<()> {
-    let Some(bound) = shapes.iter().map(|s| s.bound).reduce(Aabb::join) else {
+    let strict = strict || op[0] == SMOOTH;
+    let bounds = shapes.iter().map(|s| s.boxed(!strict));
+    let Some(bound) = bounds.reduce(Aabb::join) else {
         return Ok(());
     };
     // Every operand of an intersection counts, however far away it is.
     let cull = !boxed && op[0] != INTERSECTION && CULL.load(Ordering::Relaxed);
     let start = cull.then(|| guard(ops, &bound, op));
     match shapes {
-        [shape] if op[0] == UNION => shape.merge(ops, preserve, true)?,
+        [shape] if op[0] == UNION => shape.merge(ops, preserve, true, strict)?,
         [shape] => {
-            shape.emit(ops, preserve)?;
+            shape.emit(ops, preserve, strict)?;
             ops.push(*op);
         }
         _ => {
             let (left, right) = shapes.split_at(cut(shapes));
-            combine(ops, left, op, true, false)?;
-            combine(ops, right, op, preserve, false)?;
+            combine(ops, left, op, true, false, strict)?;
+            combine(ops, right, op, preserve, false, strict)?;
         }
     }
     if let Some(start) = start {
@@ -117,7 +121,7 @@ impl Node {
     /// The records of a whole model.
     pub(super) fn program(&self) -> Result<Vec<Instruction>> {
         let mut ops = Vec::new();
-        self.merge(&mut ops, false, true)?;
+        self.merge(&mut ops, false, true, false)?;
         Ok(ops)
     }
 
@@ -160,14 +164,22 @@ impl Node {
     /// Writes records that merge this shape into the top of the stack, as a
     /// hard union does. `preserve` restores the position afterwards, and
     /// `boxed` says that a SKIP has just tested the box of this shape.
-    fn merge(&self, ops: &mut Vec<Instruction>, preserve: bool, boxed: bool) -> Result<()> {
+    fn merge(
+        &self,
+        ops: &mut Vec<Instruction>,
+        preserve: bool,
+        boxed: bool,
+        strict: bool,
+    ) -> Result<()> {
         Self::room(ops)?;
         match &self.kind {
-            Kind::Fold(op, shapes) if op[0] == UNION => combine(ops, shapes, op, preserve, boxed)?,
-            // Moving, turning or mirroring the sample leaves distances as
+            Kind::Fold(op, shapes) if op[0] == UNION => {
+                combine(ops, shapes, op, preserve, boxed, strict)?
+            }
+            // Moving, turning, mirroring or elongating leaves distances as
             // they are, so the top of the stack still holds for the child.
             Kind::Transform(op, child)
-                if matches!(op[0], TRANSLATE | ROTATE | REFLECT | MIRROR) =>
+                if matches!(op[0], TRANSLATE | ROTATE | REFLECT | MIRROR | ELONGATE) =>
             {
                 // A box around a turned shape is mostly empty when the shape
                 // is long. Past the ROTATE the shape is back on its own axes,
@@ -177,17 +189,17 @@ impl Node {
                     && self.bound.size(self.dim) > LOOSE * child.bound.size(child.dim);
                 Self::saved(ops, preserve, |ops| {
                     ops.push(*op);
-                    let start = tight.then(|| guard(ops, &child.bound, &simple(UNION)));
-                    child.merge(ops, false, tight || boxed && op[0] != MIRROR)?;
+                    let start = tight.then(|| guard(ops, &child.boxed(!strict), &simple(UNION)));
+                    child.merge(ops, false, tight || boxed && op[0] != MIRROR, strict)?;
                     if let Some(start) = start {
                         close(ops, start);
                     }
                     Ok(())
                 })?;
             }
-            Kind::Copies(fold, child) => {
-                self.copies(ops, preserve, fold, |ops| child.merge(ops, false, false))?
-            }
+            Kind::Copies(fold, child) => self.copies(ops, preserve, fold, strict, |ops| {
+                child.merge(ops, false, false, strict)
+            })?,
             // The rest works on a copy of the best distance, which loses to
             // the original if nothing in the shape is nearer.
             Kind::Transform(op, child) if op[0] == SCALE && child.branches() => {
@@ -196,25 +208,25 @@ impl Node {
                 Self::saved(ops, preserve, |ops| {
                     ops.push(*op);
                     ops.push(instruction(SCALE_DISTANCE, &[1.0 / factor]));
-                    child.merge(ops, false, boxed)
+                    child.merge(ops, false, boxed, strict)
                 })?;
                 ops.push(instruction(SCALE_DISTANCE, &[factor]));
                 ops.push(simple(UNION));
             }
             Kind::Modifier(op, child) if op[0] == PAINT && child.branches() => {
                 ops.push(simple(SEED));
-                child.merge(ops, preserve, boxed)?;
+                child.merge(ops, preserve, boxed, strict)?;
                 ops.push(*op);
                 ops.push(simple(UNION));
             }
             Kind::Fold(op, shapes) if op[0] == DIFFERENCE && shapes[0].branches() => {
                 ops.push(simple(SEED));
-                shapes[0].merge(ops, true, boxed)?;
-                combine(ops, &shapes[1..], op, preserve, false)?;
+                shapes[0].merge(ops, true, boxed, strict)?;
+                combine(ops, &shapes[1..], op, preserve, false, strict)?;
                 ops.push(simple(UNION));
             }
             _ => {
-                self.emit(ops, preserve)?;
+                self.emit(ops, preserve, strict)?;
                 ops.push(simple(UNION));
             }
         }
@@ -222,7 +234,7 @@ impl Node {
     }
 
     /// Writes records that push this shape's own distance.
-    fn emit(&self, ops: &mut Vec<Instruction>, preserve: bool) -> Result<()> {
+    fn emit(&self, ops: &mut Vec<Instruction>, preserve: bool, strict: bool) -> Result<()> {
         Self::room(ops)?;
         match &self.kind {
             Kind::Leaf(op) => ops.push(*op),
@@ -232,7 +244,7 @@ impl Node {
             }
             Kind::Transform(op, child) => Self::saved(ops, preserve, |ops| {
                 ops.push(*op);
-                child.emit(ops, false)?;
+                child.emit(ops, false, strict)?;
                 match op[0] {
                     SCALE => ops.push([SCALE_DISTANCE, op[1], op[2], op[3]]),
                     REVOLVE => ops.push(simple(REVOLVED)),
@@ -241,29 +253,40 @@ impl Node {
                 Ok(())
             })?,
             Kind::Modifier(op, child) => {
-                child.emit(ops, preserve)?;
+                child.emit(ops, preserve, strict || op[0] != PAINT)?;
                 ops.push(*op);
             }
-            Kind::Copies(fold, child) => {
-                self.copies(ops, preserve, fold, |ops| child.emit(ops, false))?
+            Kind::Copies(fold, child) => self.copies(ops, preserve, fold, strict, |ops| {
+                child.emit(ops, false, strict)
+            })?,
+            // A taper moves the sample. EXTRUDE needs it where it was.
+            Kind::Extrude(slab, child) if slab[3] != 0 => {
+                Self::saved(ops, true, |ops| {
+                    ops.push(*slab);
+                    child.emit(ops, false, strict)
+                })?;
+                // The slanted walls make the distance grow too fast by this.
+                let slant = (f32::from_bits(slab[2]) * child.extent).hypot(1.0);
+                ops.push([EXTRUDE, (1.0 / slant).to_bits(), slab[2], slab[3]]);
             }
             Kind::Extrude(slab, child) => {
                 // Sample Z before any local profile transforms can change the point.
                 ops.push(*slab);
-                child.emit(ops, preserve)?;
+                child.emit(ops, preserve, strict)?;
                 ops.push(simple(EXTRUDE));
             }
             Kind::Sweep(op, points, child) => {
                 Self::saved(ops, preserve, |ops| {
                     ops.push(*op);
                     ops.extend(points);
-                    child.emit(ops, false)
+                    child.emit(ops, false, strict)
                 })?;
                 ops.push(simple(EXTRUDE));
             }
             Kind::Fold(op, shapes) => {
-                shapes[0].emit(ops, preserve || shapes.len() > 1)?;
-                combine(ops, &shapes[1..], op, preserve, false)?;
+                let strict = strict || op[0] == SMOOTH;
+                shapes[0].emit(ops, preserve || shapes.len() > 1, strict)?;
+                combine(ops, &shapes[1..], op, preserve, false, strict)?;
             }
         }
         Ok(())
@@ -277,6 +300,7 @@ impl Node {
         ops: &mut Vec<Instruction>,
         preserve: bool,
         fold: &[Instruction],
+        strict: bool,
         first: impl FnOnce(&mut Vec<Instruction>) -> Result<()>,
     ) -> Result<()> {
         let Kind::Copies(_, child) = &self.kind else {
@@ -290,7 +314,7 @@ impl Node {
             let start = ops.len();
             ops.extend(fold);
             ops[start][2] = 1f32.to_bits();
-            child.merge(ops, false, false)
+            child.merge(ops, false, false, strict)
         })
     }
 }
