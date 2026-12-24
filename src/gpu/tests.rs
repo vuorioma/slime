@@ -2,7 +2,8 @@ use super::*;
 
 #[test]
 fn validate_shader() {
-    let shader = shader();
+    let shader = shader(false);
+    assert!(!shader.contains("displaced("));
     // Only surface_within carries the places that texture coordinates come from.
     let measuring = &shader[shader.find("fn distance_within").unwrap()..];
     let measuring = &measuring[..measuring.find("fn surface_within").unwrap()];
@@ -14,6 +15,7 @@ fn validate_shader() {
         with(field::SAMPLE),
         with(field::PROBE),
         with(field::OPEN),
+        super::shader(true).to_owned(),
         mesh_shader(),
         sky::shiny_shader(),
         sky::matte_shader(),
@@ -50,7 +52,7 @@ fn dx12_distances() {
     "#;
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: None,
-        source: wgpu::ShaderSource::Wgsl(format!("{}\n{probe}", shader()).into()),
+        source: wgpu::ShaderSource::Wgsl(format!("{}\n{probe}", shader(false)).into()),
     });
     let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         module: &module,
@@ -1068,4 +1070,111 @@ fn slower_pictures_get_smaller_tiles() {
         picture.took(tile, Duration::from_micros((pixels % 900) as u64));
     }
     assert_eq!(pixels, 300 * 200);
+}
+
+// The tracer steps by the distance and the mesher skips by it, so after a
+// DISPLACE it must never be more than the true one, on the steepest slopes
+// and across the edges of the image too. Its sign must be right.
+#[test]
+#[ignore = "requires a GPU"]
+fn a_displaced_distance_is_safe_and_ends_on_the_surface() {
+    let (_, adapter) = pollster::block_on(adapter(None)).unwrap();
+    let (device, queue) =
+        pollster::block_on(adapter.request_device(&Default::default(), None)).unwrap();
+    // Ridges and a plain with one tower. Not a multiple of the cells.
+    let (width, height) = (50usize, 37usize);
+    let mut bytes = vec![0u8; width * height];
+    for (i, byte) in bytes.iter_mut().enumerate() {
+        let (x, y) = (i % width, i / width);
+        let ridge = 60.0 + 50.0 * (x as f32 * 0.9).sin() * (y as f32 * 0.35).cos();
+        *byte = if x > 25 { 30 } else { ridge as u8 };
+    }
+    bytes[12 * width + 38] = 255;
+    let folder = std::env::temp_dir().join(format!("slime-displace-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let rgb: Vec<u8> = bytes.iter().flat_map(|b| [*b; 3]).collect();
+    let png = crate::png::bytes(width as u32, height as u32, &rgb);
+    std::fs::write(folder.join("map.png"), png).unwrap();
+    // By itself, and blended with a ball that is far inside of it. The
+    // distances of a blend come about in another way.
+    let ground = "(displace \"map.png\" :height 3 :scale 10 \
+                  (translate [0 -2 0] (box :size [60 4 60])))";
+    let blend = format!("(smooth-union 0.1 {ground} (translate [0 -2 0] (sphere :r 0.5)))");
+    let programs = [ground, &blend].map(|body| {
+        let source = format!("(defn myshape [] {body})");
+        crate::slime::encode_with(&source, "myshape", &[], &folder)
+    });
+    std::fs::remove_dir_all(&folder).unwrap();
+    let [program, blended] = programs.map(Result::unwrap);
+
+    // The surface over a place, blended as in displace.wgsl.
+    let pixel = 10.0 / width as f32;
+    let top = |x: f32, z: f32| {
+        let at = [x / pixel + 25.0, -z / pixel + 18.5];
+        let near = at.map(f32::floor);
+        let weights = [0, 1].map(|i| {
+            let f = at[i] - near[i] - 0.5;
+            [
+                0.5 * (0.5 - f).powi(2),
+                0.75 - f * f,
+                0.5 * (0.5 + f).powi(2),
+            ]
+        });
+        let mut sum = 0.0;
+        for j in 0..3 {
+            for i in 0..3 {
+                let column = (near[0] as i32 + i - 1).rem_euclid(width as i32) as usize;
+                let row = (near[1] as i32 + j - 1).rem_euclid(height as i32) as usize;
+                let weight = weights[0][i as usize] * weights[1][j as usize];
+                sum += weight * bytes[row * width + column] as f32 / 255.0;
+            }
+        }
+        3.0 * sum
+    };
+    const ACROSS: usize = 480;
+    let step = 24.0 / ACROSS as f32;
+    let mut surface = Vec::new();
+    for j in 0..=ACROSS {
+        for i in 0..=ACROSS {
+            let (x, z) = (i as f32 * step - 12.0, j as f32 * step - 12.0);
+            surface.push([x, top(x, z), z]);
+        }
+    }
+    let grid = crate::mesh::Grid::around([-6.0, -0.4, -6.0], [6.0, 5.0, 6.0], 19);
+    let field = field::Field::new(&device);
+    let found = field.distances(&device, &queue, &program, &grid).unwrap();
+    let blended = field.distances(&device, &queue, &blended, &grid).unwrap();
+    let [nx, ny, _] = grid.counts.map(|n| n as usize);
+    let mut share = 0.0;
+    for (at, d) in found.iter().enumerate() {
+        let place = [at % nx, at / nx % ny, at / (nx * ny)];
+        let p = [0, 1, 2].map(|i| grid.origin[i] + place[i] as f32 * grid.cell);
+        let over = p[1] - top(p[0], p[2]);
+        assert!(
+            d * over >= 0.0 || over.abs() < 1e-3,
+            "{p:?}: {d}, {over} above"
+        );
+        let squares = surface
+            .iter()
+            .map(|s| (0..3).map(|i| (s[i] - p[i]).powi(2)).sum::<f32>());
+        let nearest = squares.fold(f32::MAX, f32::min).sqrt();
+        assert!(d.abs() <= nearest + 1e-3, "{p:?}: {d}, but {nearest} away");
+        let blend = blended[at];
+        assert!(
+            blend * over >= 0.0 || over.abs() < 1e-3,
+            "{p:?}: {blend}, {over} above"
+        );
+        assert!(
+            blend.abs() <= nearest + 1e-3,
+            "{p:?}: {blend}, but {nearest} away"
+        );
+        share += d.abs() / nearest.max(1e-3) / found.len() as f32;
+    }
+    // Safe, but not by taking tiny steps everywhere.
+    assert!(share > 0.25, "{share}");
+
+    // A point of the surface.
+    let at = [2.3, top(2.3, -1.1), -1.1];
+    let there = field.surfaces(&device, &queue, &program, &[at]).unwrap()[0];
+    assert!(there[3].abs() < 1e-4, "{}", there[3]);
 }

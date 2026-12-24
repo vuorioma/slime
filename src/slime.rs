@@ -9,6 +9,7 @@ mod syntax;
 #[cfg(test)]
 mod tests;
 
+use crate::heights::{self, HeightMap};
 use crate::texture::Image;
 use bounds::{Aabb, Placement};
 pub use params::Frame;
@@ -24,14 +25,14 @@ pub type Instruction = [u32; 4];
 /// interpreter keeps the four that weigh most at each point of the surface.
 pub const MAX_MATERIALS: usize = 256;
 
-// The instructions of the interpreter: 40 in total.
+// The instructions of the interpreter: 42 in total.
 //   Solids:           BOX, SPHERE, CYLINDER, CONE, TORUS
 //   Profiles:         CIRCLE, RECTANGLE, POLYGON, STROKE
 //   Profile to solid: SLAB, EXTRUDE, REVOLVE, REVOLVED, SWEEP
 //   Move the sample:  ROTATE, TRANSLATE, SCALE, ELONGATE, REFLECT, MIRROR
 //   Repeat:           ARRAY, RING, RING_FLAT
 //   Combine:          UNION, INTERSECTION, DIFFERENCE, SMOOTH
-//   Change distance:  OFFSET, SHELL, SCALE_DISTANCE
+//   Change distance:  OFFSET, SHELL, SCALE_DISTANCE, DISPLACE, CALM
 //   Material:         PAINT
 //   Stack:            PUSH_POSITION, POP_POSITION, SEED
 //   Culling:          SKIP
@@ -76,6 +77,13 @@ const RING: u32 = 37; // ARRAY around y: count, 0 or 1 as in ARRAY, angle of the
 const RING_FLAT: u32 = 38; // RING in the plane of a profile, around the origin
 const REFLECT: u32 = 39; // reflects the sample in the plane through the origin with this normal
 const MIRROR: u32 = 40; // REFLECT, but only for a sample behind the plane
+const DISPLACE: u32 = 41; // which height map, the height of white, how many units wide the image is
+const CALM: u32 = 42; // makes a distance safe that RAW ones went into: how high they reach, their smallest scale
+/// Added to the height map's number in a DISPLACE whose distance goes into a
+/// blend, an offset or another DISPLACE. The usual one jumps where the
+/// interpreter knows more or less about the image, which would show there. A
+/// raw one does not, but is too large next to a slope.
+const RAW: u32 = 1 << 31;
 
 /// What a painted surface is made of.
 #[derive(Debug, Clone, PartialEq)]
@@ -141,6 +149,8 @@ pub struct Program {
     pub materials: Vec<Material>,
     /// The image of each material that has a texture for its colour.
     pub images: Vec<Option<Arc<Image>>>,
+    /// The height maps of the model. DISPLACE names one by its place here.
+    pub heights: Vec<Arc<HeightMap>>,
     /// The parts that an export writes as objects of their own. Empty when
     /// the model is one object.
     pub objects: Vec<Object>,
@@ -298,6 +308,8 @@ struct Node {
     depth: usize,
     /// About how many records the shape takes.
     records: usize,
+    /// Whether there is a DISPLACE in it.
+    displaced: bool,
     kind: Kind,
 }
 
@@ -348,7 +360,15 @@ impl Node {
         if !(radius * 8.0).is_finite() {
             return Err("shape size is not finite".into());
         }
+        let displaced = match &kind {
+            Kind::Leaf(_) | Kind::Points(..) => false,
+            Kind::Modifier(op, s) => op[0] == DISPLACE || s.displaced,
+            Kind::Transform(_, s) | Kind::Extrude(_, s) | Kind::Sweep(_, _, s) => s.displaced,
+            Kind::Copies(_, s) => s.displaced,
+            Kind::Fold(_, shapes) => shapes.iter().any(|s| s.displaced),
+        };
         Ok(Rc::new(Node {
+            displaced,
             dim,
             bound: bounds::of(dim, radius, &kind, true),
             safe: bounds::of(dim, radius, &kind, false),
@@ -409,7 +429,7 @@ fn stack_depths(ops: &[Instruction]) -> Result<(usize, usize)> {
             CYLINDER | CONE | TORUS | STROKE | SWEEP => d += 1,
             SEED if d > 0 => d += 1,
             UNION | INTERSECTION | DIFFERENCE | SMOOTH | EXTRUDE if d >= 2 => d -= 1,
-            OFFSET | SHELL | SCALE_DISTANCE | REVOLVED | PAINT if d > 0 => {}
+            OFFSET | SHELL | SCALE_DISTANCE | REVOLVED | PAINT | DISPLACE | CALM if d > 0 => {}
             ROTATE | TRANSLATE | SCALE | REVOLVE | VERTEX | CENTRE | HALF_SIZE | ARRAY | STEP => {}
             SIDE | RING | RING_FLAT | REFLECT | MIRROR | ELONGATE => {}
             // SKIP reads the distance below it and jumps over a balanced run.
@@ -450,12 +470,21 @@ pub fn encode_with(
 
 fn build(source: &str, entry: &str, chosen: &[Parameter], folder: &Path) -> Result<Program> {
     let forms = syntax::parse(source)?;
-    let (shape, params, materials) = eval::construct(&forms, entry, chosen)?;
+    let (shape, params, materials, maps) = eval::construct(&forms, entry, chosen)?;
     let image = |material: &Material| match &material.color {
         Color::Texture(path) => crate::texture::shared(&folder.join(path)).map(Some),
         Color::Rgb(_) => Ok(None),
     };
     let images = materials.iter().map(image).collect::<Result<Vec<_>>>()?;
+    let maps = maps.iter().map(|path| heights::shared(&folder.join(&**path)));
+    let heights = maps.collect::<Result<Vec<_>>>()?;
+    let pixels = |map: &Arc<HeightMap>| map.width as usize * map.height as usize;
+    if heights.iter().map(pixels).sum::<usize>() > heights::MAX_PIXELS {
+        return Err(format!(
+            "the height maps have more than {} pixels together",
+            heights::MAX_PIXELS
+        ));
+    }
     if shape.dim != 3 {
         return Err(format!(
             "{entry} returns a profile. Use extrude or revolve to make a solid"
@@ -479,6 +508,7 @@ fn build(source: &str, entry: &str, chosen: &[Parameter], folder: &Path) -> Resu
                 span: [part.shape.bound.min, part.shape.bound.max],
                 materials: Vec::new(),
                 images: Vec::new(),
+                heights: heights.clone(),
                 objects: Vec::new(),
                 entry: entry.to_owned(),
                 source: String::new(),
@@ -523,6 +553,7 @@ fn build(source: &str, entry: &str, chosen: &[Parameter], folder: &Path) -> Resu
         span: [shape.bound.min, shape.bound.max],
         materials,
         images,
+        heights,
         objects,
         entry: entry.to_owned(),
         source: source.to_owned(),

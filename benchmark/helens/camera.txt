@@ -1,0 +1,2 @@
+# Where the camera stands, what it looks at, and the field of view of the photo in degrees.
+-17.195,13.15,78.455 -2.4113,9.461,-0.0854 34.635

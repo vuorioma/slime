@@ -70,16 +70,55 @@ fn closer(numbers: &Numbers, name: &str, now: f64) -> String {
 }
 
 /// The camera of a scene: its position and what it looks at, as in
-/// `0,30,-140 0,20,0`. Lines that start with # are comments.
-fn camera(text: &str) -> std::result::Result<gpu::Camera, String> {
+/// `0,30,-140 0,20,0`, and how much larger to draw the picture than the part
+/// of it that counts. That is 1 unless a field of view follows, which is
+/// for a photo that shows less than Slime's own camera. Lines that start
+/// with # are comments.
+fn camera(text: &str) -> std::result::Result<(gpu::Camera, f64), String> {
     let lines = text.lines().filter(|line| !line.trim().starts_with('#'));
     let parts: Vec<_> = lines.flat_map(str::split_whitespace).collect();
-    let [position, target] = parts[..] else {
-        return Err("it needs a position and a target, as x,y,z x,y,z".into());
+    let (position, target, view) = match parts[..] {
+        [position, target] => (position, target, None),
+        [position, target, view] => (position, target, Some(view)),
+        _ => return Err("it needs a position and a target, as x,y,z x,y,z".into()),
     };
+    let larger = view.map_or(Ok(1.0), |view| {
+        let degrees: f64 = view
+            .parse()
+            .map_err(|_| format!("the field of view is a number of degrees, not {view}"))?;
+        // Slime's own is one half to each side at FOCAL.
+        let larger = 1.0 / (degrees.to_radians() / 2.0).tan() / gpu::FOCAL;
+        // Up to 1.0001 for one that is Slime's own but rounded.
+        if (0.9999..=8.0).contains(&larger) {
+            Ok(larger.max(1.0))
+        } else {
+            let most = (1.0 / gpu::FOCAL).atan().to_degrees() * 2.0;
+            Err(format!(
+                "the field of view goes from 6 to {most:.1} degrees"
+            ))
+        }
+    })?;
     let position = crate::point_from("the camera's position", position)?;
     let target = crate::point_from("the camera's target", target)?;
-    crate::aim(Some(position), Some(target))?.ok_or("no camera".into())
+    let camera = crate::aim(Some(position), Some(target))?.ok_or("no camera")?;
+    Ok((camera, larger))
+}
+
+/// A side of the picture to draw, for one of which `side` pixels in the
+/// middle count. The same number is left over at both ends.
+fn drawn(side: u32, larger: f64) -> u32 {
+    side + 2 * ((side as f64 * (larger - 1.0) / 2.0).round() as u32)
+}
+
+/// The middle of a picture with three bytes a pixel.
+fn middle_of(rgb: &[u8], from: [u32; 2], to: [u32; 2]) -> Vec<u8> {
+    let [left, top] = [0, 1].map(|i| ((from[i] - to[i]) / 2) as usize);
+    let rows = rgb.chunks_exact(from[0] as usize * 3);
+    rows.skip(top)
+        .take(to[1] as usize)
+        .flat_map(|row| &row[left * 3..][..to[0] as usize * 3])
+        .copied()
+        .collect()
 }
 
 /// The size of the picture to compare with a reference of this size: the
@@ -194,14 +233,15 @@ pub fn run(root: &Path, save: bool) -> Result<()> {
     for (scene, folder, file) in &scenes {
         eprintln!("measuring {scene}");
         let list = folder.join("camera.txt");
-        let camera = std::fs::read_to_string(&list)
+        let (camera, larger) = std::fs::read_to_string(&list)
             .map_err(|e| e.to_string())
             .and_then(|text| camera(&text))
             .map_err(|e| format!("{}: {e}", list.display()))?;
 
         let right = reference(&folder.join("reference.png"))?;
         let size = right.as_ref().map_or([SIDE; 2], |(size, _)| *size);
-        let picture = bench.picture(size);
+        let whole_size = size.map(|side| drawn(side, larger));
+        let picture = bench.picture(whole_size);
 
         let mut times: [Vec<Duration>; 2] = Default::default();
         // As in the viewer, the last program stays until the next is shown.
@@ -221,7 +261,7 @@ pub fn run(root: &Path, save: bool) -> Result<()> {
             }
             _last = Some(program);
         }
-        let rgb = bench.pixels(&picture)?;
+        let rgb = middle_of(&bench.pixels(&picture)?, whole_size, size);
         let out = pictures.join(format!("{scene}.png"));
         crate::png::write(&out, size[0], size[1], &rgb)?;
         let name = format!("{scene} PSNR");
@@ -309,9 +349,21 @@ mod tests {
 
     #[test]
     fn a_camera_is_a_position_and_a_target() {
-        let read = camera("# a comment\n0,1,-9 0,1,0\n").unwrap();
+        let (read, larger) = camera("# a comment\n0,1,-9 0,1,0\n").unwrap();
         assert_eq!((read.distance, read.target), (9.0, [0.0, 1.0, 0.0]));
+        assert_eq!(larger, 1.0);
         assert!(camera("0,1,-9").is_err() && camera("").is_err());
+    }
+
+    #[test]
+    fn a_narrower_view_is_the_middle_of_a_larger_picture() {
+        let (_, larger) = camera("0,1,-9 0,1,0 22.86").unwrap();
+        assert!((larger - 2.0191).abs() < 1e-3, "{larger}");
+        assert!(camera("0,1,-9 0,1,0 60").is_err() && camera("0,1,-9 0,1,0 wide").is_err());
+        assert_eq!([drawn(100, 1.0), drawn(100, 1.31)], [100, 132]);
+        let numbered: Vec<u8> = (0..4 * 4).flat_map(|i| [i; 3]).collect();
+        let middle = middle_of(&numbered, [4, 4], [2, 2]);
+        assert_eq!(middle, [5, 6, 9, 10].map(|i| [i; 3]).concat());
     }
 
     #[test]

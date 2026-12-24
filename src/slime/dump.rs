@@ -78,6 +78,13 @@ fn decode(op: Instruction) -> String {
             }
             REFLECT => ("REFLECT", 3),
             MIRROR => ("MIRROR", 3),
+            DISPLACE => {
+                let [height, scale] = [op[2], op[3]].map(f32::from_bits);
+                let raw = if op[1] & RAW != 0 { ", raw" } else { "" };
+                let map = op[1] & !RAW;
+                return format!("DISPLACE by map {map}, {height} high and {scale} wide{raw}");
+            }
+            CALM => ("CALM", 2),
             _ => return "UNKNOWN".into(),
         };
         let mut text = name.to_owned();

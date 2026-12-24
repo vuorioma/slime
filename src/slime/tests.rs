@@ -1315,3 +1315,63 @@ fn a_repeated_call_gives_what_it_gave_before() {
     let error = encode(&format!("{doubling} (defn myshape [] (f40))")).unwrap_err();
     assert!(error.contains("expansion limit"), "{error}");
 }
+
+#[test]
+fn displace_reads_its_image_where_the_shape_is_sampled() {
+    let folder = std::env::temp_dir().join(format!("slime-encode-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    for name in ["a.png", "b.png"] {
+        std::fs::write(folder.join(name), crate::png::bytes(1, 1, &[255; 3])).unwrap();
+    }
+    let of = |body: &str| {
+        let source = format!("(defn myshape [] {body})");
+        encode_with(&source, "myshape", &[], &folder)
+    };
+    let codes = |program: &Program| program.ops.iter().map(|op| op[0]).collect::<Vec<_>>();
+    let ground = "(translate [0 -1 0] (box :size [8 2 8]))";
+    let hill = format!("(displace \"a.png\" :height 3 :scale 8 {ground})");
+
+    let program = of(&hill).unwrap();
+    let moved = [PUSH_POSITION, TRANSLATE, BOX, POP_POSITION, DISPLACE, UNION];
+    assert_eq!(codes(&program), moved);
+    assert_eq!(
+        program.ops[4],
+        [DISPLACE, 0, 3f32.to_bits(), 8f32.to_bits()]
+    );
+    // The box grows by the height.
+    assert_eq!(program.span, [[-7.0, -5.0, -7.0], [7.0, 3.0, 7.0]]);
+
+    // Each image is there once, whatever uses it.
+    let program = of(&format!(
+        "(union {hill} (displace \"b.png\" (box)) (translate [30 0 0] {hill}))"
+    ));
+    assert_eq!(program.unwrap().heights.len(), 2);
+
+    // A blend and an offset get a raw distance, made safe once at the end.
+    let program = of(&format!(
+        "(scale 2 (offset 0.1 (smooth-union 1 {hill} (sphere))))"
+    ));
+    let program = program.unwrap();
+    let displace = program.ops.iter().find(|op| op[0] == DISPLACE).unwrap();
+    assert_eq!(displace[1], RAW);
+    let calms: Vec<_> = program.ops.iter().filter(|op| op[0] == CALM).collect();
+    assert_eq!(calms, [&instruction(CALM, &[3.0, 1.0])]);
+
+    for (body, why) in [
+        ("(displace \"none.png\" (box))", "none.png"),
+        ("(displace \"a.png\" (circle))", "solid"),
+        ("(displace 3 (box))", "path of a PNG"),
+        (
+            "(displace \"a.png\" :height 0 (box))",
+            "height must be positive",
+        ),
+        (
+            "(displace \"a.png\" :scale -1 (box))",
+            "scale must be positive",
+        ),
+    ] {
+        let error = of(body).unwrap_err();
+        assert!(error.contains(why), "{error}");
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
+}

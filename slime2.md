@@ -1,6 +1,6 @@
 # Slime 2: the next steps
 
-A plan, judged by `PILLARS.md`. Step 1 is built, and part of step 4. The rest is not.
+A plan, judged by `PILLARS.md`. Steps 1 to 3 are built, and part of step 4.
 
 
 ## 1. A benchmark that runs with one command (built)
@@ -15,33 +15,22 @@ For every scene in `benchmark`:
 
 It saves a baseline to compare with, which changes only on request. It draws few and small frames: 384 x 384 was enough to see a difference of 1%.
 
-## 2. A terrain scene with a reference
+## 2. A terrain scene with a reference (built)
 
-A photo of a real landscape, with the camera placed to match it. Make it in Slime as well as it goes today. This is what `DISPLACE` has to beat.
+`benchmark/helens`: Mount St. Helens from Johnston Ridge, with a photo, a 16-bit height map of the same place, and the camera fitted to the skyline. There is no version without `DISPLACE` to compare with.
 
-## 3. `DISPLACE`
+## 3. `DISPLACE` (built)
 
 ```clojure
 (displace "terrain.png" :height 20 :scale 200 ground)
 ```
 
-Pushes the surface out along its normal by a height map. The image is read at `p.xz`, seen from above, and `:scale` is how many units one image covers. On flat ground this gives exactly the terrain in the image.
+Pushes the surface out by a height map, read at `p.xz`. The language page says how to use it. How it works:
 
-**In the interpreter,** it is one instruction with the image, the height and the scale, and a data record with the safety factor below. It subtracts the height from the distance on top of the stack.
-
-- **It gets its own version of the shader,** used only for models with a `displace` in them. In a test, an unused instruction that reads an image made Sanctum 18% slower and Skyhaven 15%. All other models keep the shader they have today. The lines of `DISPLACE` can be marked and left out, as the `uv` lines are.
-- **Every place that runs the interpreter** needs the image: the tracer, and the passes that sample the mesh.
-- **Steep images need shorter steps.** The encoder finds the steepest slope in the image and works out a factor for the distance. Without it the tracer steps through the surface and leaves holes.
-- **Far from the surface,** it can subtract the whole height and skip the image.
-- **The position** has to be the one from before the shape moved it, so the encoder saves it where needed.
-- **The box** grows by the height.
-
-**Known limits,** for the language page where they matter:
-
-- The sides of the ground swell too. Cut the terrain a little inside its edges.
-- An 8-bit image makes terraces: a height of 20 gives steps of about 0.08. Check whether the image reader keeps 16 bits.
-
-**Done when** the terrain scene is much closer to its reference, or as close with fewer lines, and Sanctum and Skyhaven have not changed in pictures or time.
+- **It has its own version of the shader,** used only for models with a `displace` in them. Lines marked `displace` are left out of the other.
+- **Steep images need shorter steps.** One factor from the steepest slope of the image would be 6 for Helens and more than 100 where an image does not repeat cleanly. So `heights.rs` stores the highest, the lowest and the steepest around every cell of 8, 32, 128 pixels and so on. A sample takes the longest step that one of them proves safe.
+- **Blends, offsets and a `displace` in another one** need a distance without jumps. They get the plain difference, marked raw, and a `CALM` after them makes the result safe.
+- **The slope has no jumps,** since each height is blended from nine pixels. That rounds off the sharpest peaks by a fraction of a pixel.
 
 ## 4. Faster without changing the pictures
 

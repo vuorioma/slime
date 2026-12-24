@@ -2,6 +2,8 @@
 // gpu.rs. distance_within leaves out every line marked uv at its end. The tracer
 // and the grid sampler call it. surface_within leaves out every line marked
 // distance, and also finds where on its primitive the nearest surface is.
+// Lines marked displace are only there for a model with a DISPLACE, which also
+// gets the functions in displace.wgsl.
 //
 // Beside each distance, surface_within keeps a place of three numbers:
 //   solid    u and v, the texture coordinates, in units of length.
@@ -227,6 +229,8 @@ fn surface_within(world: vec3f, limit: f32) -> Surface { // uv
             }
             case 39u: { p -= 2.0 * dot(p, args) * args; } // REFLECT: normal
             case 40u: { p -= 2.0 * min(dot(p, args), 0.0) * args; } // MIRROR: normal
+            case 41u: { distances[sd - 1u] = displaced(p, distances[sd - 1u], inst); } // displace
+            case 42u: { distances[sd - 1u] = calmed(distances[sd - 1u], args.x, args.y); } // displace
             case 26u: { // PAINT: the number of the material
                 paints[sd - 1u] = painted(paints[sd - 1u], args.x); // uv
             }

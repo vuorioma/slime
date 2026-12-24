@@ -1,4 +1,5 @@
 use crate::atlas::Atlas;
+use crate::heights::HeightMap;
 use crate::mesh::{Grid, Mesh};
 use crate::skin::{Grade, Skin};
 use crate::slime::{Color, Frame, Program};
@@ -9,30 +10,37 @@ use winit::{dpi::PhysicalSize, window::Window};
 
 const TRACE: &str = include_str!("trace.wgsl");
 const INTERPRETER: &str = include_str!("interpreter.wgsl");
+const DISPLACE: &str = include_str!("displace.wgsl");
 
-/// The interpreter without the lines that end in this mark.
-fn interpreter(without: &str) -> String {
-    let kept = INTERPRETER
-        .lines()
-        .filter(|line| !line.trim_end().ends_with(without));
+/// A shader without the lines that end in one of these marks.
+fn without(shader: &str, marks: &[&str]) -> String {
+    let marked = |line: &&str| marks.iter().any(|mark| line.trim_end().ends_with(mark));
+    let kept = shader.lines().filter(|line| !marked(line));
     kept.flat_map(|line| [line, "\n"]).collect()
 }
 
 /// What draws the mesh: the tracer, the sky and SOLID.
 fn mesh_shader() -> String {
-    format!("{}\n{}\n{SOLID}", shader(), sky::SKY)
+    format!("{}\n{}\n{SOLID}", shader(false), sky::SKY)
 }
 
 /// The tracer and both forms of the interpreter: distance_at, which only
 /// measures, and surface_at, which also finds the texture coordinates.
-pub fn shader() -> &'static str {
-    static SHADER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    SHADER.get_or_init(|| {
-        format!(
-            "{TRACE}\n{}\n{}",
-            interpreter("// uv"),
-            interpreter("// distance")
-        )
+/// `displaced` is for a model with a DISPLACE. The code for that would slow
+/// down every other model.
+pub fn shader(displaced: bool) -> &'static str {
+    static SHADERS: [std::sync::OnceLock<String>; 2] = [const { std::sync::OnceLock::new() }; 2];
+    SHADERS[displaced as usize].get_or_init(|| {
+        if displaced {
+            let trace = without(TRACE, &["// plain"]);
+            let measures = without(INTERPRETER, &["// uv"]);
+            let places = without(INTERPRETER, &["// distance"]);
+            return format!("{trace}\n{DISPLACE}\n{measures}\n{places}");
+        }
+        let trace = without(TRACE, &["// displace"]);
+        let measures = without(INTERPRETER, &["// uv", "// displace"]);
+        let places = without(INTERPRETER, &["// distance", "// displace"]);
+        format!("{trace}\nconst MOST_STEPS = 256;\n{measures}\n{places}")
     })
 }
 
@@ -421,6 +429,9 @@ fn fs(corner: Corner) -> @location(0) vec4f {
 }
 "#;
 
+/// The focal length in trace.wgsl, in half the shorter side of the view.
+pub const FOCAL: f64 = 2.45;
+
 /// Where the camera is: on a sphere around the point it looks at.
 #[derive(Clone, Copy)]
 pub struct Camera {
@@ -482,6 +493,8 @@ pub struct Renderer {
     config: wgpu::SurfaceConfiguration,
     device: wgpu::Device,
     queue: wgpu::Queue,
+    tracers: Tracers,
+    /// The tracer for the model that is shown.
     pipeline: wgpu::RenderPipeline,
     frame: wgpu::Buffer,
     bindings: wgpu::BindGroup,
@@ -1114,7 +1127,8 @@ impl Renderer {
             .ok_or("The surface has no compatible format")?;
         surface.configure(&device, &config);
 
-        let pipeline = pipeline(&device, config.format);
+        let mut tracers = Tracers::new(&device, config.format);
+        let pipeline = tracers.of(&device, program);
         let frame = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Viewport and bounding box"),
             size: std::mem::size_of::<Frame>() as u64,
@@ -1138,6 +1152,7 @@ impl Renderer {
             config,
             device,
             queue,
+            tracers,
             pipeline,
             frame,
             bindings,
@@ -1164,6 +1179,7 @@ impl Renderer {
 
     pub fn replace_program(&mut self, program: &Program) {
         self.materials = Materials::new(&self.device, &self.queue, program, Some(&self.materials));
+        self.pipeline = self.tracers.of(&self.device, program);
         self.bindings = bind(
             &self.device,
             &self.pipeline,
@@ -1508,8 +1524,31 @@ async fn adapter(
     Err("No Vulkan or Direct3D 12 adapter found".into())
 }
 
-fn pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
-    fullscreen(device, format, shader(), "Sphere tracing")
+/// The sphere tracer in its two forms. The one for models with a DISPLACE is
+/// made when the first such model comes.
+struct Tracers {
+    format: wgpu::TextureFormat,
+    plain: wgpu::RenderPipeline,
+    displaced: Option<wgpu::RenderPipeline>,
+}
+
+impl Tracers {
+    fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+        Self {
+            format,
+            plain: fullscreen(device, format, shader(false), "Sphere tracing"),
+            displaced: None,
+        }
+    }
+
+    /// The one that this program needs.
+    fn of(&mut self, device: &wgpu::Device, program: &Program) -> wgpu::RenderPipeline {
+        if program.heights.is_empty() {
+            return self.plain.clone();
+        }
+        let make = || fullscreen(device, self.format, shader(true), "Sphere tracing, displaced");
+        self.displaced.get_or_insert_with(make).clone()
+    }
 }
 
 /// A pipeline that runs the shader's `fs` over every pixel of its target.
@@ -1811,7 +1850,7 @@ pub async fn render(
     let (_, adapter) = adapter(None).await?;
     let (device, queue) = adapter.request_device(&Default::default(), None).await?;
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
-    let pipeline = pipeline(&device, format);
+    let pipeline = Tracers::new(&device, format).of(&device, program);
     let frame = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("Viewport and bounding box"),
         size: std::mem::size_of::<Frame>() as u64,
@@ -2015,8 +2054,62 @@ pub fn resized(image: &crate::texture::Image, size: [u32; 2]) -> Vec<u8> {
     out
 }
 
-/// The materials of a program on the GPU, for the tracer and the mesh.
+/// The height maps of a program on the GPU, for the interpreter.
+struct Heights {
+    buffer: wgpu::Buffer,
+    /// What the buffer was made from.
+    maps: Vec<Arc<HeightMap>>,
+}
+
+/// Whether two lists hold the very same things.
+fn same<T>(a: &[Arc<T>], b: &[Arc<T>]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| Arc::ptr_eq(a, b))
+}
+
+impl Heights {
+    /// None for a program without a DISPLACE. The maps stay on the GPU if
+    /// they are the same as in `last`.
+    fn new(device: &wgpu::Device, program: &Program, last: Option<&Self>) -> Option<Self> {
+        let maps = program.heights.clone();
+        if maps.is_empty() {
+            return None;
+        }
+        let buffer = match last.filter(|last| same(&last.maps, &maps)) {
+            Some(last) => last.buffer.clone(),
+            None => {
+                // First where each one starts.
+                let mut words = Vec::new();
+                let mut start = maps.len();
+                for map in &maps {
+                    words.push(start as u32);
+                    start += map.words.len();
+                }
+                for map in &maps {
+                    words.extend(&map.words);
+                }
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("Height maps"),
+                    contents: bytemuck::cast_slice(&words),
+                    usage: wgpu::BufferUsages::STORAGE,
+                })
+            }
+        };
+        Some(Self { buffer, maps })
+    }
+
+    /// Binding 3, in displace.wgsl.
+    fn entry(&self) -> wgpu::BindGroupEntry<'_> {
+        wgpu::BindGroupEntry {
+            binding: 3,
+            resource: self.buffer.as_entire_binding(),
+        }
+    }
+}
+
+/// The materials of a program on the GPU, for the tracer and the mesh, and
+/// its height maps, for the tracer.
 struct Materials {
+    heights: Option<Heights>,
     data: wgpu::Buffer,
     images: wgpu::TextureView,
     /// What `images` was made from, a layer for each.
@@ -2041,11 +2134,7 @@ impl Materials {
         });
         // In the order of material_data.
         let layers: Vec<_> = program.images.iter().flatten().cloned().collect();
-        let same = |last: &&Self| {
-            let pairs = || last.layers.iter().zip(&layers);
-            last.layers.len() == layers.len() && pairs().all(|(a, b)| Arc::ptr_eq(a, b))
-        };
-        let images = match last.filter(same) {
+        let images = match last.filter(|last| same(&last.layers, &layers)) {
             Some(last) => last.images.clone(),
             None => Self::upload(device, queue, &layers),
         };
@@ -2058,6 +2147,7 @@ impl Materials {
             ..Default::default()
         });
         Self {
+            heights: Heights::new(device, program, last.and_then(|last| last.heights.as_ref())),
             data,
             images,
             layers,
@@ -2148,6 +2238,7 @@ fn bind(
         usage: wgpu::BufferUsages::STORAGE,
     });
     let mut entries = materials.entries();
+    entries.extend(materials.heights.as_ref().map(Heights::entry));
     for (binding, buffer) in [&code, frame, &outlines].into_iter().enumerate() {
         entries.push(wgpu::BindGroupEntry {
             binding: binding as u32,

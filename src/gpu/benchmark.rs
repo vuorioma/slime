@@ -10,7 +10,7 @@ const PART: u32 = 128;
 pub struct Bench {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    pipeline: wgpu::RenderPipeline,
+    tracers: Tracers,
     frame: wgpu::Buffer,
     /// Of the program shown last.
     materials: Option<Materials>,
@@ -24,7 +24,7 @@ impl Bench {
         let (device, queue) = adapter.request_device(&Default::default(), None).await?;
         let info = adapter.get_info();
         Ok(Self {
-            pipeline: pipeline(&device, FORMAT),
+            tracers: Tracers::new(&device, FORMAT),
             frame: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Viewport and bounding box"),
                 size: std::mem::size_of::<Frame>() as u64,
@@ -67,7 +67,8 @@ impl Bench {
     ) -> Duration {
         let (device, queue) = (&self.device, &self.queue);
         let materials = Materials::new(device, queue, program, self.materials.as_ref());
-        let bindings = bind(device, &self.pipeline, &self.frame, program, &materials);
+        let pipeline = self.tracers.of(device, program);
+        let bindings = bind(device, &pipeline, &self.frame, program, &materials);
         let began = Instant::now();
         let (width, height) = (picture.width(), picture.height());
         let view = picture.create_view(&Default::default());
@@ -76,7 +77,7 @@ impl Bench {
         camera.write(&mut values);
         queue.write_buffer(&self.frame, 0, bytemuck::cast_slice(&values));
         for tile in tiles(width, height, PART) {
-            trace_tile(device, queue, &view, &self.pipeline, &bindings, tile);
+            trace_tile(device, queue, &view, &pipeline, &bindings, tile);
         }
         let took = began.elapsed();
         self.materials = Some(materials);

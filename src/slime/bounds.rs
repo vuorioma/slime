@@ -222,6 +222,10 @@ pub fn of(dim: u8, radius: f32, kind: &Kind, tight: bool) -> Aabb {
             OFFSET => bound(s).grow(n(op, 1).max(0.0)),
             SHELL => bound(s).grow(n(op, 1) / 2.0),
             PAINT => bound(s),
+            DISPLACE if tight => bound(s).grow(n(op, 2)),
+            // How far the shape is says little about the distance, so no box
+            // is sure to be nearer.
+            DISPLACE => Aabb::cube(3, FLAT),
             _ => loose,
         },
         Kind::Sweep(_, path, s) => {
@@ -408,10 +412,12 @@ fn placed(s: &Shape, at: &Placement, tight: bool, budget: &mut usize) -> Aabb {
             }
             _ => return whole,
         },
+        Kind::Modifier(op, _) if op[0] == DISPLACE && !tight => return whole,
         Kind::Modifier(op, child) => {
             let by = match op[0] {
                 OFFSET => n(op, 1).max(0.0),
                 SHELL => n(op, 1) / 2.0,
+                DISPLACE => n(op, 2),
                 _ => 0.0,
             };
             // As much along each axis as a ball of that size.

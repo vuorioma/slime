@@ -1,0 +1,20 @@
+Mount St. Helens, Washington, seen from Johnston Ridge.
+
+reference.png
+  A photo by Brigitte Werner (werner22brigitte), CC0, scaled from 2560 x 1920 to 1280 x 960.
+  https://commons.wikimedia.org/wiki/File:Mount_St._Helens_USA_20120607.jpg
+  The date in its name is that of the upload.
+
+heightmap.png
+  Elevation from the 3D Elevation Program of the U.S. Geological Survey, which is in the public domain.
+  https://elevation.nationalmap.gov/arcgis/rest/services/3DEPElevation/ImageServer
+  2048 x 2048 pixels of 10 m, 16 bits, seen from above with north at the top.
+  UTM zone 10 north, metres: east 552000 to 572480, north 5107000 to 5127480.
+  0 is 489.22 m above the sea and 65535 is 2538.02 m, evenly in between.
+
+The camera of the photo, fitted to the skyline of the heightmap
+  East 560521, north 5125086, 1315 m above the sea.
+  It looks 169.34 degrees from north towards east, and 2.65 degrees down, without roll.
+  The field of view is 34.6 degrees from top to bottom. Slime's own is 44.4.
+  Half of the skyline is within 0.9 pixels of the photo's at 1280 pixels wide, and 90% within 1.9.
+  The ledge at the lower right is too small and too near for the heightmap.

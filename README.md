@@ -131,7 +131,7 @@ To draw another function of the file, name it with `--shape`. It must return a s
 | Category | Type rule | Forms |
 | --- | --- | --- |
 | Primitives | Create a solid or a profile from values | `box`, `sphere`, `cylinder`, `cone`, `capsule`, `torus` · `circle`, `rectangle`, `polygon`, `stroke` |
-| Operations | Take one or more shapes of the same type and return that type | `translate`, `rotate`, `scale`, `union`, `intersection`, `difference`, `smooth-union`, `offset`, `shell`, `array`, `ring`, `mirror`, and `paint` for solids |
+| Operations | Take one or more shapes of the same type and return that type | `translate`, `rotate`, `scale`, `union`, `intersection`, `difference`, `smooth-union`, `offset`, `shell`, `array`, `ring`, `mirror`, and `paint` and `displace` for solids |
 | Conversions | Change a profile into a solid | `extrude` along Z or `:axis`, `revolve` around Y, `sweep` along a path |
 
 The [compact language reference](web/slime.html) covers syntax, arguments, vector arithmetic and dimensions. Open it locally in a browser.
@@ -213,11 +213,11 @@ A scene is a folder in `benchmark`:
 | --- | --- |
 | `name/name.slime` | The scene. |
 | `name/reference.png` | What it should look like: one picture, typically a photo. |
-| `name/camera.txt` | Where the camera stands and what it looks at, as in `30,28,-120 0,22,0`. Place it to match the reference. |
+| `name/camera.txt` | Where the camera stands and what it looks at, as in `30,28,-120 0,22,0`. Place it to match the reference. A third value, as in `0,2,-9 0,1,0 34.6`, is the field of view of a photo across its shorter side, in degrees. It cannot be more than Slime's own 44.4. |
 
 The picture is drawn in the shape of the reference, with its longer side at 384 pixels, and written to `target/benchmark/name.png`. With a photo, look at the two side by side as well: light, texture and a camera that is a little off lower the PSNR even where the shape is right.
 
-Sanctum and Skyhaven were made without a reference, so Slime's own picture stands in for one. After changing such a scene on purpose, copy its new picture from `target/benchmark` over its `reference.png`.
+Helens is a real landscape: `helens/sources.txt` says where its photo and height map come from. Sanctum and Skyhaven were made without a reference, so Slime's own picture stands in for one. After changing such a scene on purpose, copy its new picture from `target/benchmark` over its `reference.png`.
 
 ### Current limits
 

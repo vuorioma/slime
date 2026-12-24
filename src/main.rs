@@ -2,6 +2,7 @@ mod atlas;
 mod benchmark;
 mod drop;
 mod gpu;
+mod heights;
 mod mesh;
 mod png;
 mod simplify;

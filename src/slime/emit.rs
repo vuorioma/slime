@@ -253,8 +253,17 @@ impl Node {
                 Ok(())
             })?,
             Kind::Modifier(op, child) => {
+                // DISPLACE reads its image where the shape was sampled.
+                let preserve = preserve || op[0] == DISPLACE;
                 child.emit(ops, preserve, strict || op[0] != PAINT)?;
-                ops.push(*op);
+                let mut op = *op;
+                if op[0] == DISPLACE && (strict || child.displaced) {
+                    op[1] |= RAW;
+                }
+                ops.push(op);
+                if !strict && op[0] != PAINT && child.displaced {
+                    ops.push(instruction(CALM, &self.raised()));
+                }
             }
             Kind::Copies(fold, child) => self.copies(ops, preserve, fold, strict, |ops| {
                 child.emit(ops, false, strict)
@@ -284,12 +293,39 @@ impl Node {
                 ops.push(simple(EXTRUDE));
             }
             Kind::Fold(op, shapes) => {
-                let strict = strict || op[0] == SMOOTH;
-                shapes[0].emit(ops, preserve || shapes.len() > 1, strict)?;
-                combine(ops, &shapes[1..], op, preserve, false, strict)?;
+                let inner = strict || op[0] == SMOOTH;
+                shapes[0].emit(ops, preserve || shapes.len() > 1, inner)?;
+                combine(ops, &shapes[1..], op, preserve, false, inner)?;
+                if inner && !strict && self.displaced {
+                    ops.push(instruction(CALM, &self.raised()));
+                }
             }
         }
         Ok(())
+    }
+
+    /// How far the DISPLACEs in this shape push its surface out at most, and
+    /// the smallest scale that one of them is drawn at.
+    fn raised(&self) -> [f32; 2] {
+        let none = [0.0, f32::INFINITY];
+        if !self.displaced {
+            return none;
+        }
+        let number = |x: u32| f32::from_bits(x);
+        match &self.kind {
+            Kind::Leaf(_) | Kind::Points(..) => none,
+            Kind::Modifier(op, s) if op[0] == DISPLACE => {
+                let [height, scale] = s.raised();
+                [height + number(op[2]), scale.min(1.0)]
+            }
+            Kind::Transform(op, s) if op[0] == SCALE => s.raised().map(|x| x * number(op[1])),
+            Kind::Transform(_, s) | Kind::Modifier(_, s) | Kind::Extrude(_, s) => s.raised(),
+            Kind::Sweep(_, _, s) | Kind::Copies(_, s) => s.raised(),
+            Kind::Fold(_, shapes) => shapes
+                .iter()
+                .map(|s| s.raised())
+                .fold(none, |a, b| [a[0].max(b[0]), a[1].min(b[1])]),
+        }
     }
 
     /// The nearest surface is on the copy that the sample is nearest to or

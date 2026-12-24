@@ -24,44 +24,61 @@ impl std::fmt::Debug for Image {
     }
 }
 
-/// An image that some model still uses, and what its file was like then.
-struct Loaded {
+/// Something read from a file that some model still uses, and what the file
+/// was like then.
+struct Loaded<T> {
     modified: SystemTime,
     length: u64,
-    image: Weak<Image>,
+    content: Weak<T>,
 }
 
-/// Reads a PNG file, unless a model in memory still has the image and the
-/// file has not changed since. Decoding takes most of the time of a reload,
-/// and the model on the screen has nearly always the same images as the next.
-pub fn shared(path: &Path) -> Result<Arc<Image>, String> {
-    static LOADED: Mutex<Option<HashMap<PathBuf, Loaded>>> = Mutex::new(None);
-    // Without a time to compare, the file is read every time.
-    let file = std::fs::metadata(path).ok();
-    let state = file.and_then(|file| Some((file.modified().ok()?, file.len())));
-    let mut loaded = LOADED.lock().unwrap_or_else(PoisonError::into_inner);
-    let loaded = loaded.get_or_insert_default();
-    if let Some(known) = loaded.get(path) {
-        if state == Some((known.modified, known.length)) {
-            if let Some(image) = known.image.upgrade() {
-                return Ok(image);
+/// What the models in memory have read from files. Decoding an image takes
+/// most of the time of a reload, and the model on the screen has nearly
+/// always the same images as the next.
+pub struct Cache<T>(Mutex<Option<HashMap<PathBuf, Loaded<T>>>>);
+
+impl<T> Cache<T> {
+    pub const fn new() -> Self {
+        Self(Mutex::new(None))
+    }
+
+    /// Reads a file, unless a model in memory still has it and the file has
+    /// not changed since.
+    pub fn get(
+        &self,
+        path: &Path,
+        read: impl FnOnce(&Path) -> Result<T, String>,
+    ) -> Result<Arc<T>, String> {
+        // Without a time to compare, the file is read every time.
+        let file = std::fs::metadata(path).ok();
+        let state = file.and_then(|file| Some((file.modified().ok()?, file.len())));
+        let mut loaded = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let loaded = loaded.get_or_insert_default();
+        if let Some(known) = loaded.get(path) {
+            if state == Some((known.modified, known.length)) {
+                if let Some(content) = known.content.upgrade() {
+                    return Ok(content);
+                }
             }
         }
-    }
-    let image = Arc::new(read(path)?);
-    if let Some((modified, length)) = state {
-        loaded.retain(|_, known| known.image.strong_count() > 0);
-        let image = Arc::downgrade(&image);
-        loaded.insert(
-            path.to_owned(),
-            Loaded {
+        let content = Arc::new(read(path)?);
+        if let Some((modified, length)) = state {
+            loaded.retain(|_, known| known.content.strong_count() > 0);
+            let known = Loaded {
                 modified,
                 length,
-                image,
-            },
-        );
+                content: Arc::downgrade(&content),
+            };
+            loaded.insert(path.to_owned(), known);
+        }
+        Ok(content)
     }
-    Ok(image)
+}
+
+/// Reads a PNG file, unless a model in memory still has the image.
+pub fn shared(path: &Path) -> Result<Arc<Image>, String> {
+    static LOADED: Cache<Image> = Cache::new();
+    LOADED.get(path, read)
 }
 
 /// Reads a PNG file.

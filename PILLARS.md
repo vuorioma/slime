@@ -5,8 +5,8 @@ Slime should be able to make any real-world shape, quickly, from little code. Th
 | Pillar | Unit |
 |---|---|
 | 1. Correctness | PSNR, in decibels |
-| 2. Essential context | Lines of code |
-| 3. Code to screen | Milliseconds |
+| 2. Code to screen | Milliseconds |
+| 3. Minimal context | Lines of code |
 
 They are measured on the scenes in `benchmark`, with `cargo run -- --benchmark`. A scene is something we want to make, with a reference to compare with. It goes in whether or not Slime can make it well today.
 
@@ -15,26 +15,29 @@ They are measured on the scenes in `benchmark`, with `cargo run -- --benchmark`.
 ## 1. Correctness
 
 How far the picture is from the reference. This covers both what Slime cannot express and what it draws wrongly, such as holes and torn surfaces.
+Correctness comes first. A change in the language should not change how the benchmarks look, unless it is intended.
 
 - **The reference is typically one photo** of something real. Place the camera to match it.
 - **Light and texture drown out the shape in a photo,** so the PSNR is only a hint. Compare it between versions of the same scene, never between scenes. Let someone who does not know which version is which pick the closer one.
 - **Sanctum and Skyhaven had no reference,** so Slime's own picture of each stands in for one. It shows what a change altered, not how good the scenes are.
 - **For a change that should not alter the picture,** compare with Slime's own picture from before. The goal is an identical one.
 
-## 2. Essential context
+## 2. Code to screen
 
-Everything an agent needs to write Slime: the language page, the small examples and the code of the scenes. A feature adds lines to the page and should take more out of the scenes.
+The time that a change to the code takes to appear as a picture in the SDF view: read the file, encode it, send it to the GPU and draw it. The interpreter is warm: leave out compiling the shader, and the first time after it, which also loads the images.
+
+- Look at each scene, not only the total, and compare with a fixed baseline. Many small losses add up.
+- Adding an one more instruction to the interpreter costs about 0.15% of a frame, but adding or removing one can also set off a jump of 16 to 18%, for reasons not yet known. So measure every change to it.
+
+On 24 December 2026, on an RTX 4070 and in the debug build, Sanctum takes about 116 ms from code to screen at 384 x 384, and Skyhaven about 195 ms. Runs of the same code differ by up to about 4%, and once by 13%. So run it again before believing a small change.
+
+## 3. Minimal context
+
+Everything an agent needs to write Slime: `web/slime.html` and the contents of `examples`.
+The context should be minimal: any change that enlarges the context should be justified by an improvement in Code to screen time or the correctness measure.
 
 - Moving a helper from a scene into Slime does not count as saving it. A builtin has to do what a Slime function cannot, or shorten several unrelated scenes.
 - Lines are laid out as usual. Making them longer saves nothing.
 
 On 24 December 2026 the language page has 138 lines, the small examples 292, and the first two scenes 5,462.
 
-## 3. Code to screen
-
-The time that a change to the code takes to appear as a picture in the SDF view: read the file, encode it, send it to the GPU and draw it. The interpreter is warm: leave out compiling the shader, and the first time after it, which also loads the images.
-
-- Look at each scene, not only the total, and compare with a fixed baseline. Many small losses add up.
-- The number of instructions in the interpreter is not a goal. One more costs about 0.15% of a frame, but adding or removing one can also set off a jump of 16 to 18%, for reasons not yet known. So measure every change to it.
-
-On 24 December 2026, on an RTX 4070 and in the debug build, Sanctum takes about 116 ms from code to screen at 384 x 384, and Skyhaven about 195 ms. Runs of the same code differ by up to about 4%, and once by 13%. So run it again before believing a small change.

@@ -232,6 +232,7 @@ pub(super) const BUILT_IN: &[&str] = &[
     "scale",
     "offset",
     "shell",
+    "displace",
     "extrude",
     "revolve",
     "paint",
@@ -511,6 +512,8 @@ struct Eval<'a> {
     params: Vec<Parameter>,
     /// Every material that a paint has used so far.
     materials: Vec<Material>,
+    /// The paths of the height maps, each once.
+    maps: Vec<Rc<str>>,
     /// The calls of the file's functions so far. The same function with the
     /// same arguments always gives the same result, and a scene repeats a
     /// good part of its calls.
@@ -529,14 +532,14 @@ fn located<T>(line: usize, r: Result<T>) -> Result<T> {
     })
 }
 
+/// What a file describes: the shape, its parameters, its materials and the
+/// paths of its height maps.
+type Model = (Shape, Vec<Parameter>, Vec<Material>, Vec<Rc<str>>);
+
 /// Builds the shape that the function named `entry` returns. A parameter
 /// takes its value from `chosen` when one there has its name, and otherwise
 /// its default.
-pub fn construct(
-    forms: &[Form],
-    entry: &str,
-    chosen: &[Parameter],
-) -> Result<(Shape, Vec<Parameter>, Vec<Material>)> {
+pub fn construct(forms: &[Form], entry: &str, chosen: &[Parameter]) -> Result<Model> {
     let mut vm = Eval::default();
     // Slot 0 is what nothing painted.
     vm.materials.push(Material::default());
@@ -586,7 +589,7 @@ pub fn construct(
     }
     let shape = vm.eval(body, &env)?;
     let shape = vm.solid(shape)?;
-    Ok((shape, vm.params, vm.materials))
+    Ok((shape, vm.params, vm.materials, vm.maps))
 }
 
 impl<'a> Eval<'a> {
@@ -1479,6 +1482,26 @@ impl<'a> Eval<'a> {
                         Kind::Modifier(instruction(SHELL, &[x]), s),
                     ),
                 }
+            }
+            "displace" => {
+                let Value::Text(path) = a.need("image")? else {
+                    return Err("displace needs the path of a PNG image, as \"terrain.png\"".into());
+                };
+                let height = a.option("height").unwrap_or(Value::num(1.0)).scalar()?;
+                let scale = a.option("scale").unwrap_or(Value::num(1.0)).scalar()?;
+                positive(height, "height")?;
+                positive(scale, "scale")?;
+                let s = self.shape(a, "shape")?;
+                if s.dim != 3 {
+                    return Err("displace needs a solid".into());
+                }
+                let known = self.maps.iter().position(|known| *known == path);
+                let map = known.unwrap_or_else(|| {
+                    self.maps.push(path);
+                    self.maps.len() - 1
+                });
+                let op = [DISPLACE, map as u32, height.to_bits(), scale.to_bits()];
+                Node::new(3, s.radius + height, Kind::Modifier(op, s))
             }
             "paint" => {
                 let material = match a.need("material")? {

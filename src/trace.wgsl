@@ -507,11 +507,13 @@ fn fs(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
     // The surface is nearer than this to the next sample. The interpreter
     // passes over every part of the model that is farther away.
     var within = FAR;
-    for (var step_idx = 0; step_idx < 256 && t <= end; step_idx++) {
+    for (var step_idx = 0; step_idx < MOST_STEPS && t <= end; step_idx++) {
         let p = eye + ray * t;
+        held_back = 1.0; // displace
         let d = distance_within(p, within);
         // Near enough to count as a hit: a fraction of a pixel.
-        if d < max(0.00035, 0.00015 * t) {
+        if d < max(0.00035, 0.00015 * t) { // plain
+        if d * held_back < max(0.00035, 0.00015 * t) { // displace
             let light = orbit(normalize(vec3f(-0.45, 1.0, -0.62)));
             let spread = max(0.0007, 0.0003 * t);
             let normal = normal_at(p, d, spread);
@@ -528,6 +530,8 @@ fn fs(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
         // A step of d brings a surface that is d away to at most 2 d. The
         // rest is for rounding.
         within = 2.002 * d + 0.00001 * t;
+        // This limit must not pass for a hit when d was held back.
+        within = max(within, max(0.0007, 0.0003 * t)); // displace
     }
     return vec4f(mix(color, outline.rgb, outline.a), 1.0);
 }

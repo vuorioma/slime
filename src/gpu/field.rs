@@ -1,8 +1,9 @@
 //! Runs the interpreter in a compute pass: to fill a grid with distances,
 //! and to find the texture coordinates at a list of points.
-use super::shader;
+use super::{shader, Heights};
 use crate::mesh::Grid;
 use crate::slime::Program;
+use std::cell::{OnceCell, RefCell};
 use wgpu::util::DeviceExt;
 
 /// Appended to the interpreter. Each invocation samples one grid point.
@@ -231,7 +232,8 @@ const POINTS: u32 = 1 << 16;
 /// allows a buffer to hold.
 const POINT_BATCH: usize = 1 << 21;
 
-pub struct Field {
+/// The passes, with the interpreter in one of its two forms.
+struct Passes {
     pipeline: wgpu::ComputePipeline,
     probe: wgpu::ComputePipeline,
     measure: wgpu::ComputePipeline,
@@ -270,11 +272,11 @@ fn read<T: bytemuck::Pod>(
     Ok(values)
 }
 
-impl Field {
-    pub fn new(device: &wgpu::Device) -> Self {
+impl Passes {
+    fn new(device: &wgpu::Device, displaced: bool) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Slime interpreter, sampling a grid"),
-            source: wgpu::ShaderSource::Wgsl(format!("{}\n{SAMPLE}", shader()).into()),
+            source: wgpu::ShaderSource::Wgsl(format!("{}\n{SAMPLE}", shader(displaced)).into()),
         });
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("Sample distances"),
@@ -286,7 +288,7 @@ impl Field {
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Slime interpreter, looking up points"),
-            source: wgpu::ShaderSource::Wgsl(format!("{}\n{PROBE}", shader()).into()),
+            source: wgpu::ShaderSource::Wgsl(format!("{}\n{PROBE}", shader(displaced)).into()),
         });
         let probe = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("Find texture coordinates"),
@@ -298,7 +300,7 @@ impl Field {
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Slime interpreter, measuring blocks"),
-            source: wgpu::ShaderSource::Wgsl(format!("{}\n{MEASURE}", shader()).into()),
+            source: wgpu::ShaderSource::Wgsl(format!("{}\n{MEASURE}", shader(displaced)).into()),
         });
         let measure = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("Measure blocks"),
@@ -310,7 +312,7 @@ impl Field {
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Slime interpreter, crossing edges"),
-            source: wgpu::ShaderSource::Wgsl(format!("{}\n{CROSS}", shader()).into()),
+            source: wgpu::ShaderSource::Wgsl(format!("{}\n{CROSS}", shader(displaced)).into()),
         });
         let cross = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("Cross edges"),
@@ -322,7 +324,7 @@ impl Field {
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Slime interpreter, looking around points"),
-            source: wgpu::ShaderSource::Wgsl(format!("{}\n{OPEN}", shader()).into()),
+            source: wgpu::ShaderSource::Wgsl(format!("{}\n{OPEN}", shader(displaced)).into()),
         });
         let open = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("Look around points"),
@@ -339,6 +341,61 @@ impl Field {
             cross,
             open,
         }
+    }
+}
+
+pub struct Field {
+    plain: Passes,
+    /// For models with a DISPLACE, made when the first one comes.
+    displaced: OnceCell<Passes>,
+    /// Of the last such model.
+    heights: RefCell<Option<Heights>>,
+}
+
+impl Field {
+    pub fn new(device: &wgpu::Device) -> Self {
+        Self {
+            plain: Passes::new(device, false),
+            displaced: OnceCell::new(),
+            heights: RefCell::new(None),
+        }
+    }
+
+    /// The passes that this program needs.
+    fn passes(&self, device: &wgpu::Device, program: &Program) -> &Passes {
+        if program.heights.is_empty() {
+            return &self.plain;
+        }
+        self.displaced.get_or_init(|| Passes::new(device, true))
+    }
+
+    /// The program for one of its passes: the records and the height maps.
+    fn program(
+        &self,
+        device: &wgpu::Device,
+        pass: &wgpu::ComputePipeline,
+        program: &Program,
+    ) -> wgpu::BindGroup {
+        let code = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Slime instructions"),
+            contents: bytemuck::cast_slice(&program.ops),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        let mut entries = vec![wgpu::BindGroupEntry {
+            binding: 0,
+            resource: code.as_entire_binding(),
+        }];
+        let mut last = self.heights.borrow_mut();
+        let heights = Heights::new(device, program, last.as_ref());
+        entries.extend(heights.as_ref().map(Heights::entry));
+        let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Slime program"),
+            layout: &pass.get_bind_group_layout(0),
+            entries: &entries,
+        });
+        drop(entries);
+        *last = heights;
+        bindings
     }
 
     /// How open the surface is at each spot, from 0 to 1. A spot is a place
@@ -358,11 +415,7 @@ impl Field {
             return Ok(found);
         }
         let storage = wgpu::BufferUsages::STORAGE;
-        let code = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Slime instructions"),
-            contents: bytemuck::cast_slice(&program.ops),
-            usage: storage,
-        });
+        let passes = self.passes(device, program);
         let buffer = |label, size: usize, usage| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
@@ -376,7 +429,8 @@ impl Field {
         let uniform = buffer("Run of spots", 16, wgpu::BufferUsages::UNIFORM | copied);
         let asked = buffer("Spots", held * 32, storage | copied);
         let open = buffer("Openness", held * 4, storage | wgpu::BufferUsages::COPY_SRC);
-        let bind = |group, buffers: &[&wgpu::Buffer]| {
+        let target = {
+            let buffers = [&uniform, &asked, &open];
             let entries: Vec<_> = buffers
                 .iter()
                 .enumerate()
@@ -387,11 +441,11 @@ impl Field {
                 .collect();
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Spots and openness"),
-                layout: &self.open.get_bind_group_layout(group),
+                layout: &passes.open.get_bind_group_layout(1),
                 entries: &entries,
             })
         };
-        let (interpreter, target) = (bind(0, &[&code]), bind(1, &[&uniform, &asked, &open]));
+        let interpreter = self.program(device, &passes.open, program);
         let mut run = 4096u32;
         for batch in spots.chunks(SPOTS) {
             queue.write_buffer(&asked, 0, bytemuck::cast_slice(batch));
@@ -405,7 +459,7 @@ impl Field {
                 let mut encoder = device.create_command_encoder(&Default::default());
                 {
                     let mut pass = encoder.begin_compute_pass(&Default::default());
-                    pass.set_pipeline(&self.open);
+                    pass.set_pipeline(&passes.open);
                     pass.set_bind_group(0, &interpreter, &[]);
                     pass.set_bind_group(1, &target, &[]);
                     pass.dispatch_workgroups(count.div_ceil(64), 1, 1);
@@ -438,19 +492,8 @@ impl Field {
         if edges.is_empty() {
             return Ok(found);
         }
-        let code = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Slime instructions"),
-            contents: bytemuck::cast_slice(&program.ops),
-            usage: wgpu::BufferUsages::STORAGE,
-        });
-        let interpreter = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Slime program"),
-            layout: &self.cross.get_bind_group_layout(0),
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: code.as_entire_binding(),
-            }],
-        });
+        let passes = self.passes(device, program);
+        let interpreter = self.program(device, &passes.cross, program);
         let buffer = |label, size: usize, usage| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
@@ -477,7 +520,7 @@ impl Field {
             .collect();
         let target = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Edges and crossings"),
-            layout: &self.cross.get_bind_group_layout(1),
+            layout: &passes.cross.get_bind_group_layout(1),
             entries: &entries,
         });
         for batch in edges.chunks(EDGE_BATCH) {
@@ -489,7 +532,7 @@ impl Field {
                 let mut encoder = device.create_command_encoder(&Default::default());
                 {
                     let mut pass = encoder.begin_compute_pass(&Default::default());
-                    pass.set_pipeline(&self.cross);
+                    pass.set_pipeline(&passes.cross);
                     pass.set_bind_group(0, &interpreter, &[]);
                     pass.set_bind_group(1, &target, &[]);
                     pass.dispatch_workgroups(CROSSED.min(total - first).div_ceil(64), 1, 1);
@@ -523,19 +566,8 @@ impl Field {
         if origins.is_empty() {
             return Ok(distances);
         }
-        let code = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Slime instructions"),
-            contents: bytemuck::cast_slice(&program.ops),
-            usage: wgpu::BufferUsages::STORAGE,
-        });
-        let interpreter = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Slime program"),
-            layout: &self.measure.get_bind_group_layout(0),
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: code.as_entire_binding(),
-            }],
-        });
+        let passes = self.passes(device, program);
+        let interpreter = self.program(device, &passes.measure, program);
         let most = (BATCH / per).max(1);
         let buffer = |label, size: usize, usage| {
             device.create_buffer(&wgpu::BufferDescriptor {
@@ -567,7 +599,7 @@ impl Field {
             .collect();
         let target = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Blocks and distances"),
-            layout: &self.measure.get_bind_group_layout(1),
+            layout: &passes.measure.get_bind_group_layout(1),
             entries: &entries,
         });
         for batch in origins.chunks(most) {
@@ -580,7 +612,7 @@ impl Field {
                 let mut encoder = device.create_command_encoder(&Default::default());
                 {
                     let mut pass = encoder.begin_compute_pass(&Default::default());
-                    pass.set_pipeline(&self.measure);
+                    pass.set_pipeline(&passes.measure);
                     pass.set_bind_group(0, &interpreter, &[]);
                     pass.set_bind_group(1, &target, &[]);
                     pass.dispatch_workgroups(MEASURED.min(total - first).div_ceil(64), 1, 1);
@@ -615,11 +647,7 @@ impl Field {
         }
         let slab = (runs as u32 * LAYERS).min(nz.next_multiple_of(LAYERS));
         let size = layer * slab as u64;
-        let code = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Slime instructions"),
-            contents: bytemuck::cast_slice(&program.ops),
-            usage: wgpu::BufferUsages::STORAGE,
-        });
+        let passes = self.passes(device, program);
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Grid"),
             size: 48,
@@ -632,17 +660,10 @@ impl Field {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
-        let interpreter = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Slime program"),
-            layout: &self.pipeline.get_bind_group_layout(0),
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: code.as_entire_binding(),
-            }],
-        });
+        let interpreter = self.program(device, &passes.pipeline, program);
         let target = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Grid and distances"),
-            layout: &self.pipeline.get_bind_group_layout(1),
+            layout: &passes.pipeline.get_bind_group_layout(1),
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
@@ -667,7 +688,7 @@ impl Field {
             let mut encoder = device.create_command_encoder(&Default::default());
             {
                 let mut pass = encoder.begin_compute_pass(&Default::default());
-                pass.set_pipeline(&self.pipeline);
+                pass.set_pipeline(&passes.pipeline);
                 pass.set_bind_group(0, &interpreter, &[]);
                 pass.set_bind_group(1, &target, &[]);
                 let layers = LAYERS.min(nz - first);
@@ -748,11 +769,7 @@ impl Field {
     ) -> Result<Vec<[f32; 12]>, String> {
         let size = (points.len() * 48) as u64;
         let padded: Vec<[f32; 4]> = points.iter().map(|p| [p[0], p[1], p[2], 0.0]).collect();
-        let code = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Slime instructions"),
-            contents: bytemuck::cast_slice(&program.ops),
-            usage: wgpu::BufferUsages::STORAGE,
-        });
+        let passes = self.passes(device, program);
         let asked = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Points"),
             contents: bytemuck::cast_slice(&padded),
@@ -770,14 +787,7 @@ impl Field {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
-        let interpreter = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Slime program"),
-            layout: &self.probe.get_bind_group_layout(0),
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: code.as_entire_binding(),
-            }],
-        });
+        let interpreter = self.program(device, &passes.probe, program);
         let buffers = [&uniform, &asked, &found];
         let entries: Vec<_> = (0..3)
             .map(|i| wgpu::BindGroupEntry {
@@ -787,7 +797,7 @@ impl Field {
             .collect();
         let target = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Points and texture coordinates"),
-            layout: &self.probe.get_bind_group_layout(1),
+            layout: &passes.probe.get_bind_group_layout(1),
             entries: &entries,
         });
         let count = points.len() as u32;
@@ -796,7 +806,7 @@ impl Field {
             let mut encoder = device.create_command_encoder(&Default::default());
             {
                 let mut pass = encoder.begin_compute_pass(&Default::default());
-                pass.set_pipeline(&self.probe);
+                pass.set_pipeline(&passes.probe);
                 pass.set_bind_group(0, &interpreter, &[]);
                 pass.set_bind_group(1, &target, &[]);
                 pass.dispatch_workgroups(POINTS.min(count - first).div_ceil(64), 1, 1);

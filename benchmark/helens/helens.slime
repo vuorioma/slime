@@ -1,0 +1,16 @@
+; Mount St. Helens from Johnston Ridge. One unit is 100 m, the origin is at
+; sea level in the middle of the height map, x goes east and z north.
+(def rock (material :color [0.113 0.14 0.149] :roughness 1))
+(def sky (material :color [0.53 0.77 0.94] :roughness 1))
+
+; White is 2048.8 m above black, which is at 489.2 m.
+(defn terrain []
+  (translate [0 4.892 0]
+    (displace "heightmap.png" :height 20.488 :scale 204.8
+      (translate [0 -1 0] (box :size [204.8 2 204.8])))))
+
+(defn helens []
+  (union
+    (paint rock (intersection (terrain) (box :size [204 60 204])))
+    ; It leans back, or it would get too little light to be as bright.
+    (paint sky (translate [0 60 -164] (rotate [(/ pi 4) 0 0] (box :size [400 1 400]))))))
