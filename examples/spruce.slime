@@ -1,0 +1,66 @@
+; A spruce: whorls of branches that sag at the trunk and turn up toward the tip, the
+; longer ones with side shoots. The needles are cards that hang along every branch.
+
+(def bark (material :color [0.2 0.15 0.11] :roughness 0.95))
+(def snow (material :color [0.86 0.89 0.94] :roughness 0.75))
+(def whorls 15)
+(def per-whorl 5)
+(def rise 0.87) ; how far a branch turns up along its length
+
+(defn between [low high seed] (+ low (* (- high low) (randf seed))))
+
+; Sprays of needles along a line, hanging and swept toward its end.
+(defn needles [line]
+  (populate :spacing 0.05 :up [0 -1 0] :turn-spread 2.2 :radius 0.02
+    (rotate [0 0.5 -0.9] (card "textures/needles.png" :size 0.8))
+    line))
+
+; Bare wood through n + 1 points, thinner toward the end.
+(defn wood [r n points]
+  (for [i (range n)]
+    (cone :from (nth points i) :to (nth points (+ i 1))
+      :r (* r (- 1 (* 0.8 (/ i n)))) :top (* r (- 1 (* 0.8 (/ (+ i 1) n)))))))
+
+; Where a branch along +x is after a share t of its length: on an arc.
+(defn bent [length droop t]
+  (let [r (/ length rise)
+        turned (- (* rise t) droop)]
+    [(* r (+ (sin turned) (sin droop))) (* r (- (cos droop) (cos turned))) 0]))
+
+; A side shoot from a point of a branch that is headed up by an angle there.
+(defn shoot [r length root heading side seed]
+  (let [spread (between 0.6 0.95 [seed 1])
+        out (* length [(* (cos spread) (cos heading)) (* (cos spread) (sin heading)) (* side (sin spread))])
+        line [root (+ root (* 0.5 out) [0 (* -0.04 length) 0]) (+ root out)]]
+    (union (paint bark (wood r 2 line)) (needles line))))
+
+; A branch along +x, wandering off its arc a little, with a pair of shoots at each
+; of the first points if it has any.
+(defn branch [r length droop pairs seed]
+  (let [points (for [i (range 5)]
+                 (+ (bent length droop (/ i 4))
+                    (* (min i 1) 0.03 length [0 (between -1 1 [seed i 2]) (between -1 1 [seed i 3])])))]
+    (union
+      (paint bark (wood r 4 points))
+      (needles points)
+      (for [i (range 1 (+ pairs 1)) side [-1 1]]
+        (shoot (* 0.35 r) (* length (- 1 (/ i 4)) (between 0.29 0.4 [seed i side]))
+          (nth points i) (- (* rise (/ i 4)) droop) side (+ seed (* 100 i side)))))))
+
+; The branches around the trunk at a share f of the crown's height.
+(defn whorl [height width droop f seed]
+  (let [length (* height width (+ 0.03 (* 0.27 (- 1 f))) (between 0.85 1.15 [seed 0]))]
+    (translate [0 (* height (+ 0.25 (* 0.7 f) (between -0.014 0.014 [seed 1]))) 0]
+      (for [k (range per-whorl)]
+        (rotate [0 (+ (* k (/ tau per-whorl)) (randf [seed 2]) (between -0.26 0.26 [seed k 3])) 0]
+          (branch (* 0.007 height (- 1 (* 0.75 f))) (* length (between 0.7 1.2 [seed k 4]))
+            (+ (* droop (- 1 (* 0.85 f))) (between -0.17 0.17 [seed k 5]))
+            (if (< f 0.66) 2 0) (+ (* 10 seed) k)))))))
+
+(defn spruce [(height 16.8) (width 1.5) (droop 0.48) (seed 46)]
+  (union
+    (paint snow (translate [0 -0.5 0] (box :size [40 1 40])))
+    (paint bark (cone :from [0 0 0] :to [0 height 0] :r (* 0.018 height) :top (* 0.002 height)))
+    (needles [[0 (* 0.93 height) 0] [0 height 0]])
+    (for [w (range whorls)]
+      (whorl height width droop (/ w whorls) (+ (* 100 seed) w)))))

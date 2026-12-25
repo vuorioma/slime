@@ -1,0 +1,31 @@
+; Soft shapes with smooth-union, and a shell coiled from ever smaller balls.
+(def body (material :color [0.62 0.5 0.36] :roughness 0.35))
+(def shell-light (material :color [0.8 0.55 0.26] :roughness 0.25))
+(def shell-dark (material :color [0.36 0.17 0.07] :roughness 0.25))
+(def black (material :color [0.02 0.02 0.02] :roughness 0.1))
+
+(defn coil [n]
+  (for [i (range n)]
+    (let [s (- 1 (/ i (+ n 3))) a (- (* 0.36 i) 2.2)]
+      (translate [(* 0.52 s s (cos a)) (* 0.52 s s (sin a)) 0]
+        (union
+          (paint shell-light (sphere :r (* 0.38 s s)))
+          ; a dark stripe on both sides
+          (paint shell-dark (mirror [0 0 1] (translate [0 0 (* 0.2 s s)] (sphere :r (* 0.215 s s))))))))))
+
+(defn stalk [x z]
+  (union
+    (paint body (cone :r 0.05 :top 0.03 :from [1.02 0.32 0.06] :to [x 0.95 z]))
+    (paint black (translate [x 0.97 z] (sphere :r 0.06)))))
+
+(defn snail [(coils 34)]
+  (translate [-0.1 -0.6 0]
+    (union
+      (paint body
+        (smooth-union 0.18
+          (cone :r 0.26 :top 0.04 :from [0.2 0.12 0] :to [-1.4 0.03 0])
+          (capsule :r 0.22 :from [-0.2 0.16 0] :to [0.8 0.14 0])
+          (capsule :r 0.2 :from [0.8 0.18 0] :to [1.05 0.4 0])))
+      (mirror [0 0 1] (stalk 1.3 0.22))
+      (paint body (mirror [0 0 1] (capsule :r 0.025 :from [1.15 0.35 0.08] :to [1.36 0.34 0.13])))
+      (translate [-0.1 0.88 0] (coil coils)))))

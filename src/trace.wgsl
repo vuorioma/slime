@@ -2,7 +2,7 @@
 @group(0) @binding(0) var<storage, read> code: array<vec4<u32>>;
 struct Frame {
     // Width, height, 1 to draw a checkerboard of the texture coordinates
-    // instead of the materials, number of outlines to draw.
+    // instead of the materials, and an unused one.
     view: vec4f,
     // A box around the whole model, on the model's own axes.
     // Centre. w: 1 when the model has a box.
@@ -15,30 +15,40 @@ struct Frame {
     camera: vec4f,
     // The point the camera looks at and turns around.
     look_at: vec4f,
+    // Toward the sun. w: 1 when there is a shadow map.
+    sun: vec4f,
+    // The middle of what the shadow map covers. w: half its depth.
+    light_centre: vec4f,
+    // Half the width and height of the map in the world, and 1 to draw the
+    // sky behind the model.
+    light_size: vec4f,
 }
 @group(0) @binding(1) var<uniform> frame: Frame;
-// A box to draw: its centre and its three half axes, in world space.
-struct Outline {
-    centre: vec4f,
-    x: vec4f,
-    y: vec4f,
-    z: vec4f,
-}
-@group(0) @binding(2) var<storage, read> outlines: array<Outline>;
 // What one material is made of.
 struct Material {
     // Red, green and blue. A textured material is white here. w: the layer
     // of its image in `images`, or -1 without one.
     colour: vec4f,
-    // Roughness and metalness, each from 0 to 1, and how many units wide
-    // and high the image is on the surface.
+    // Roughness and metalness, each from 0 to 1, how many units wide and
+    // high the image is on the surface, and 1 for a triplanar image.
     finish: vec4f,
+    // The red, green and blue light that the surface gives off by itself.
+    emission: vec4f,
 }
 // Every material of the model. PAINT names one by its place in this list.
 @group(0) @binding(4) var<storage, read> materials: array<Material>;
 // The images of the textured materials, all of one size, a layer each.
 @group(0) @binding(5) var images: texture_2d_array<f32>;
 @group(0) @binding(6) var tiling: sampler;
+// The sky: as it is, and as surfaces reflect it, a level for each roughness.
+@group(0) @binding(7) var sky_clear: texture_2d<f32>;
+@group(0) @binding(8) var sky_blurred: texture_2d<f32>;
+@group(0) @binding(13) var sky_evenly: sampler;
+// How far each ray from the sun went: sunlight.wgsl.
+@group(0) @binding(9) var shadows: texture_2d<f32>;
+// The cards as cards.wgsl draws them, in a model that has any. Lines marked cards
+// are only there for such a model.
+@group(1) @binding(0) var card_layer: texture_2d<f32>; // cards
 const STACK_SIZE = 16;
 
 fn operands(op: vec4u) -> vec3f {
@@ -69,6 +79,153 @@ fn polygon(p: vec2f, start: u32, count: u32) -> f32 {
         a = b;
     }
     return select(1.0, -1.0, inside) * sqrt(closest);
+}
+
+// A sample as seen from the arc that bends an edge. The third number of a
+// VERTEX is the height of the arc before it, as a part of half its chord:
+// above 0 to the left of the way and at most 1, half a circle.
+struct Bent {
+    // Along the chord from its middle, and up to the arc from the centre.
+    at: vec2f,
+    half: f32, // of the chord
+    centre: f32, // how far below the chord it is
+    radius: f32,
+    // The square of how far the sample is from the centre, less that of the
+    // radius. From the chord, so that a flat arc does not lose it.
+    over: f32,
+}
+
+fn bent(rel: vec2f, edge: vec2f, bend: f32) -> Bent {
+    let size = length(edge);
+    let way = edge / size;
+    let half = 0.5 * size;
+    let x = dot(rel, way) - half;
+    let up = sign(bend) * (way.x * rel.y - way.y * rel.x);
+    let centre = half * (1.0 - bend * bend) / (2.0 * abs(bend));
+    let over = x * x + up * up + 2.0 * up * centre - half * half;
+    return Bent(vec2f(x, up + centre), half, centre, centre + half * abs(bend), over);
+}
+
+// The square of the distance to the arc. It is nearest where the sample is
+// in its part of the circle, and at one of its ends elsewhere.
+fn bent_away(b: Bent) -> f32 {
+    if abs(b.at.x) * b.centre <= b.at.y * b.half {
+        let away = b.over / (length(b.at) + b.radius);
+        return away * away;
+    }
+    let end = vec2f(abs(b.at.x) - b.half, b.at.y - b.centre);
+    return dot(end, end);
+}
+
+// How far along the arc the nearest point is, and in y how long the arc is.
+fn bent_walk(b: Bent) -> vec2f {
+    let whole = 2.0 * atan2(b.half, b.centre) * b.radius;
+    if abs(b.at.x) * b.centre <= b.at.y * b.half {
+        return vec2f(0.5 * whole + atan2(b.at.x, b.at.y) * b.radius, whole);
+    }
+    return vec2f(select(whole, 0.0, b.at.x < 0.0), whole);
+}
+
+// The same as polygon, stroke and polygon_walk for an outline with arcs. They
+// are apart because lines draw much slower beside the code for arcs.
+fn polygon_bent(p: vec2f, start: u32, count: u32) -> f32 {
+    var a = operands(code[start + count - 1u]).xy;
+    var closest = dot(p - a, p - a);
+    var inside = false;
+    for (var i = 0u; i < count; i++) {
+        let corner = operands(code[start + i]);
+        let b = corner.xy;
+        let edge = b - a;
+        let rel = p - a;
+        let size2 = dot(edge, edge);
+        let level = (a.y > p.y) != (b.y > p.y);
+        let before = level && rel.x < edge.x * rel.y / edge.y;
+        if before { inside = !inside; }
+        if corner.z != 0.0 {
+            let arc = bent(rel, edge, corner.z);
+            closest = min(closest, bent_away(arc));
+            // What is between the chord and the arc changes sides. The test
+            // for a crossing says which side of the chord the sample is on
+            // where it can, so that the two always agree.
+            var left = edge.x * rel.y - edge.y * rel.x > 0.0;
+            if edge.y == 0.0 { left = (rel.y >= 0.0) == (edge.x > 0.0); }
+            if level { left = before == (edge.y > 0.0); }
+            if left == (corner.z > 0.0) && arc.over < 0.0 { inside = !inside; }
+        } else if size2 > 0.0 {
+            let v = rel - edge * clamp(dot(rel, edge) / size2, 0.0, 1.0);
+            closest = min(closest, dot(v,v));
+        }
+        a = b;
+    }
+    return select(1.0, -1.0, inside) * sqrt(closest);
+}
+
+fn stroke_bent(p: vec2f, start: u32, count: u32) -> vec2f {
+    var a = operands(code[start]).xy;
+    var closest = 1e30;
+    var walked = 0.0;
+    var at = 0.0;
+    for (var i = 1u; i < count; i++) {
+        let corner = operands(code[start + i]);
+        let b = corner.xy;
+        let edge = b - a;
+        if corner.z != 0.0 {
+            let arc = bent(p - a, edge, corner.z);
+            let away = bent_away(arc);
+            let walk = bent_walk(arc);
+            if away < closest {
+                closest = away;
+                at = walked + walk.x;
+            }
+            walked += walk.y;
+            a = b;
+            continue;
+        }
+        let size = length(edge);
+        let along = clamp(dot(p - a, edge) / (size * size), 0.0, 1.0);
+        let v = p - a - edge * along;
+        if dot(v, v) < closest {
+            closest = dot(v, v);
+            at = walked + along * size;
+        }
+        walked += size;
+        a = b;
+    }
+    return vec2f(sqrt(closest), at);
+}
+
+fn polygon_walk_bent(p: vec2f, start: u32, count: u32) -> f32 {
+    var a = operands(code[start + count - 1u]).xy;
+    var closest = 1e30;
+    var walked = 0.0;
+    var at = 0.0;
+    for (var i = 0u; i < count; i++) {
+        let corner = operands(code[start + i]);
+        let b = corner.xy;
+        let edge = b - a;
+        let size2 = dot(edge, edge);
+        if corner.z != 0.0 {
+            let arc = bent(p - a, edge, corner.z);
+            let away = bent_away(arc);
+            let walk = bent_walk(arc);
+            if away < closest {
+                closest = away;
+                at = walked + walk.x;
+            }
+            walked += walk.y;
+        } else if size2 > 0.0 {
+            let along = clamp(dot(p - a, edge) / size2, 0.0, 1.0);
+            let v = p - a - edge * along;
+            let size = sqrt(size2);
+            if dot(v, v) < closest {
+                closest = dot(v, v);
+                at = walked + along * size;
+            }
+            walked += size;
+        }
+        a = b;
+    }
+    return at;
 }
 
 fn turn(v: vec2f, angle: f32) -> vec2f {
@@ -180,12 +337,6 @@ fn box(q: vec3f) -> f32 {
     return length(max(q, vec3f(0.0))) + min(max(q.x, max(q.y, q.z)), 0.0);
 }
 
-// 1 where a point on the box's surface is near one of its twelve edges.
-fn on_edge(q: vec3f, width: f32) -> f32 {
-    let near = step(vec3f(-width), q);
-    return step(1.5, near.x + near.y + near.z);
-}
-
 // Where a ray enters and leaves a box around the origin: x and y of the
 // result. It misses when it leaves before it enters, or behind the eye.
 fn through(origin: vec3f, along: vec3f, half_size: vec3f) -> vec2f {
@@ -205,38 +356,6 @@ fn not_zero(v: vec3f) -> vec3f {
 fn level_colour(level: f32) -> vec3f {
     let phase = 0.33 + 0.14 * min(level, 5.0);
     return 0.5 + 0.5 * cos(6.2832 * (phase + vec3f(0.0, 0.33, 0.67)));
-}
-
-// The edges of the listed boxes along a ray: their colour, and in w how
-// strongly they show.
-fn outline_at(eye: vec3f, ray: vec3f) -> vec4f {
-    var strength = 0.0;
-    var colour = vec3f(0.0);
-    let count = min(u32(frame.view.w), arrayLength(&outlines));
-    for (var i = 0u; i < count; i++) {
-        let b = outlines[i];
-        let half_size = max(vec3f(length(b.x.xyz), length(b.y.xyz), length(b.z.xyz)), vec3f(1e-9));
-        let axes = mat3x3f(b.x.xyz / half_size.x, b.y.xyz / half_size.y, b.z.xyz / half_size.z);
-        // Seen from the box, so that its faces are axis planes.
-        let origin = (eye - b.centre.xyz) * axes;
-        let along = not_zero(ray * axes);
-        let hit = through(origin, along, half_size);
-        if hit.y < max(hit.x, 0.0) { continue; }
-        // Where the ray enters and leaves, it is on a face.
-        let front = abs(origin + along * hit.x) - half_size;
-        let back = abs(origin + along * hit.y) - half_size;
-        let width = 0.003;
-        let here = 0.8 * max(
-            on_edge(front, width * hit.x) * step(0.0, hit.x),
-            0.5 * on_edge(back, width * hit.y)
-        );
-        // Where edges cross, the outer box wins: it comes first in the list.
-        if here > strength {
-            strength = here;
-            colour = level_colour(b.centre.w);
-        }
-    }
-    return vec4f(colour, strength);
 }
 
 // Texture coordinates on a box, in units of length. Each face is flat, with
@@ -405,32 +524,138 @@ struct Surface {
     paint: mat2x4f,
 }
 
+// An image laid through the world along each axis and mixed by how much the
+// surface faces that way, so that no shape can bend it. On a face of a box at
+// the origin it lies as box_uv has it. `planes` in skin.rs is the same.
+fn triplanar(layer: i32, p: vec3f, normal: vec3f) -> vec4f {
+    let toward = pow(abs(normal), vec3f(4.0));
+    let weights = toward / max(toward.x + toward.y + toward.z, 0.000001);
+    let way = sign(normal);
+    var colour = vec4f(0.0);
+    if weights.x > 0.001 { colour += weights.x * textureSampleLevel(images, tiling, vec2f(way.x * p.z, -p.y), layer, 0.0); }
+    if weights.y > 0.001 { colour += weights.y * textureSampleLevel(images, tiling, vec2f(p.x, -way.y * p.z), layer, 0.0); }
+    if weights.z > 0.001 { colour += weights.z * textureSampleLevel(images, tiling, vec2f(-way.z * p.x, -p.y), layer, 0.0); }
+    return colour;
+}
+
 // What the surface is made of there: its materials, mixed by their weights.
 // An image is as many units wide and high as its material's scale says,
-// tiles, and has its top up where v grows.
-fn material_at(surface: Surface) -> Material {
+// tiles, and has its top up where v grows. p is where that is in the world.
+// Lines marked triplanar are only there for a model with such a material: the
+// tracer takes a third longer with them, even where nothing uses them.
+fn material_at(surface: Surface, p: vec3f, normal: vec3f) -> Material {
     let at = vec2f(surface.place.x, -surface.place.y);
     var ids = surface.paint[0];
     var weights = surface.paint[1];
     var colour = vec4f(0.0);
     var finish = vec4f(0.0);
+    var emission = vec4f(0.0);
     for (var i = 0u; i < 4u; i++) {
         if weights[i] <= 0.0 { continue; }
         let material = materials[u32(ids[i])];
         var own = vec4f(material.colour.rgb, 1.0);
+        if material.colour.w >= 0.0 && material.finish.w > 0.5 { // triplanar
+            own *= triplanar(i32(material.colour.w), p / material.finish.z, normal); // triplanar
+        } else // triplanar
         if material.colour.w >= 0.0 {
             own *= textureSampleLevel(images, tiling, at / material.finish.z, i32(material.colour.w), 0.0);
         }
         colour += weights[i] * own;
         finish += weights[i] * material.finish;
+        emission += weights[i] * material.emission;
     }
     let all = max(painted_share(surface.paint), 0.000001);
-    return Material(colour / all, finish / all);
+    return Material(colour / all, finish / all, emission / all);
 }
 
-// The colour of a material under the one light. lit is how directly the
-// light falls on it. A rough surface spreads its highlight wide and faint,
-// and a metal gives the highlight its own colour and little else.
+// How much of the sky's reflection a surface shows: a factor for its colour
+// seen from the front, and what the edge adds. Karis's fit of the GGX
+// integral.
+fn sheen(roughness: f32, facing: f32) -> vec2f {
+    let r = roughness * vec4f(-1.0, -0.0275, -0.572, 0.022) + vec4f(1.0, 0.0425, 1.04, -0.04);
+    let edge = min(r.x * r.x, exp2(-9.28 * facing)) * r.x + r.y;
+    return vec2f(-1.04, 1.04) * edge + r.zw;
+}
+
+// Keeps colours as they are up to 0.8 and rolls brighter ones off towards
+// white. The Khronos PBR Neutral tone mapper.
+fn on_screen(light: vec3f) -> vec3f {
+    let least = min(light.r, min(light.g, light.b));
+    let lifted = light - select(0.04, least - 6.25 * least * least, least < 0.08);
+    let peak = max(lifted.r, max(lifted.g, lifted.b));
+    let start = 0.76;
+    if peak < start { return lifted; }
+    let room = 1.0 - start;
+    let lowered = 1.0 - room * room / (peak + room - start);
+    let faded = 1.0 - 1.0 / (0.15 * (peak - lowered) + 1.0);
+    return mix(lifted * lowered / peak, vec3f(lowered), faded);
+}
+
+// The light that reaches a surface from everywhere, as a part of what the sun
+// gives one that faces it. Raise it for brighter shadows.
+const AMBIENT = 0.065;
+
+fn brightened(lit: f32) -> f32 {
+    return AMBIENT + (1.0 - AMBIENT) * lit;
+}
+
+// To the right for someone who looks from the sun, level with the ground.
+fn sun_right() -> vec3f {
+    return normalize(vec3f(frame.sun.z, 0.0, -frame.sun.x));
+}
+
+// How much of the sun reaches a place on the surface, from 0 to 1.
+fn sunlit(p: vec3f, normal: vec3f) -> f32 {
+    if frame.sun.w < 0.5 { return 1.0; }
+    let size = vec2f(textureDimensions(shadows));
+    let half = frame.light_size.xy;
+    let texel = 2.0 * half.x / size.x;
+    let sun = frame.sun.xyz;
+    let right = sun_right();
+    // Off the surface by more than a texel, so that it does not shade itself.
+    let q = p + 1.5 * texel * normal - frame.light_centre.xyz;
+    let depth = frame.light_centre.w - dot(q, sun) - 0.5 * texel;
+    let at = (vec2f(dot(q, right), -dot(q, cross(sun, right))) / half * 0.5 + 0.5) * size - 0.5;
+    // The average over three texels each way, moving smoothly between them.
+    let corner = floor(at);
+    let part = at - corner;
+    let x = vec4f(1.0 - part.x, 1.0, 1.0, part.x) / 3.0;
+    let y = vec4f(1.0 - part.y, 1.0, 1.0, part.y) / 3.0;
+    var sum = 0.0;
+    for (var j = 0; j < 4; j++) {
+        for (var i = 0; i < 4; i++) {
+            let texel_at = clamp(vec2i(corner) + vec2i(i, j) - 1, vec2i(0), vec2i(size) - 1);
+            sum += x[i] * y[j] * step(depth, textureLoad(shadows, texel_at, 0).x);
+        }
+    }
+    return sum;
+}
+
+// The sky in this direction. Its pixels are larger than the screen's, so they
+// are blended by a cubic B-spline, in four reads.
+fn backdrop(way: vec3f) -> vec3f {
+    let size = vec2f(textureDimensions(sky_clear));
+    let at = sky_uv(way) * size - 0.5;
+    let f = fract(at);
+    let g = 1.0 - f;
+    let a = g * g * g / 6.0;
+    let b = (4.0 - 6.0 * f * f + 3.0 * f * f * f) / 6.0;
+    let d = f * f * f / 6.0;
+    let low = a + b;
+    let high = 1.0 - low;
+    let first = (floor(at) - 0.5 + b / low) / size;
+    let last = (floor(at) + 1.5 + d / high) / size;
+    let top = low.x * textureSampleLevel(sky_clear, sky_evenly, first, 0.0).rgb
+        + high.x * textureSampleLevel(sky_clear, sky_evenly, vec2f(last.x, first.y), 0.0).rgb;
+    let bottom = low.x * textureSampleLevel(sky_clear, sky_evenly, vec2f(first.x, last.y), 0.0).rgb
+        + high.x * textureSampleLevel(sky_clear, sky_evenly, last, 0.0).rgb;
+    return on_screen(low.y * top + high.y * bottom);
+}
+
+// The colour of a material under the sun. lit is how directly the
+// light falls on it, 0 in a shadow. A rough surface spreads its highlight wide
+// and faint. A smooth one and a metal reflect the sky instead, which has the
+// sun in it, and a metal does so in its own colour and shows little else.
 fn finished(material: Material, normal: vec3f, light: vec3f, to_eye: vec3f, lit: f32) -> vec3f {
     let base = material.colour.rgb;
     let roughness = clamp(material.finish.x, 0.08, 1.0);
@@ -438,8 +663,18 @@ fn finished(material: Material, normal: vec3f, light: vec3f, to_eye: vec3f, lit:
     let sharpness = 2.0 / pow(roughness, 4.0) - 2.0 + 0.001;
     let halfway = normalize(light + to_eye);
     let glint = pow(max(dot(normal, halfway), 0.0001), sharpness) * (sharpness + 2.0) / 8.0 * lit;
-    let matte = base * (0.065 + 0.935 * lit) * (1.0 - 0.6 * metal);
-    return matte + mix(vec3f(0.04), base, metal) * min(glint, 8.0);
+    let matte = base * brightened(lit) * (1.0 - 0.95 * metal) + material.emission.rgb;
+    let mirror = max(metal, 1.0 - smoothstep(0.3, 0.6, roughness));
+    let front = mix(vec3f(0.04), base, metal);
+    var shine = (1.0 - mirror) * front * min(glint, 8.0);
+    if mirror > 0.0 {
+        let part = sheen(roughness, clamp(dot(normal, to_eye), 0.0, 1.0));
+        let blur = roughness * f32(textureNumLevels(sky_blurred) - 1u);
+        let sky = textureSampleLevel(sky_blurred, sky_evenly, sky_uv(reflect(-to_eye, normal)), blur).rgb;
+        // No sun in a shadow.
+        shine += mirror * min(sky, vec3f(select(1.0, 1000.0, lit > 0.0))) * (front * part.x + part.y);
+    }
+    return matte + shine;
 }
 
 // A checkerboard of eight squares to the unit, tinted red along u and green
@@ -448,6 +683,14 @@ fn checker(uv: vec2f) -> vec3f {
     let square = floor(uv * 8.0);
     let odd = abs(square.x + square.y) % 2.0;
     return mix(0.45, 1.0, odd) * mix(vec3f(1.0), vec3f(fract(uv), 0.4), 0.45);
+}
+
+// The least distance that means something at p. Positions are coarser the
+// farther they are from the origin, so a fixed one would either round off the
+// edges of a small model or be lost in the rounding of a large one.
+fn grain(p: vec3f) -> f32 {
+    let q = abs(p);
+    return 1e-6 + 1e-5 * max(q.x, max(q.y, q.z));
 }
 
 // e is how far apart the samples are. Far from the eye a pixel is wide and
@@ -499,11 +742,11 @@ fn fs(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
             end = -1.0;
         }
     }
-    let outline = outline_at(eye, ray);
-    // The boxes are drawn by themselves, without the surface.
-    if frame.view.w > 0.5 { end = -1.0; }
-
     var color = vec3f(0.0);
+    if frame.light_size.z > 0.5 { color = backdrop(ray); }
+    // What is behind a card is hidden, so the ray ends there.
+    let card = textureLoad(card_layer, vec2i(pixel.xy), 0); // cards
+    if card.w > 0.0 { end = min(end, card.w); color = card.rgb; } // cards
     // The surface is nearer than this to the next sample. The interpreter
     // passes over every part of the model that is farther away.
     var within = FAR;
@@ -512,17 +755,18 @@ fn fs(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
         held_back = 1.0; // displace
         let d = distance_within(p, within);
         // Near enough to count as a hit: a fraction of a pixel.
-        if d < max(0.00035, 0.00015 * t) { // plain
-        if d * held_back < max(0.00035, 0.00015 * t) { // displace
-            let light = orbit(normalize(vec3f(-0.45, 1.0, -0.62)));
-            let spread = max(0.0007, 0.0003 * t);
+        if d < max(0.5 * grain(p), 0.00015 * t) { // plain
+        if d * held_back < max(0.5 * grain(p), 0.00015 * t) { // displace
+            let light = frame.sun.xyz;
+            let spread = max(grain(p), 0.0003 * t);
             let normal = normal_at(p, d, spread);
-            let lit = max(dot(normal, light), 0.0);
+            var lit = max(dot(normal, light), 0.0);
+            if lit > 0.0 { lit *= sunlit(p, normal); }
             let surface = surface_within(p, max(d, 0.0) + spread);
             if frame.view.z > 0.5 {
-                color = (0.065 + 0.935 * lit) * checker(surface.place.xy);
+                color = brightened(lit) * checker(surface.place.xy);
             } else {
-                color = finished(material_at(surface), normal, light, -ray, lit);
+                color = finished(material_at(surface, p, normal), normal, light, -ray, lit);
             }
             break;
         }
@@ -531,7 +775,7 @@ fn fs(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
         // rest is for rounding.
         within = 2.002 * d + 0.00001 * t;
         // This limit must not pass for a hit when d was held back.
-        within = max(within, max(0.0007, 0.0003 * t)); // displace
+        within = max(within, max(grain(p), 0.0003 * t)); // displace
     }
-    return vec4f(mix(color, outline.rgb, outline.a), 1.0);
+    return vec4f(color, 1.0);
 }

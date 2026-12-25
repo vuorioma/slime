@@ -6,14 +6,15 @@ pub struct Form {
 }
 
 pub enum Expr {
-    Atom(String),
+    /// A name or a number, and what it is as a number if it is one.
+    Atom(String, Option<f32>),
     Text(String),
     Call(Vec<Form>),
     Vector(Vec<Form>),
 }
 impl Form {
     pub fn atom(&self) -> Result<&str> {
-        if let Expr::Atom(s) = &self.expr {
+        if let Expr::Atom(s, _) = &self.expr {
             Ok(s)
         } else {
             Err("expected a name".into())
@@ -105,9 +106,10 @@ pub fn parse(source: &str) -> Result<Vec<Form>> {
                     {
                         word.push(c);
                     }
+                    let number = word.parse().ok();
                     Form {
                         line,
-                        expr: Expr::Atom(word),
+                        expr: Expr::Atom(word, number),
                     }
                 }
             };

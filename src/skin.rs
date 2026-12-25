@@ -47,6 +47,13 @@ fn decoded(x: f32) -> f32 {
 }
 
 impl Grade {
+    /// The same for the light that a surface gives off, where none stays none.
+    fn emission(&self, light: Rgb) -> Rgb {
+        if light == [0.0; 3] {
+            return light;
+        }
+        self.colour(light)
+    }
     /// Changes a colour, as `graded` in the shader of the mesh view does.
     /// Works on the numbers of an image, as paint programs do.
     fn colour(&self, colour: Rgb) -> Rgb {
@@ -182,6 +189,8 @@ pub enum Textures {
         colour: Vec<u8>,
         /// Roughness in green and metalness in blue, as glTF has them.
         finish: Vec<u8>,
+        /// The light that the surface gives off. None when nothing does.
+        emission: Option<Vec<u8>>,
     },
     /// The materials as the file has them, whose images tile. Only the
     /// occlusion is baked.
@@ -204,6 +213,7 @@ pub struct Look {
     pub metallic: f32,
     /// How many units wide and high the image is.
     pub scale: f32,
+    pub emission: Rgb,
 }
 
 /// The material that weighs most on a triangle.
@@ -238,15 +248,25 @@ fn graded(image: &Image, grade: &Grade) -> Result<Vec<u8>, String> {
     png(&pixels, [image.width, image.height])
 }
 
+/// The places in a triplanar image that a point of the surface shows, with u
+/// to the right and v up, and the weight of each. As `triplanar` in trace.wgsl.
+fn planes(p: [f32; 3], normal: [f32; 3]) -> [([f32; 2], f32); 3] {
+    let toward = normal.map(|x| x.powi(4));
+    let all = toward.iter().sum::<f32>().max(1e-6);
+    let [x, y, z] = normal.map(f32::signum);
+    let places = [[x * p[2], p[1]], [p[0], y * p[2]], [-z * p[0], p[1]]];
+    [0, 1, 2].map(|k| (places[k], toward[k] / all))
+}
+
 /// What the materials come to at a texel: the colour as light, roughness
-/// and metalness.
+/// and metalness, and the emission.
 fn material(
     program: &Program,
     images: &[Option<Levels>],
     object: &Object,
     texel: &crate::atlas::Texel,
     size: f32,
-) -> (Rgb, [f32; 2]) {
+) -> (Rgb, [f32; 2], Rgb) {
     let corners = object.corners(texel);
     let uv = [0, 1].map(|k| {
         let uvs = corners.iter();
@@ -254,6 +274,7 @@ fn material(
             .sum::<f32>()
     });
     let (mut colour, mut finish, mut all) = ([0.0; 3], [0.0; 2], 0.0);
+    let mut emission = [0.0; 3];
     for (i, part) in corners {
         let paint = object.mesh.paints.get(i);
         let paint = paint.copied().unwrap_or([0., 0., 0., 0., 1., 0., 0., 0.]);
@@ -267,6 +288,17 @@ fn material(
             }
             let own = match (&material.color, &images[paint[k] as usize]) {
                 (Color::Rgb(rgb), _) => *rgb,
+                (_, Some(image)) if material.triplanar => {
+                    let mut own = [0.0; 3];
+                    for ([u, v], share) in planes(object.position(texel), object.normal(texel)) {
+                        if share > 0.001 {
+                            let place = [u / material.scale, -v / material.scale];
+                            let seen = image.at(place, size / material.scale);
+                            own = [0, 1, 2].map(|k| own[k] + seen[k] * share);
+                        }
+                    }
+                    own
+                }
                 (_, Some(image)) => {
                     let place = [uv[0] / material.scale, -uv[1] / material.scale];
                     image.at(place, size / material.scale.abs())
@@ -276,11 +308,16 @@ fn material(
             colour = [0, 1, 2].map(|k| colour[k] + own[k] * weight);
             finish[0] += material.roughness * weight;
             finish[1] += material.metallic * weight;
+            emission = [0, 1, 2].map(|k| emission[k] + material.emission[k] * weight);
             all += weight;
         }
     }
     let all = f32::max(all, 1e-6);
-    (colour.map(|x| x / all), finish.map(|x| x / all))
+    (
+        colour.map(|x| x / all),
+        finish.map(|x| x / all),
+        emission.map(|x| x / all),
+    )
 }
 
 impl Skin {
@@ -300,6 +337,8 @@ impl Skin {
             .collect();
         let mut colour = vec![[0u8; 4]; width * height];
         let mut finish = vec![[0u8; 4]; width * height];
+        let emits = program.materials.iter().any(|m| m.emission != [0.0; 3]);
+        let mut emission = vec![[0u8; 4]; if emits { width * height } else { 0 }];
         let byte = |x: f32| (x.clamp(0.0, 1.0) * 255.0).round() as u8;
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
         for object in &atlas.objects {
@@ -308,14 +347,16 @@ impl Skin {
             };
             let paint = |texel: &crate::atlas::Texel| {
                 let at = (top + texel.at[1]) as usize * width + (left + texel.at[0]) as usize;
-                let (rgb, [roughness, metallic]) =
+                let (rgb, [roughness, metallic], own) =
                     material(program, &images, object, texel, atlas.texel);
                 let light = (open[at] as f32 / 255.0).max(1e-4).powf(grade.occlusion);
                 let [r, g, b] = grade.colour(rgb).map(|x| byte(encoded(x * light)));
+                let [own_r, own_g, own_b] = grade.emission(own).map(|x| byte(encoded(x)));
                 (
                     at,
                     [r, g, b, 255],
                     [255, byte(roughness), byte(metallic), 255],
+                    [own_r, own_g, own_b, 255],
                 )
             };
             let share = object.texels.len().div_ceil(threads).max(1);
@@ -326,27 +367,38 @@ impl Skin {
                     .map(|part| scope.spawn(move || part.iter().map(paint).collect::<Vec<_>>()))
                     .collect();
                 for part in parts {
-                    for (at, c, f) in part.join().expect("baking a texel does not panic") {
+                    for (at, c, f, e) in part.join().expect("baking a texel does not panic") {
                         colour[at] = c;
                         finish[at] = f;
+                        if emits {
+                            emission[at] = e;
+                        }
                     }
                 }
             });
         }
         fill(&mut colour, width, height);
         fill(&mut finish, width, height);
+        let emission = if emits {
+            fill(&mut emission, width, height);
+            Some(png(&emission, atlas.size)?)
+        } else {
+            None
+        };
         Ok(Self {
             size: atlas.size,
             textures: Textures::Baked {
                 colour: png(&colour, atlas.size)?,
                 finish: png(&finish, atlas.size)?,
+                emission,
             },
         })
     }
 
     /// The same with the images of the materials at their own size, for
     /// surfaces that stay sharp up close. A triangle has one material, so a
-    /// blend of two becomes an edge.
+    /// blend of two becomes an edge. A triplanar image follows the texture
+    /// coordinates here, since glTF has nothing like it.
     pub fn tiled(
         program: &Program,
         atlas: &Atlas,
@@ -402,6 +454,7 @@ impl Skin {
                 roughness: material.roughness.clamp(0.0, 1.0),
                 metallic: material.metallic.clamp(0.0, 1.0),
                 scale: material.scale,
+                emission: grade.emission(material.emission).map(|x| x.clamp(0.0, 1.0)),
             });
         }
         Ok(Self {
@@ -418,6 +471,22 @@ impl Skin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_triplanar_image_lies_flat_on_a_face_and_mixes_between() {
+        let p = [0.1, 0.2, 0.3];
+        let on = |normal| {
+            let all = planes(p, normal).into_iter();
+            all.filter(|(_, share)| *share > 0.0).collect::<Vec<_>>()
+        };
+        // As the texture coordinates of a box have it.
+        assert_eq!(on([1.0, 0.0, 0.0]), [([0.3, 0.2], 1.0)]);
+        assert_eq!(on([0.0, -1.0, 0.0]), [([0.1, -0.3], 1.0)]);
+        assert_eq!(on([0.0, 0.0, -1.0]), [([0.1, 0.2], 1.0)]);
+        let half = std::f32::consts::FRAC_1_SQRT_2;
+        let both = on([half, half, 0.0]);
+        assert!(both.len() == 2 && both.iter().all(|(_, share)| (share - 0.5).abs() < 1e-6));
+    }
 
     #[test]
     fn a_grade_does_what_its_name_says() {

@@ -1,0 +1,43 @@
+; Eight panels, each a slice of a thin dome. mod picks the colour, and a ring of
+; cutters scallops the edge.
+(def red (material :color [0.75 0.06 0.05] :roughness 0.6))
+(def white (material :color [0.94 0.94 0.9] :roughness 0.6))
+(def steel (material :color [0.7 0.7 0.72] :roughness 0.25 :metallic 1))
+(def walnut (material :color "textures/walnut.png" :roughness 0.4 :scale 0.6))
+
+(def bend 1.7)
+
+(defn dome [] (translate [0 (- 1.3 bend) 0] (shell 0.015 (sphere :r bend))))
+
+; Everything between two directions around y, turned to panel i.
+(defn slice [i n]
+  (let [half (/ pi n)]
+    (rotate [0 (* i (/ tau n)) 0]
+      (extrude 6 :axis [0 1 0]
+        (polygon [[0 0] [3 (* -3 (/ (sin half) (cos half)))] [3 (* 3 (/ (sin half) (cos half)))]])))))
+
+(defn rib []
+  (let [rim 1.34 low (+ (- 1.3 bend) (sqrt (- (* bend bend) (* rim rim))))]
+    (union
+      (sweep (path [0.03 1.285 0] (arc [rim (- low 0.01) 0] :through [0.72 (+ -0.41 (sqrt (- (* bend bend) 0.518))) 0])) (circle :r 0.012))
+      (cylinder :r 0.008 :from [0.04 0.35 0] :to [0.74 1.09 0])
+      (translate [rim (- low 0.01) 0] (sphere :r 0.022)))))
+
+(defn umbrella [(panels 8)]
+  (rotate [0.35 0 0.3]
+    (translate [0 0.1 0]
+      (union
+        (difference
+          (for [i (range panels)]
+            (paint (if (= (mod i 2) 0) red white)
+              (intersection (dome) (slice i panels) (translate [0 1.8 0] (box :size [4 2.2 4])))))
+          (rotate [0 (/ pi panels) 0]
+            (ring panels (translate [1.5 0.5 0] (elongate [0 0.4 0] (sphere :r 0.32))))))
+        (paint steel
+          (union
+            (cylinder :r 0.02 :from [0 -1.2 0] :to [0 1.3 0])
+            (cone :r 0.03 :top 0.006 :from [0 1.3 0] :to [0 1.52 0])
+            (translate [0 0.35 0] (cylinder :r 0.045 :h 0.08))
+            (rotate [0 (/ pi panels) 0] (ring panels (rib)))))
+        (paint walnut
+          (sweep (path [0 -0.95 0] (line [0 -1.4 0]) (arc [0.3 -1.4 0] :through [0.15 -1.55 0]) (line [0.3 -1.32 0])) (circle :r 0.045)))))))

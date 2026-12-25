@@ -90,6 +90,24 @@ impl Aabb {
     }
 }
 
+/// The pieces of a POLYGON or a STROKE: where each starts, and the corner
+/// that it ends in. A stroke has none that ends in its first corner, so that
+/// one stands for itself.
+fn pieces<'a>(
+    op: &Instruction,
+    points: &'a [Instruction],
+) -> impl Iterator<Item = ([f32; 2], curve::Knot)> + 'a {
+    let knot = |p: &Instruction| [number(p, 1), number(p, 2), number(p, 3)];
+    let before = if op[0] == STROKE { 0 } else { points.len() - 1 };
+    let mut from = knot(&points[before]);
+    points.iter().map(move |p| {
+        let to = knot(p);
+        let piece = ([from[0], from[1]], to);
+        from = to;
+        piece
+    })
+}
+
 fn number(op: &Instruction, i: usize) -> f32 {
     f32::from_bits(op[i])
 }
@@ -173,7 +191,14 @@ pub fn of(dim: u8, radius: f32, kind: &Kind, tight: bool) -> Aabb {
             _ => loose,
         },
         Kind::Points(op, points) => {
-            let flat = Aabb::around(points.iter().map(|p| [n(p, 1), n(p, 2), 0.0]));
+            let flat = pieces(op, points).map(|(a, b)| {
+                let [x, y] = [[1.0, 0.0], [0.0, 1.0]].map(|way| curve::reach(a, b, way));
+                Aabb {
+                    min: [x[0], y[0], 0.0],
+                    max: [x[1], y[1], 0.0],
+                }
+            });
+            let flat = flat.reduce(Aabb::join).unwrap_or(loose);
             let flat = flat.grow(if op[0] == STROKE { n(op, 2) } else { 0.0 });
             Aabb {
                 min: [flat.min[0], flat.min[1], -FLAT],
@@ -383,12 +408,20 @@ fn placed(s: &Shape, at: &Placement, tight: bool, budget: &mut usize) -> Aabb {
         },
         Kind::Points(op, points) => {
             let wide = if op[0] == STROKE { n(op, 2) } else { 0.0 };
-            let point = |p: &Instruction| {
-                around([n(p, 1), n(p, 2), 0.0], &|r| {
-                    wide * r[0].hypot(r[1]) + r[2].abs() * FLAT
-                })
+            let piece = |(a, b): ([f32; 2], curve::Knot)| {
+                let ends = AXES.map(|i| {
+                    let r = row(i);
+                    let [low, high] = curve::reach(a, b, [r[0], r[1]]);
+                    let more = wide * r[0].hypot(r[1]) + r[2].abs() * FLAT;
+                    [at.t[i] + low - more, at.t[i] + high + more]
+                });
+                Aabb {
+                    min: ends.map(|x| x[0]),
+                    max: ends.map(|x| x[1]),
+                }
             };
-            points.iter().map(point).reduce(Aabb::join).unwrap_or(whole)
+            let pieces = pieces(op, points).map(piece);
+            pieces.reduce(Aabb::join).unwrap_or(whole)
         }
         Kind::Transform(op, child) => match op[0] {
             TRANSLATE | ROTATE | REFLECT => down(child, &at.child(op)),
@@ -474,7 +507,7 @@ fn placed(s: &Shape, at: &Placement, tight: bool, budget: &mut usize) -> Aabb {
 pub struct Placement {
     /// Columns: the images of the local axes.
     m: [[f32; 3]; 3],
-    t: [f32; 3],
+    pub t: [f32; 3],
 }
 
 impl Placement {
@@ -482,12 +515,12 @@ impl Placement {
         m: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
         t: [0.; 3],
     };
-    fn direction(&self, v: [f32; 3]) -> [f32; 3] {
+    pub fn direction(&self, v: [f32; 3]) -> [f32; 3] {
         AXES.map(|row| AXES.iter().map(|col| self.m[*col][row] * v[*col]).sum())
     }
     /// The placement of what is inside this ROTATE, TRANSLATE or SCALE, or the
     /// mirror image that a REFLECT or MIRROR adds.
-    fn child(&self, op: &Instruction) -> Self {
+    pub fn child(&self, op: &Instruction) -> Self {
         if !matches!(op[0], REFLECT | MIRROR) {
             return self.under(op).unwrap_or(*self);
         }
@@ -498,7 +531,7 @@ impl Placement {
             t: self.t,
         }
     }
-    /// The box as the sphere tracer draws it: a centre and three half axes.
+    /// The box as the Box view draws it: a centre and three half axes.
     /// `level` rides along with the centre and picks the colour.
     pub fn outline(&self, b: &Aabb, level: u32) -> [[f32; 4]; 4] {
         let (c, half) = (self.direction(b.centre()), b.half());

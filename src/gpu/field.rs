@@ -2,8 +2,10 @@
 //! and to find the texture coordinates at a list of points.
 use super::{shader, Heights};
 use crate::mesh::Grid;
+use crate::progress::Progress;
 use crate::slime::Program;
 use std::cell::{OnceCell, RefCell};
+use std::sync::Arc;
 use wgpu::util::DeviceExt;
 
 /// Appended to the interpreter. Each invocation samples one grid point.
@@ -209,24 +211,16 @@ fn find_open(@builtin(global_invocation_id) id: vec3u) {
 /// Points of the surface looked at from one buffer.
 const SPOTS: usize = 1 << 21;
 
-/// How long a command that looks at them should take. The first one is
-/// small, and each may be twice as large as the one before.
-const PACE: std::time::Duration = std::time::Duration::from_millis(40);
-
-/// Edges crossed by one command, for the reason LAYERS has.
-const CROSSED: u32 = 1 << 17;
+/// How long one command of a long run should take. The first one is small,
+/// and each may be twice as large as the one before. The window waits for the
+/// command that runs when it draws, so they are short.
+const PACE: std::time::Duration = std::time::Duration::from_millis(10);
 
 /// Edges crossed into one buffer.
 const EDGE_BATCH: usize = 1 << 21;
 
-/// Samples measured by one command, for the reason LAYERS has.
-const MEASURED: u32 = 1 << 20;
-
 /// Samples measured into one buffer.
 const BATCH: usize = 1 << 23;
-
-/// Points looked up by one command, for the reason LAYERS has.
-const POINTS: u32 = 1 << 16;
 
 /// Points looked up into one buffer: as many as fit in what every GPU
 /// allows a buffer to hold.
@@ -350,7 +344,67 @@ pub struct Field {
     displaced: OnceCell<Passes>,
     /// Of the last such model.
     heights: RefCell<Option<Heights>>,
+    /// Of the work that the field is used for.
+    pub progress: Arc<Progress>,
 }
+
+/// A pass over many items, each an invocation, that is cut into short
+/// commands.
+struct Run<'a> {
+    pass: &'a wgpu::ComputePipeline,
+    bindings: [&'a wgpu::BindGroup; 2],
+    /// Says which items a command is for.
+    uniform: &'a wgpu::Buffer,
+    /// How many items the next command takes, and the most that one may.
+    next: u32,
+    most: u32,
+    /// Items done, and how many there are in all batches.
+    done: usize,
+    all: usize,
+}
+
+impl Run<'_> {
+    /// Runs the pass over the items of a batch. `words` is what the uniform
+    /// holds for a command that starts at an item. Fails if the work is to
+    /// stop.
+    fn over(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        progress: &Progress,
+        total: u32,
+        words: impl Fn(u32) -> [u32; 4],
+    ) -> Result<(), String> {
+        let mut first = 0;
+        while first < total {
+            progress.reached(self.done as f32 / self.all as f32)?;
+            let count = self.next.min(total - first);
+            queue.write_buffer(self.uniform, 0, bytemuck::cast_slice(&words(first)));
+            let started = std::time::Instant::now();
+            let mut encoder = device.create_command_encoder(&Default::default());
+            {
+                let mut pass = encoder.begin_compute_pass(&Default::default());
+                pass.set_pipeline(self.pass);
+                pass.set_bind_group(0, self.bindings[0], &[]);
+                pass.set_bind_group(1, self.bindings[1], &[]);
+                pass.dispatch_workgroups(count.div_ceil(64), 1, 1);
+            }
+            queue.submit([encoder.finish()]);
+            device.poll(wgpu::Maintain::Wait);
+            first += count;
+            self.done += count as usize;
+            let fits = PACE.as_secs_f64() / started.elapsed().as_secs_f64().max(1e-6);
+            self.next = ((count as f64 * fits.min(2.0)) as u32).clamp(1024, self.most);
+        }
+        Ok(())
+    }
+}
+
+/// Items in the first command of a run.
+const FIRST: u32 = 4096;
+
+/// The most items in a command: near as many workgroups as one can have.
+const MOST: u32 = 1 << 21;
 
 impl Field {
     pub fn new(device: &wgpu::Device) -> Self {
@@ -358,6 +412,7 @@ impl Field {
             plain: Passes::new(device, false),
             displaced: OnceCell::new(),
             heights: RefCell::new(None),
+            progress: Default::default(),
         }
     }
 
@@ -446,31 +501,21 @@ impl Field {
             })
         };
         let interpreter = self.program(device, &passes.open, program);
-        let mut run = 4096u32;
+        let mut run = Run {
+            pass: &passes.open,
+            bindings: [&interpreter, &target],
+            uniform: &uniform,
+            next: FIRST,
+            most: MOST,
+            done: 0,
+            all: spots.len(),
+        };
         for batch in spots.chunks(SPOTS) {
             queue.write_buffer(&asked, 0, bytemuck::cast_slice(batch));
             let total = batch.len() as u32;
-            let mut first = 0;
-            while first < total {
-                let count = run.min(total - first);
-                let words = [first, first + count, reach.to_bits(), off.to_bits()];
-                queue.write_buffer(&uniform, 0, bytemuck::cast_slice(&words));
-                let started = std::time::Instant::now();
-                let mut encoder = device.create_command_encoder(&Default::default());
-                {
-                    let mut pass = encoder.begin_compute_pass(&Default::default());
-                    pass.set_pipeline(&passes.open);
-                    pass.set_bind_group(0, &interpreter, &[]);
-                    pass.set_bind_group(1, &target, &[]);
-                    pass.dispatch_workgroups(count.div_ceil(64), 1, 1);
-                }
-                queue.submit([encoder.finish()]);
-                device.poll(wgpu::Maintain::Wait);
-                first += count;
-                let fits = PACE.as_secs_f64() / started.elapsed().as_secs_f64().max(1e-6);
-                // As many workgroups as one command can have at most.
-                run = ((count as f64 * fits.min(2.0)) as u32).clamp(1024, 1 << 21);
-            }
+            run.over(device, queue, &self.progress, total, |first| {
+                [first, total, reach.to_bits(), off.to_bits()]
+            })?;
             found.extend(read::<f32>(device, queue, &open, total as u64 * 4)?);
         }
         Ok(found)
@@ -523,22 +568,21 @@ impl Field {
             layout: &passes.cross.get_bind_group_layout(1),
             entries: &entries,
         });
+        let mut run = Run {
+            pass: &passes.cross,
+            bindings: [&interpreter, &target],
+            uniform: &uniform,
+            next: FIRST,
+            most: MOST,
+            done: 0,
+            all: edges.len(),
+        };
         for batch in edges.chunks(EDGE_BATCH) {
             queue.write_buffer(&starts, 0, bytemuck::cast_slice(batch));
             let total = batch.len() as u32;
-            for first in (0..total).step_by(CROSSED as usize) {
-                let words = [first, total, cell.to_bits(), 0];
-                queue.write_buffer(&uniform, 0, bytemuck::cast_slice(&words));
-                let mut encoder = device.create_command_encoder(&Default::default());
-                {
-                    let mut pass = encoder.begin_compute_pass(&Default::default());
-                    pass.set_pipeline(&passes.cross);
-                    pass.set_bind_group(0, &interpreter, &[]);
-                    pass.set_bind_group(1, &target, &[]);
-                    pass.dispatch_workgroups(CROSSED.min(total - first).div_ceil(64), 1, 1);
-                }
-                queue.submit([encoder.finish()]);
-            }
+            run.over(device, queue, &self.progress, total, |first| {
+                [first, total, cell.to_bits(), 0]
+            })?;
             found.extend(read::<[f32; 4]>(
                 device,
                 queue,
@@ -602,23 +646,22 @@ impl Field {
             layout: &passes.measure.get_bind_group_layout(1),
             entries: &entries,
         });
+        let mut run = Run {
+            pass: &passes.measure,
+            bindings: [&interpreter, &target],
+            uniform: &uniform,
+            next: FIRST,
+            most: MOST,
+            done: 0,
+            all: origins.len() * per,
+        };
         for batch in origins.chunks(most) {
             let padded: Vec<[f32; 4]> = batch.iter().map(|p| [p[0], p[1], p[2], 0.0]).collect();
             queue.write_buffer(&asked, 0, bytemuck::cast_slice(&padded));
             let total = (batch.len() * per) as u32;
-            for first in (0..total).step_by(MEASURED as usize) {
-                let words = [spacing.to_bits(), side, first, total];
-                queue.write_buffer(&uniform, 0, bytemuck::cast_slice(&words));
-                let mut encoder = device.create_command_encoder(&Default::default());
-                {
-                    let mut pass = encoder.begin_compute_pass(&Default::default());
-                    pass.set_pipeline(&passes.measure);
-                    pass.set_bind_group(0, &interpreter, &[]);
-                    pass.set_bind_group(1, &target, &[]);
-                    pass.dispatch_workgroups(MEASURED.min(total - first).div_ceil(64), 1, 1);
-                }
-                queue.submit([encoder.finish()]);
-            }
+            run.over(device, queue, &self.progress, total, |first| {
+                [spacing.to_bits(), side, first, total]
+            })?;
             distances.extend(read::<f32>(device, queue, &measured, total as u64 * 4)?);
         }
         Ok(distances)
@@ -754,18 +797,21 @@ impl Field {
     ) -> Result<Vec<[f32; 12]>, String> {
         let mut all = Vec::with_capacity(points.len());
         for batch in points.chunks(POINT_BATCH) {
-            all.extend(self.surfaces_in(device, queue, program, batch)?);
+            let of = (all.len(), points.len());
+            all.extend(self.surfaces_in(device, queue, program, batch, of)?);
         }
         Ok(all)
     }
 
-    /// The same for as many points as fit in a buffer, at least one.
+    /// The same for as many points as fit in a buffer, at least one. `done`
+    /// points of `all` came before.
     fn surfaces_in(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         program: &Program,
         points: &[[f32; 3]],
+        (done, all): (usize, usize),
     ) -> Result<Vec<[f32; 12]>, String> {
         let size = (points.len() * 48) as u64;
         let padded: Vec<[f32; 4]> = points.iter().map(|p| [p[0], p[1], p[2], 0.0]).collect();
@@ -801,18 +847,18 @@ impl Field {
             entries: &entries,
         });
         let count = points.len() as u32;
-        for first in (0..count).step_by(POINTS as usize) {
-            queue.write_buffer(&uniform, 0, bytemuck::cast_slice(&[first, count, 0, 0]));
-            let mut encoder = device.create_command_encoder(&Default::default());
-            {
-                let mut pass = encoder.begin_compute_pass(&Default::default());
-                pass.set_pipeline(&passes.probe);
-                pass.set_bind_group(0, &interpreter, &[]);
-                pass.set_bind_group(1, &target, &[]);
-                pass.dispatch_workgroups(POINTS.min(count - first).div_ceil(64), 1, 1);
-            }
-            queue.submit([encoder.finish()]);
-        }
+        let mut run = Run {
+            pass: &passes.probe,
+            bindings: [&interpreter, &target],
+            uniform: &uniform,
+            next: FIRST,
+            most: MOST,
+            done,
+            all,
+        };
+        run.over(device, queue, &self.progress, count, |first| {
+            [first, count, 0, 0]
+        })?;
         read(device, queue, &found, size)
     }
 }

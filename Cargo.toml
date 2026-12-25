@@ -9,6 +9,8 @@ bytemuck = "1.21"
 egui = { version = "0.31", default-features = false }
 egui-wgpu = { version = "0.31", default-features = false }
 egui-winit = { version = "0.31", default-features = false }
+# A faster allocator: a third less time to read a large file.
+mimalloc = { version = "0.1", default-features = false }
 pollster = "0.4"
 # Reads the images of textured materials.
 png = "0.17"
@@ -28,6 +30,10 @@ windows = { version = "0.58", features = [
     "Win32_System_SystemServices",
     "Win32_UI_Shell",
 ] }
+
+[build-dependencies]
+# Puts the icon in the executable.
+winresource = { version = "0.1", default-features = false }
 
 [dev-dependencies]
 naga = { version = "24", features = ["wgsl-in"] }

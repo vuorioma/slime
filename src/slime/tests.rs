@@ -412,6 +412,8 @@ fn hard_unions_skip_fixed_operands() {
         p.outlines.iter().map(|o| o[0][3]).collect::<Vec<_>>(),
         [0., 1., 2., 2.]
     );
+    assert_eq!([0, 1, 2].map(|depth| p.boxes_to(depth)), [1, 2, 4]);
+    assert_eq!((p.deepest(), p.clear_depth()), (2, 2));
     assert!(near(
         [
             p.outlines[3][0][0],
@@ -477,15 +479,26 @@ fn long_unions_and_cutters_are_tested_in_groups() {
 }
 
 #[test]
+fn boxes_come_level_by_level() {
+    // The first part is nested deeper than the second.
+    let deep = "(union (sphere) (translate [3 0 0] (union (box) (sphere))))";
+    let p = encode(&format!(
+        "(defn myshape [] (union {deep} (translate [9 0 0] (union (box) (sphere)))))"
+    ))
+    .unwrap();
+    let levels: Vec<_> = p.outlines.iter().map(|o| o[0][3]).collect();
+    assert!(levels.is_sorted(), "{levels:?}");
+    assert_eq!(p.boxes_to(p.deepest()), p.outlines.len());
+}
+
+#[test]
 fn whole_model_rotation_turns_the_bound() {
     let p = encode("(defn myshape [(a 0.3)] (rotate [0 a 0] (box :size [1 2 3])))").unwrap();
     let bound = p.bound.unwrap();
     assert!(near(bound.half, [0.5, 1.0, 1.5]));
-    let mut frame = p.frame(8, 8, true);
+    let frame = p.frame(8, 8);
     assert_eq!(frame[3], [0.0, 0.3, 0.0, 0.0]);
-    assert_eq!(frame[0][3], 1.0);
-    frame = p.frame(8, 8, false);
-    assert_eq!((frame[1][3], frame[0][3]), (1.0, 0.0));
+    assert_eq!(frame[1][3], 1.0);
     // The outline's first half axis is the box's x axis, turned by 0.3.
     let x = p.outlines[0][1];
     assert!(near(
@@ -580,6 +593,21 @@ fn paint_marks_a_solid_with_a_material_slot() {
     assert!(p
         .to_string()
         .contains("material   1: color 0.2 0.5 0.1, roughness 0.9, metallic 0"));
+    // Emission is only in the material: the program stays the same.
+    let giving = |light: &str| {
+        encode(&format!(
+            "(defn myshape [] (paint (material :roughness 0.9 {light}) (box)))"
+        ))
+    };
+    let (plain, lamp) = (
+        giving("").unwrap(),
+        giving(":emission [0.25 0.5 0]").unwrap(),
+    );
+    assert_eq!(plain.materials[1].emission, [0.0; 3]);
+    assert_eq!(lamp.materials[1].emission, [0.25, 0.5, 0.0]);
+    assert_eq!(plain.ops, lamp.ops);
+    assert!(lamp.to_string().contains("metallic 0, emission 0.25 0.5 0"));
+    assert!(!plain.to_string().contains("emission"));
     // Paint changes neither the shape nor its box.
     let p = encode("(defn myshape [] (paint (material) (translate [1 0 0] (box :size 1))))");
     let p = p.unwrap();
@@ -609,9 +637,22 @@ fn paint_marks_a_solid_with_a_material_slot() {
             "roughness goes from 0 to 1",
         ),
         (
+            "(paint (material :color \"a.png\" :mapping \"cube\") (box))",
+            "can only be \"triplanar\"",
+        ),
+        (
+            "(paint (material :mapping \"triplanar\") (box))",
+            "mapping is for a texture",
+        ),
+        (
             "(paint (material :metallic -1) (box))",
             "metallic goes from 0 to 1",
         ),
+        (
+            "(paint (material :emission 1) (box))",
+            "emission needs [r g b]",
+        ),
+        ("(paint (material :emission [2 0 0]) (box))", "from 0 to 1"),
         (
             "(paint (material :shine 1) (box))",
             "unexpected argument :shine",
@@ -1061,12 +1102,96 @@ fn lists_can_be_read_and_unpacked() {
 }
 
 /// The points that a path becomes.
+/// The points of a path as a list, without its arcs.
 fn path_points(path: &str) -> Vec<[f32; 2]> {
+    let points = path_knots(&format!("(for [p {path}] p)"));
+    points.iter().map(|p| [p[0], p[1]]).collect()
+}
+
+/// The corners of a path as an outline has them, with how each piece bends.
+fn path_knots(path: &str) -> Vec<[f32; 3]> {
     let p = body(&format!("(extrude 1 (stroke {path}))")).unwrap_or_else(|e| panic!("{path}: {e}"));
     let points = p.ops.iter().filter(|op| op[0] == VERTEX);
-    points
-        .map(|op| [1, 2].map(|i| f32::from_bits(op[i])))
-        .collect()
+    points.map(numbers).collect()
+}
+
+#[test]
+fn outlines_keep_the_arcs_of_a_path() {
+    let close = |a: &[[f32; 3]], b: &[[f32; 3]]| {
+        assert!(
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b)
+                    .all(|(a, b)| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-5)),
+            "{a:?}, not {b:?}"
+        );
+    };
+    // An arc of a sixth of a turn, up and to the right, and its neighbours.
+    let sixth = (std::f32::consts::PI / 12.0).tan();
+    close(
+        &path_knots("(path [-1 0] (line [-1 3]) (arc [0 4.7320508] :r 2) (line [1 0]))"),
+        &[
+            [-1., 0., 0.],
+            [-1., 3., 0.],
+            [0., 4.7320508, sixth],
+            [1., 0., 0.],
+        ],
+    );
+    close(
+        &path_knots("(path [-1 0] (arc [1 0] :r -1))"),
+        &[[-1., 0., 0.], [1., 0., -1.]],
+    );
+    // More than half a turn is two arcs.
+    let eighth = (3.0 * std::f32::consts::PI / 16.0).tan();
+    let far = 0.5f32.sqrt();
+    close(
+        &path_knots("(path [0 -1] (arc [1 0] :through [-1 0]))"),
+        &[[0., -1., 0.], [-far, far, eighth], [1., 0., eighth]],
+    );
+    // A flat arc and a straight Bézier are lines.
+    close(
+        &path_knots("(path [0 0] (arc [1 0] :r 100000) (bezier [2 0] [3 0]))"),
+        &[[0., 0., 0.], [1., 0., 0.], [3., 0., 0.]],
+    );
+    // The arcs of a Bézier go on in each other's direction, start in its own
+    // and are fewer than its lines.
+    let curve = "(path [0 0] (bezier [1 3] [2 -3] [3 1]))";
+    let knots = path_knots(curve);
+    assert!(
+        knots.len() * 3 < path_points(curve).len() * 2,
+        "{}",
+        knots.len()
+    );
+    let mut before = 3f32.atan2(1.0);
+    for ends in knots.windows(2) {
+        let way = (ends[1][1] - ends[0][1]).atan2(ends[1][0] - ends[0][0]);
+        let turn = 2.0 * ends[1][2].atan();
+        assert!((way + turn - before).abs() < 2e-3, "{knots:?}");
+        before = way - turn;
+    }
+    assert!((before - 4f32.atan2(1.0)).abs() < 2e-3);
+    // The start of a closed outline is not there twice.
+    let half = body("(extrude 1 (polygon (path [-1 0] (arc [1 0] :r 1) (line [-1 0]))))").unwrap();
+    let corners: Vec<_> = half
+        .ops
+        .iter()
+        .filter(|op| op[0] == VERTEX)
+        .map(numbers)
+        .collect();
+    close(&corners, &[[-1., 0., 0.], [1., 0., 1.]]);
+    // Turning back, with ends that repeat, or on one point.
+    for odd in [
+        "(bezier [2 0] [1 0])",
+        "(bezier [0 0] [1 1] [1 1])",
+        "(bezier [2 2] [-1 2] [1 0])",
+        "(bezier [1 1] [0 0])",
+    ] {
+        let knots = path_knots(&format!("(path [0 0] {odd} (line [5 5]))"));
+        assert!(
+            knots.iter().flatten().all(|x| x.is_finite()) && knots.len() < 60,
+            "{odd}: {knots:?}"
+        );
+    }
 }
 
 #[test]
@@ -1153,6 +1278,17 @@ fn new_operations_have_boxes_and_errors() {
             [-2., -1., -1.],
             [2., 1., 1.],
         ),
+        // An arc goes past its corners, and turned as far as it reaches there.
+        (
+            "(extrude 2 (polygon (path [-1 0] (arc [1 0] :r 1))))",
+            [-1., 0., -1.],
+            [1., 1., 1.],
+        ),
+        (
+            "(extrude 2 (rotate 1 (stroke :width 0.2 (path [-1 0] (arc [1 0] :r 1)))))",
+            [-1.1, -0.9414710, -1.],
+            [0.6403023, 1.1, 1.],
+        ),
         // It narrows toward where it goes, whichever way that is.
         (
             "(extrude 4 :taper 0.5 (translate [2 0] (rectangle :size 2)))",
@@ -1164,9 +1300,9 @@ fn new_operations_have_boxes_and_errors() {
             [-3., -3., -2.],
             [3., 3., 2.],
         ),
-        // The box of what is left is that of the half that was kept.
+        // A box from a point on a plane cuts along it.
         (
-            "(intersection (box :size 4) (half-space :at [0 0 1] :normal [0 0 1]))",
+            "(intersection (box :size 4) (box :size 9 :from [0 0 1] :to [0 0 9]))",
             [-2., -2., 1.],
             [2., 2., 2.],
         ),
@@ -1197,31 +1333,6 @@ fn new_operations_have_boxes_and_errors() {
         ("(elongate [1 -1 0] (box))", "negative"),
         ("(elongate [1 0] (box))", "3 vector components"),
         ("(extrude 1 :taper -1 (circle))", "negative"),
-        ("(half-space :normal [0 1 0])", "only goes inside"),
-        (
-            "(union (box) (half-space :normal [0 1 0]))",
-            "only goes inside",
-        ),
-        (
-            "(intersection (half-space :normal [0 1 0]))",
-            "needs a shape",
-        ),
-        (
-            "(difference (half-space :normal [0 1 0]) (box))",
-            "half-space",
-        ),
-        (
-            "(intersection (box) (half-space :at [0 9 0] :normal [0 1 0]))",
-            "leaves nothing",
-        ),
-        (
-            "(difference (box) (half-space :at [0 -9 0] :normal [0 1 0]))",
-            "leaves nothing",
-        ),
-        (
-            "(intersection (box) (half-space :normal [0 1]))",
-            "for a solid",
-        ),
         ("(extrude 1 (look-at [1 0 0] (circle)))", "needs a solid"),
         (
             "(populate (box) [[0 0 0] [1 0 0]])",
@@ -1239,16 +1350,25 @@ fn new_operations_have_boxes_and_errors() {
         let err = body(expr).unwrap_err();
         assert!(err.contains(why), "{expr}: {err}");
     }
-    // A plane that misses the shape costs nothing.
+    // What changes nothing costs nothing.
     let plain = body("(box)").unwrap().ops;
-    for expr in [
-        "(intersection (box) (half-space :at [0 -9 0] :normal [0 1 0]))",
-        "(difference (box) (half-space :at [0 9 0] :normal [0 1 0]))",
-        "(elongate [0 0 0] (box))",
-        "(look-at [0 0 -1] (box))",
-    ] {
+    for expr in ["(elongate [0 0 0] (box))", "(look-at [0 0 -1] (box))"] {
         assert_eq!(body(expr).unwrap().ops, plain, "{expr}");
     }
+}
+
+#[test]
+fn a_program_splits_into_objects() {
+    let count = |expr: &str| body(expr).unwrap().objects.len();
+    assert_eq!(count("(box)"), 0);
+    assert_eq!(count("(union (box) (sphere) (torus))"), 3);
+    // Through paint and moves, but only the outermost union.
+    let nested = "(translate [1 0 0] (paint (material) (union (box) (union (sphere) (torus)))))";
+    assert_eq!(count(nested), 2);
+    // An array is one object with a row.
+    let row = body("(array :count 5 :axis [2 0 0] (sphere))").unwrap();
+    assert_eq!(row.objects.len(), 1);
+    assert_eq!(row.objects[0].rows, [(5, [2., 0., 0.])]);
 }
 
 #[test]
@@ -1279,6 +1399,156 @@ fn populate_stands_copies_along_a_path() {
         p.unwrap().ops.iter().filter(|op| op[0] == SPHERE).count()
     };
     assert_eq!((row(0.4), row(0.6)), (2, 50));
+}
+
+#[test]
+fn scatter_spreads_copies_evenly_over_a_surface() {
+    let folder = std::env::temp_dir().join(format!("slime-scatter-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    crate::png::write(&folder.join("leaf.png"), 1, 1, &[9; 3]).unwrap();
+    let build = |options: &str, on: &str| {
+        let body = format!("(scatter {options} (card \"leaf.png\") {on})");
+        encode_with(
+            &format!("(defn myshape [] {body})"),
+            "myshape",
+            &[],
+            &folder,
+        )
+    };
+    let cards = |options: &str, on: &str| {
+        build(options, on)
+            .unwrap_or_else(|e| panic!("{options} {on}: {e}"))
+            .cards
+    };
+    let share = |cards: &[Card], is: &dyn Fn(&Card) -> bool| {
+        cards.iter().filter(|c| is(c)).count() as f32 / cards.len() as f32
+    };
+
+    // On a sphere, a slab of equal height has an equal area.
+    let ball = cards(":count 8000", "(translate [5 0 0] (sphere :r 2))");
+    assert_eq!(ball.len(), 8000);
+    for c in &ball {
+        let out = [c.at[0] - 5.0, c.at[1], c.at[2]].map(|x| x / 2.0);
+        assert!((curve::dot(out, out) - 1.0).abs() < 1e-3, "{c:?}");
+        assert!(curve::dot(out, c.up) > 0.999, "{c:?}");
+    }
+    assert!((share(&ball, &|c| c.at[1] > 1.0) - 0.25).abs() < 0.02);
+    assert!((share(&ball, &|c| c.at[0] > 6.0) - 0.25).abs() < 0.02);
+    // Every way of turning around the normal is as likely.
+    assert!((share(&ball, &|c| c.across[1] > 0.0) - 0.5).abs() < 0.03);
+
+    // The top of a 4 x 1 x 2 box has 8 of its 28.
+    let slab = "(box :size [4 1 2])";
+    let all = cards(":count 8000", slab);
+    assert!((share(&all, &|c| c.up[1] > 0.9) - 8.0 / 28.0).abs() < 0.02);
+    // Nothing on what another solid hides, or in a cut that is not there.
+    let half = "(union (box :size 2) (translate [1 0 0] (box :size [2 2 2])))";
+    assert_eq!(
+        share(&cards(":count 4000", half), &|c| c.at[0].abs() < 0.9
+            && c.at[1].abs() < 0.9
+            && c.at[2].abs() < 0.9),
+        0.0
+    );
+
+    let top = cards(":count 500 :steepest 0.3", slab);
+    assert!(top.iter().all(|c| (c.at[1] - 0.5).abs() < 1e-3));
+    let upright = cards(":count 500 :up [0 1 0]", "(sphere :r 2)");
+    assert!(upright.iter().all(|c| c.up[1] > 0.999));
+    assert_eq!(cards(":count 50", slab), cards(":count 50", slab));
+    assert_ne!(cards(":count 50 :seed 1", slab), cards(":count 50", slab));
+
+    for (options, on, why) in [
+        ("", slab, "needs a :count"),
+        (":count 0", slab, "from 1 to"),
+        (":count 9", "(circle)", "needs a solid"),
+        (":count 9", "(card \"leaf.png\")", "a card is flat"),
+        (
+            ":count 9 :up [0 -1 0] :steepest 0.1",
+            "(cone :r 1 :top 0 :from [0 1 0] :to [0 0 0])",
+            "found only",
+        ),
+    ] {
+        let e = build(options, on).unwrap_err();
+        assert!(e.contains(why), "{options} {on}: {e}");
+    }
+    let solids = encode("(defn myshape [] (scatter :count 5000 (sphere :r 0.1) (box)))");
+    assert!(solids.unwrap_err().contains("from 1 to 4096"));
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn places_are_found_once_for_the_same_ground() {
+    let ball = |r: f32| Node::new(3, r, Kind::Leaf(instruction(SPHERE, &[r]))).unwrap();
+    let find = |r: f32, seed: f32| {
+        measure::places(&ball(r), &[], 40, seed, [0.0, 1.0, 0.0], None).unwrap()
+    };
+    let first = find(1.25, 7.0);
+    assert!(Arc::ptr_eq(&first, &find(1.25, 7.0)));
+    assert!(!Arc::ptr_eq(&first, &find(1.25, 8.0)));
+    assert!(!Arc::ptr_eq(&first, &find(1.26, 7.0)));
+}
+
+#[test]
+fn cards_leave_the_records_and_stand_where_they_are_placed() {
+    let folder = std::env::temp_dir().join(format!("slime-cards-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    crate::png::write(&folder.join("leaf.png"), 1, 2, &[9; 6]).unwrap();
+    let build = |expr: &str| {
+        let source = format!("(defn myshape [] {expr})");
+        encode_with(&source, "myshape", &[], &folder)
+    };
+    let cards = |expr: &str| build(expr).unwrap_or_else(|e| panic!("{expr}: {e}")).cards;
+    let near = |a: [f32; 3], b: [f32; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-5);
+
+    // The image is half as wide as high, and the card stands on its origin.
+    let one = cards("(translate [1 2 3] (scale 2 (card \"leaf.png\" :size 0.5)))")[0];
+    assert!(near(one.at, [1.0, 2.0, 3.0]));
+    assert!(near(one.across, [0.25, 0.0, 0.0]) && near(one.up, [0.0, 1.0, 0.0]));
+
+    // The solid beside a card is what it would be without it.
+    let leaf = "(card \"leaf.png\")";
+    for (around, count) in [
+        ("(array :count 5 :axis [2 0 0] X)", 5),
+        ("(ring 6 (translate [3 0 0] X))", 6),
+        ("(mirror [1 0 0] (translate [3 0 0] X))", 2),
+        ("(populate :count 4 X [[0 0 0] [9 0 0]])", 4),
+        ("(paint (material) X)", 1),
+    ] {
+        let of = |inside: &str| build(&around.replace('X', inside)).unwrap();
+        let both = of(&format!("(union (sphere :r 0.5) {leaf})"));
+        assert_eq!(both.cards.len(), count, "{around}");
+        assert_eq!(both.ops, of("(sphere :r 0.5)").ops, "{around}");
+        assert_eq!(of(leaf).cards.len(), count, "{around}");
+    }
+    let image = cards(&format!("(mirror [1 0 0] (translate [3 0 0] {leaf}))"))[1];
+    assert!(near(image.at, [-3.0, 0.0, 0.0]) && image.across[0] < 0.0);
+
+    // Around a path along x, y goes toward z.
+    let turned = cards(&format!(
+        "(populate :count 2 :turn (/ pi 2) :radius 0.5 {leaf} [[0 0 0] [4 0 0]])"
+    ));
+    assert!(near(turned[0].at, [0.0, 0.5, 0.0]) && near(turned[0].up, [0.0, 1.0, 0.0]));
+    assert!(near(turned[1].at, [4.0, 0.0, 0.5]) && near(turned[1].up, [0.0, 0.0, 1.0]));
+    let spread = format!("(populate :count 50 :turn-spread 0.3 {leaf} [[0 0 0] [4 0 0]])");
+    let off: Vec<f32> = cards(&spread).iter().map(|c| c.up[2].asin()).collect();
+    assert!(off.iter().all(|x| x.abs() <= 0.3001) && off.iter().any(|x| x.abs() > 0.2));
+    assert_eq!(cards(&spread), cards(&spread));
+
+    for (bad, why) in [
+        ("(difference (box) X)", "difference needs solids"),
+        ("(smooth-union 0.1 (box) X)", "smooth-union needs solids"),
+        ("(shell 0.1 X)", "shell needs solids"),
+        ("(card 3)", "path of a PNG"),
+        ("(card \"leaf.png\" :size 0)", "size must be positive"),
+        (
+            "(populate :count 2 :turn-spread -1 X [[0 0 0] [1 0 0]])",
+            "cannot be negative",
+        ),
+    ] {
+        let e = build(&bad.replace('X', leaf)).unwrap_err();
+        assert!(e.contains(why), "{bad}: {e}");
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
 }
 
 #[test]

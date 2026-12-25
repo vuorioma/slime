@@ -1,0 +1,31 @@
+; A stone arch. populate stands the voussoirs along the curve of the arch, each
+; turned to it, while everything is still a flat profile.
+(def stone (material :color "textures/concrete.png" :roughness 0.85 :scale 1.5))
+
+(defn voussoir [n]
+  (let [half (/ 1.45 n)]
+    (offset 0.015
+      (polygon [[(* -0.8 half) -0.28] [(* 0.8 half) -0.28] [(* 1.2 half) 0.28] [(* -1.2 half) 0.28]]))))
+
+(defn pier [blocks]
+  (union
+    (array :count blocks :axis [0 0.4 0]
+      (translate [0 0.5 0] (offset 0.02 (box :size [0.6 0.33 0.6]))))
+    (translate [0 0.15 0] (offset 0.02 (box :size [0.74 0.26 0.74])))
+    (translate [0 (+ 0.36 (* 0.4 blocks)) 0] (box :size [0.74 0.12 0.74]))))
+
+(defn arch [(stones 13) (blocks 4)]
+  (let [spring (+ 0.42 (* 0.4 blocks))]
+    (paint stone
+      (translate [0 -1.8 0]
+        (union
+          (mirror [1 0 0] (translate [1.2 0 0] (pier blocks)))
+          (translate [0 spring 0]
+            (extrude 0.6
+              (intersection
+                (populate :count stones (voussoir stones)
+                  (path [-1.2 0] (arc [1.2 0] :r 1.2)))
+                (translate [0 1] (rectangle :size [4 2])))))
+          ; the keystone stands proud
+          (translate [0 (+ spring 1.25) 0]
+            (extrude 0.7 (offset 0.02 (polygon [[-0.13 -0.32] [0.13 -0.32] [0.2 0.36] [-0.2 0.36]])))))))))

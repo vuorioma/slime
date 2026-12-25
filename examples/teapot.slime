@@ -1,0 +1,45 @@
+; Blue bands on white china. The pattern is cut from a slightly larger pot, so it lies
+; on the surface wherever that curves.
+(def china (material :color [0.94 0.94 0.92] :roughness 0.12))
+(def blue (material :color [0.06 0.16 0.55] :roughness 0.12))
+(def tea (material :color [0.35 0.13 0.03] :roughness 0.05))
+
+(defn belly []
+  (revolve
+    (polygon
+      (path :tolerance 0.0002 [-0.01 -0.62] (line [0.5 -0.62] [0.5 -0.56]) (bezier [0.95 -0.45] [1.1 0.25] [0.5 0.5]) (line [-0.01 0.5])))))
+
+(defn lid []
+  (union
+    (paint china
+      (revolve
+        (polygon (path [-0.01 0.5] (line [0.52 0.5] [0.52 0.54]) (bezier [0.4 0.68] [0.15 0.66] [0.07 0.72]) (bezier [0.02 0.78] [0.14 0.8] [0.13 0.88]) (bezier [0.12 0.97] [0.05 0.97] [-0.01 0.97])))))
+    (paint blue (translate [0 0.545 0] (torus :r 0.51 :tube 0.022)))))
+
+; The spout bends upward and gets thinner: points on a curve, joined by cones.
+(defn bend [t] [(+ 0.6 (* 0.75 t)) (- (* 1.05 t t) 0.28 (* 0.3 t)) 0])
+
+(defn spout [steps]
+  (union
+    (for [i (range steps)]
+      (let [a (/ i steps) b (/ (+ i 1) steps)]
+        (cone :r (- 0.25 (* 0.17 a)) :top (- 0.25 (* 0.17 b)) :from (bend a) :to (bend b))))))
+
+(defn flower [petals]
+  (union (ring petals (translate [0.11 0] (circle :r 0.055))) (circle :r 0.035)))
+
+(defn teapot [(petals 7) (flowers 9)]
+  (translate [-0.1 -0.1 0]
+    (union
+      (difference
+        (paint china (smooth-union 0.08 (belly) (spout 14)))
+        (paint tea (cone :r 0.04 :top 0.065 :from [1.24 0.28 0] :to [1.42 0.6 0])))
+      (paint blue
+        (intersection
+          (offset 0.004 (belly))
+          (union
+            (for [y [-0.32 0.32]] (translate [0 y 0] (box :size [3 0.03 3])))
+            (ring flowers (translate [0.8 0 0] (extrude 1 :axis [1 0 0] (flower petals)))))))
+      (paint china
+        (sweep (path [-0.68 0.32 0] (bezier [-1.3 0.55 0] [-1.4 -0.3 0] [-0.74 -0.3 0])) (elongate [0.05 0] (circle :r 0.06))))
+      (lid))))

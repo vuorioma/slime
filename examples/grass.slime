@@ -1,0 +1,32 @@
+; A patch of turf with stones in it. The grass is flat cards that scatter stands all
+; over the ground, upright, and leaves out where it is steep: the cut sides.
+(def soil (material :color [0.13 0.09 0.05] :roughness 1))
+; Triplanar: the rock lies the same way everywhere, and no two stones show the same part.
+(def stone (material :color "textures/rock.png" :mapping "triplanar" :roughness 0.9 :scale 0.5))
+
+(defn ground [size height]
+  (intersection
+    (translate [0 1.8 0] (box :size [size 4 size]))
+    (displace "textures/hills.png" :height height :scale (* 1.5 size) (box :size [(* 1.1 size) 0.1 (* 1.1 size)]))))
+
+; Sunk a little, so that the ground hides the lower edge.
+(defn blades [image tall]
+  (translate [0 (* -0.06 tall) 0] (card image :size tall)))
+
+; What turned boxes have in common.
+(defn boulder [r]
+  (scale r (offset 0.06
+    (intersection
+      (box :size [2 1.5 1.6])
+      (rotate [0.5 0.6 0.3] (box :size [1.9 1.6 1.7]))
+      (rotate [-0.4 0.2 0.8] (box :size [1.8 1.7 1.8]))
+      (rotate [0.9 -0.5 -0.4] (box :size [1.7 1.8 1.9]))))))
+
+(defn grass [(size 4) (height 0.8) (tufts 9000) (stalks 500) (stones 6)]
+  (let [turf (ground size height)]
+    (union
+      (paint soil turf)
+      (scatter :count tufts :up [0 1 0] :steepest 0.9 (blades "textures/grass.png" 0.17) turf)
+      (scatter :count tufts :up [0.2 1 0.1] :steepest 0.9 :seed 1 (blades "textures/grass.png" 0.12) turf)
+      (scatter :count stalks :up [0 1 0] :steepest 0.9 :seed 2 (blades "textures/stalk.png" 0.24) turf)
+      (paint stone (scatter :count stones :steepest 0.6 :seed 3 (boulder 0.28) turf)))))

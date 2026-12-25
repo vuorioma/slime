@@ -1,5 +1,9 @@
 adapter = NVIDIA GeForce RTX 4070 (Vulkan)
 build = debug
+classroom PSNR = 12.42
+classroom code to screen = 265.90
+classroom draw = 111.20
+classroom lines = 10002
 example lines = 292
 helens PSNR = 17.00
 helens code to screen = 33.83

@@ -6,6 +6,7 @@
 //! the same way, laid flat. The charts of an object are packed into a block,
 //! and every copy of the object has a block of its own, laid out alike.
 use crate::mesh::Mesh;
+use crate::progress::Progress;
 use std::collections::HashSet;
 
 type V2 = [f32; 2];
@@ -159,8 +160,8 @@ impl Chart {
 }
 
 /// Gathers the triangles into charts in which no two cover the same place,
-/// looked at in steps of `step`.
-fn charts(mesh: &Mesh, step: f32) -> Vec<Chart> {
+/// looked at in steps of `step`. Fails if `progress` stops it.
+fn charts(progress: &Progress, mesh: &Mesh, step: f32) -> Result<Vec<Chart>, String> {
     let triangles = mesh.indices.as_chunks::<3>().0;
     let at = |t: usize| triangles[t].map(|i| mesh.positions[i as usize]);
     let areas: Vec<V3> = (0..triangles.len())
@@ -189,7 +190,10 @@ fn charts(mesh: &Mesh, step: f32) -> Vec<Chart> {
     order.sort_by(|a, b| size(*b).total_cmp(&size(*a)));
     let mut taken = vec![false; triangles.len()];
     let mut charts = Vec::new();
-    for seed in order {
+    for (n, seed) in order.into_iter().enumerate() {
+        if n % 1024 == 0 {
+            progress.reached(n as f32 / triangles.len() as f32)?;
+        }
         if taken[seed] {
             continue;
         }
@@ -272,7 +276,7 @@ fn charts(mesh: &Mesh, step: f32) -> Vec<Chart> {
             size,
         });
     }
-    charts
+    Ok(charts)
 }
 
 /// Places rectangles in rows from the tallest down, none wider than `width`.
@@ -305,7 +309,7 @@ fn pack(sizes: &[[u32; 2]]) -> (Vec<[u32; 2]>, [u32; 2]) {
 /// Unwraps the objects: each a mesh and how many copies there are of it. The
 /// texels are as small as a texture with sides of at most `side` allows. The
 /// texture is only larger if there are more charts than it has texels.
-pub fn unwrap(objects: &[(&Mesh, usize)], side: u32) -> Result<Atlas, String> {
+pub fn unwrap(progress: &Progress, objects: &[(&Mesh, usize)], side: u32) -> Result<Atlas, String> {
     let mut side = side.clamp(*SIDES.start(), *SIDES.end());
     let area = |mesh: &Mesh| {
         let area = |t: &[u32; 3]| {
@@ -333,8 +337,8 @@ pub fn unwrap(objects: &[(&Mesh, usize)], side: u32) -> Result<Atlas, String> {
     let mut texel = least(side, most);
     let charts: Vec<Vec<Chart>> = objects
         .iter()
-        .map(|(mesh, _)| charts(mesh, texel))
-        .collect();
+        .map(|(mesh, _)| charts(progress, mesh, texel))
+        .collect::<Result<_, _>>()?;
     // Every chart takes a texel at least. If that is too much, let copies
     // share, and then enlarge the texture.
     let count = |most: usize| {
@@ -527,10 +531,11 @@ mod tests {
 
     #[test]
     fn a_ramp_over_itself_is_cut() {
+        let progress = Progress::default();
         let mesh = ramp(2.5);
-        assert_eq!(charts(&ramp(0.9), 0.01).len(), 1);
-        assert!(charts(&mesh, 0.01).len() >= 3);
-        let atlas = unwrap(&[(&mesh, 3)], 1024).unwrap();
+        assert_eq!(charts(&progress, &ramp(0.9), 0.01).unwrap().len(), 1);
+        assert!(charts(&progress, &mesh, 0.01).unwrap().len() >= 3);
+        let atlas = unwrap(&progress, &[(&mesh, 3)], 1024).unwrap();
         let object = &atlas.objects[0];
         assert!(check(&atlas) > 10_000);
         assert_eq!(object.mesh.indices.len(), mesh.indices.len());
@@ -553,7 +558,7 @@ mod tests {
     #[test]
     fn a_large_model_gets_larger_texels_and_many_copies_share_them() {
         let mesh = ramp(0.9);
-        let atlas = unwrap(&[(&mesh, 40), (&mesh, 1000)], 1024).unwrap();
+        let atlas = unwrap(&Progress::default(), &[(&mesh, 40), (&mesh, 1000)], 1024).unwrap();
         let longest = atlas.size.into_iter().max().unwrap();
         assert!((700..=1024).contains(&longest), "{:?}", atlas.size);
         check(&atlas);
@@ -561,7 +566,7 @@ mod tests {
         assert_eq!((blocks(0), blocks(1)), (40, 1));
         assert_eq!(atlas.objects[1].blocks.len(), 1000);
         // Nothing at all is fine too.
-        let empty = unwrap(&[(&Mesh::default(), 1)], 1024).unwrap();
+        let empty = unwrap(&Progress::default(), &[(&Mesh::default(), 1)], 1024).unwrap();
         assert!(empty.objects[0].texels.is_empty());
     }
 
@@ -578,7 +583,7 @@ mod tests {
                 mesh.normals.extend([[0.0, 1.0, 0.0]; 3]);
                 mesh.indices.extend([3 * i, 3 * i + 1, 3 * i + 2]);
             }
-            let atlas = unwrap(&[(&mesh, 1)], 256).unwrap();
+            let atlas = unwrap(&Progress::default(), &[(&mesh, 1)], 256).unwrap();
             assert!(
                 atlas.size.iter().all(|side| *side <= most),
                 "{:?}",

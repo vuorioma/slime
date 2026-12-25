@@ -51,6 +51,270 @@ fn length(a: Point) -> f32 {
     a[0].hypot(a[1]).hypot(a[2])
 }
 
+/// A corner of an outline: x, y, and how the piece that ends there bends. That
+/// is the height of its arc as a part of half its chord: 0 for a line, 1 for
+/// half a circle, below 0 for one that bends to the right of the way.
+pub type Knot = [f32; 3];
+
+/// The least bend that is not a line.
+const STRAIGHT: f32 = 1e-5;
+
+/// An arc by its chord: the middle, the unit vectors along it and up to the
+/// arc, half its length, how far the centre is below it, and the arc's height.
+struct Chord {
+    middle: [f32; 2],
+    along: [f32; 2],
+    up: [f32; 2],
+    half: f32,
+    below: f32,
+    height: f32,
+}
+
+fn dot2(a: [f32; 2], b: [f32; 2]) -> f32 {
+    a[0] * b[0] + a[1] * b[1]
+}
+fn cross2(a: [f32; 2], b: [f32; 2]) -> f32 {
+    a[0] * b[1] - a[1] * b[0]
+}
+
+impl Chord {
+    /// None for a line.
+    fn new(a: [f32; 2], b: Knot) -> Option<Self> {
+        let edge = [b[0] - a[0], b[1] - a[1]];
+        let size = edge[0].hypot(edge[1]);
+        if b[2] == 0.0 || size == 0.0 {
+            return None;
+        }
+        let along = edge.map(|x| x / size);
+        let bend = b[2].abs();
+        let side = b[2].signum();
+        Some(Self {
+            middle: [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0],
+            along,
+            up: [-along[1] * side, along[0] * side],
+            half: size / 2.0,
+            below: size * (1.0 - bend * bend) / (4.0 * bend),
+            height: size * bend / 2.0,
+        })
+    }
+    /// Whether the arc has a point in this direction from its centre.
+    fn faces(&self, x: f32, y: f32) -> bool {
+        x.abs() * self.below <= y * self.half
+    }
+    /// How far a point is from the arc.
+    fn away(&self, p: [f32; 2]) -> f32 {
+        let from = [p[0] - self.middle[0], p[1] - self.middle[1]];
+        let (x, high) = (dot2(from, self.along), dot2(from, self.up));
+        let y = high + self.below;
+        if !self.faces(x, y) {
+            return (x.abs() - self.half).hypot(high);
+        }
+        let over = x * x + high * high + 2.0 * high * self.below - self.half * self.half;
+        (over / (x.hypot(y) + self.below + self.height)).abs()
+    }
+}
+
+/// How far the piece of an outline from `a` to `b` reaches in a direction,
+/// lowest and highest.
+pub fn reach(a: [f32; 2], b: Knot, way: [f32; 2]) -> [f32; 2] {
+    let ends = [dot2(a, way), dot2([b[0], b[1]], way)];
+    let mut found = [ends[0].min(ends[1]), ends[0].max(ends[1])];
+    let size = way[0].hypot(way[1]);
+    if size == 0.0 {
+        return found;
+    }
+    if let Some(arc) = Chord::new(a, b) {
+        for sign in [-1.0, 1.0] {
+            let unit = way.map(|x| sign * x / size);
+            let (x, y) = (dot2(unit, arc.along), dot2(unit, arc.up));
+            if arc.faces(x, y) {
+                // The centre and the radius, without the difference of the
+                // two that a flat arc would lose.
+                let more = arc.height + arc.below * x * x / (1.0 + y);
+                let far = dot2(arc.middle, way) + sign * size * more;
+                found = [found[0].min(far), found[1].max(far)];
+            }
+        }
+    }
+    found
+}
+
+/// No less than how far from the origin the piece of an outline from `a` to
+/// `b` goes.
+pub fn farthest(a: [f32; 2], b: Knot) -> f32 {
+    let far = a[0].hypot(a[1]).max(b[0].hypot(b[1]));
+    let height = b[2].abs() * (b[0] - a[0]).hypot(b[1] - a[1]) / 2.0;
+    far + height
+}
+
+/// The bend of the arc from `a` to `b` that sets out in the direction `way`.
+fn bend(a: [f32; 2], b: [f32; 2], way: [f32; 2]) -> f32 {
+    let chord = [b[0] - a[0], b[1] - a[1]];
+    let turn = cross2(way, chord).atan2(dot2(way, chord));
+    // This one sets out to one side and bends to the other.
+    let bend = -(turn / 2.0).tan();
+    if bend.abs() < STRAIGHT {
+        0.0
+    } else {
+        bend
+    }
+}
+
+/// The corners of a 2D path, with its arcs as they are and each Bézier as a
+/// few arcs that go on in each other's direction. The path must have gone
+/// through `flatten`, which finds what is wrong with it.
+pub fn knots(
+    start: &[f32],
+    segments: &[std::rc::Rc<Segment>],
+    tolerance: Option<f32>,
+) -> Result<Vec<Knot>> {
+    let flat = |p: &[f32]| [p[0], p[1]];
+    let mut named = vec![flat(start)];
+    for segment in segments {
+        match &**segment {
+            Segment::Line(points) | Segment::Bezier(points) => {
+                named.extend(points.iter().map(|p| flat(p)))
+            }
+            Segment::Arc { end, bend } => {
+                named.push(flat(end));
+                if let Bend::Through(middle) = bend {
+                    named.push(flat(middle));
+                }
+            }
+        }
+    }
+    let side = |i: usize| {
+        let all = named.iter().map(|p| p[i]);
+        all.clone().fold(f32::MIN, f32::max) - all.fold(f32::MAX, f32::min)
+    };
+    let tolerance = tolerance.unwrap_or(TOLERANCE * side(0).hypot(side(1)));
+
+    let mut out: Vec<Knot> = vec![[start[0], start[1], 0.0]];
+    for segment in segments {
+        let last = *out.last().unwrap();
+        let from = [last[0], last[1]];
+        match &**segment {
+            Segment::Line(points) => out.extend(points.iter().map(|p| [p[0], p[1], 0.0])),
+            Segment::Arc { end, bend } => {
+                let point = |v: &[f32]| -> Result<Point> { Ok([v[0], v[1], 0.0]) };
+                let to = [end[0], end[1], 0.0];
+                let Some(arc) = circle([from[0], from[1], 0.0], to, bend, &point)? else {
+                    out.push(to);
+                    continue;
+                };
+                let right = cross(arc.out, arc.onward)[2] < 0.0;
+                let pieces = if arc.angle > 1.0001 * std::f32::consts::PI {
+                    2
+                } else {
+                    1
+                };
+                let bend = (arc.angle / (4 * pieces) as f32).tan().min(1.0);
+                let bend = match bend {
+                    b if b < STRAIGHT => 0.0,
+                    b if right => b,
+                    b => -b,
+                };
+                if pieces == 2 {
+                    let middle = arc.at(arc.angle / 2.0);
+                    out.push([middle[0], middle[1], bend]);
+                }
+                out.push([to[0], to[1], bend]);
+            }
+            Segment::Bezier(points) => {
+                let mut controls = vec![from];
+                controls.extend(points.iter().map(|p| flat(p)));
+                arcs(&controls, [0.0, 1.0], tolerance, 0, &mut out);
+            }
+        }
+    }
+    // A corner that repeats the one before adds nothing.
+    out.dedup_by(|b, a| a[0] == b[0] && a[1] == b[1]);
+    Ok(out)
+}
+
+/// Where a Bézier is at t, and the direction it goes there.
+fn on_bezier(controls: &[[f32; 2]], t: f32) -> ([f32; 2], [f32; 2]) {
+    let mut points = controls.to_vec();
+    let mut way = [0.0; 2];
+    while points.len() > 1 {
+        let last = points.len() - 1;
+        way = [0, 1].map(|i| points[last][i] - points[0][i]);
+        points = points
+            .windows(2)
+            .map(|p| [0, 1].map(|i| p[0][i] + (p[1][i] - p[0][i]) * t))
+            .collect();
+    }
+    (points[0], way)
+}
+
+/// The most times that a Bézier is cut in half.
+const MAX_HALVES: u32 = 9;
+
+/// Adds the part of a Bézier between two t's, as a line or two arcs if they
+/// are near enough to it, or else as its two halves.
+fn arcs(controls: &[[f32; 2]], t: [f32; 2], tolerance: f32, halves: u32, out: &mut Vec<Knot>) {
+    let last = *out.last().unwrap();
+    let a = [last[0], last[1]];
+    let at = |s: f32| on_bezier(controls, t[0] + (t[1] - t[0]) * s);
+    let b = at(1.0).0;
+    let chord = [b[0] - a[0], b[1] - a[1]];
+    let size = chord[0].hypot(chord[1]);
+    let near = |pieces: &[Knot], tolerance: f32| {
+        (1..16).all(|i| {
+            let p = at(i as f32 / 16.0).0;
+            let mut from = a;
+            pieces.iter().any(|to| {
+                let away = match Chord::new(from, *to) {
+                    Some(arc) => arc.away(p),
+                    None => {
+                        let edge = [to[0] - from[0], to[1] - from[1]];
+                        let rel = [p[0] - from[0], p[1] - from[1]];
+                        let along = dot2(rel, edge) / dot2(edge, edge).max(f32::MIN_POSITIVE);
+                        let along = along.clamp(0.0, 1.0);
+                        (rel[0] - edge[0] * along).hypot(rel[1] - edge[1] * along)
+                    }
+                };
+                from = [to[0], to[1]];
+                away <= tolerance
+            })
+        })
+    };
+    let straight = [b[0], b[1], 0.0];
+    if halves == MAX_HALVES || near(&[straight], 1e-6 * size) {
+        out.push(straight);
+        return;
+    }
+    // The directions at the ends. At a control point that repeats, the one a
+    // little farther on.
+    let way = |s: f32, inward: f32| {
+        let unit = |v: [f32; 2]| {
+            let size = v[0].hypot(v[1]);
+            (size > 1e-12).then(|| v.map(|x| x / size))
+        };
+        unit(at(s).1).or_else(|| unit(at(s + inward).1))
+    };
+    if let (Some(u), Some(v)) = (way(0.0, 1e-3), way(1.0, -1e-3)) {
+        // Two arcs that meet in one direction, each as far from its end
+        // along the direction there.
+        let both = dot2(chord, [u[0] + v[0], u[1] + v[1]]);
+        let turned = 2.0 * (1.0 - dot2(u, v)).max(0.0);
+        let far = size * size / (both + (both * both + turned * size * size).sqrt());
+        let middle = [0, 1].map(|i| (a[i] + b[i] + (u[i] - v[i]) * far) / 2.0);
+        // The second arc, backwards, sets out against the way at its end.
+        let first = bend(a, middle, u);
+        let second = -bend(b, middle, v.map(|x| -x));
+        let pieces = [[middle[0], middle[1], first], [b[0], b[1], second]];
+        let fine = far.is_finite() && first.abs() <= 1.0 && second.abs() <= 1.0;
+        if fine && near(&pieces, tolerance) {
+            out.extend(pieces);
+            return;
+        }
+    }
+    let half = (t[0] + t[1]) / 2.0;
+    arcs(controls, [t[0], half], tolerance, halves + 1, out);
+    arcs(controls, [half, t[1]], tolerance, halves + 1, out);
+}
+
 /// The points of a path from `start`, all of its dimension. `tolerance` is
 /// how far they may be off the curves.
 pub fn flatten(
@@ -127,21 +391,34 @@ fn steps(count: f32) -> Result<usize> {
     Ok(count.ceil().max(1.0) as usize)
 }
 
-fn arc(
+/// An arc by its centre, the way from there to its start, the direction it
+/// sets out in, as long as the radius, and how far it turns.
+struct Circle {
+    centre: Point,
+    out: Point,
+    onward: Point,
+    angle: f32,
+}
+
+impl Circle {
+    fn at(&self, angle: f32) -> Point {
+        let (sin, cos) = angle.sin_cos();
+        add(add(self.centre, self.out, cos), self.onward, sin)
+    }
+}
+
+/// The circle of an arc, or None for one that is a line.
+fn circle(
     from: Point,
     to: Point,
     bend: &Bend,
     point: &dyn Fn(&[f32]) -> Result<Point>,
-    tolerance: f32,
-    out: &mut Vec<Point>,
-) -> Result<()> {
+) -> Result<Option<Circle>> {
     let chord = sub(to, from);
     let size = length(chord);
     if size == 0.0 {
         return Err("an arc cannot end where it starts. Make a circle of two arcs".into());
     }
-    // The centre, and a direction as long as the radius that the arc sets
-    // out in.
     let (centre, onward, angle) = match bend {
         Bend::Radius(r) => {
             let half = size / 2.0;
@@ -170,8 +447,7 @@ fn arc(
                 if dot(first, sub(to, middle)) <= 0.0 {
                     return Err("the arc's three points are on a line, and :through is not between the other two".into());
                 }
-                out.push(to);
-                return Ok(());
+                return Ok(None);
             }
             let toward = add(
                 cross(normal, first).map(|x| x * size * size),
@@ -185,13 +461,26 @@ fn arc(
             (centre, onward, angle.rem_euclid(std::f32::consts::TAU))
         }
     };
-    let out_from = sub(from, centre);
-    let r = length(out_from);
-    let step = 2.0 * (1.0 - (tolerance / r).min(1.0)).acos();
-    let count = steps(angle / step)?;
-    for i in 1..count {
-        let (sin, cos) = (angle * i as f32 / count as f32).sin_cos();
-        out.push(add(add(centre, out_from, cos), onward, sin));
+    Ok(Some(Circle {
+        centre,
+        out: sub(from, centre),
+        onward,
+        angle,
+    }))
+}
+
+fn arc(
+    from: Point,
+    to: Point,
+    bend: &Bend,
+    point: &dyn Fn(&[f32]) -> Result<Point>,
+    tolerance: f32,
+    out: &mut Vec<Point>,
+) -> Result<()> {
+    if let Some(arc) = circle(from, to, bend, point)? {
+        let step = 4.0 * (tolerance / length(arc.out) / 2.0).min(0.5).sqrt().asin();
+        let count = steps(arc.angle / step)?;
+        out.extend((1..count).map(|i| arc.at(arc.angle * i as f32 / count as f32)));
     }
     out.push(to);
     Ok(())
@@ -318,6 +607,13 @@ pub fn upright(way: Point, up: Point, before: Option<Point>) -> Point {
         .find(|(_, size)| *size > 1e-3)
         .unwrap_or(([0.0, 0.0, 1.0], 1.0));
     v.map(|x| x / size)
+}
+
+/// A direction across `way`, turned around it by an angle, from y toward z
+/// where the way is x.
+pub fn around(across: Point, way: Point, angle: f32) -> Point {
+    let (sin, cos) = angle.sin_cos();
+    add(across.map(|x| x * cos), cross(way, across), sin)
 }
 
 /// The angles of the ROTATE that turns x and y to these two directions.

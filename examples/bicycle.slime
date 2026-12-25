@@ -1,0 +1,67 @@
+; Points with names, and tubes between them.
+(def rubber (material :color [0.03 0.03 0.03] :roughness 0.6))
+(def steel (material :color [0.62 0.63 0.65] :roughness 0.3 :metallic 1))
+(def enamel (material :color [0.06 0.2 0.55] :roughness 0.3 :metallic 0.4))
+
+(def rear [-1.04 0 0])
+(def front [1.1 0 0])
+(def crank [0 -0.1 0])
+(def seat [-0.26 0.94 0])
+(def head [0.76 0.94 0])
+(def crown [0.84 0.66 0])
+
+(defn tube [r from to] (cylinder :r r :from from :to to))
+
+(defn wheel [spokes]
+  (rotate [(/ pi 2) 0 0]
+    (union
+      (paint rubber (torus :r 0.66 :tube 0.04))
+      (paint steel
+        (union
+          (torus :r 0.61 :tube 0.022)
+          (ring spokes (tube 0.005 [0.02 0 0] [0.6 0 0]))
+          (cylinder :r 0.04 :h 0.16))))))
+
+(defn pedal [side]
+  (let [end (+ crank [(* 0.1 side) (* -0.3 side) (* -0.14 side)])]
+    (union
+      (paint steel (tube 0.018 (+ crank [0 0 (* -0.13 side)]) end))
+      (paint rubber (translate (+ end [0 0 (* -0.08 side)]) (box :size [0.2 0.04 0.14]))))))
+
+(defn bicycle [(spokes 18)]
+  (translate [0 -0.3 0]
+    (union
+      (translate rear (wheel spokes))
+      (translate front (wheel spokes))
+      (paint enamel
+        (union
+          (tube 0.036 crank seat)
+          (tube 0.042 crank crown)
+          (tube 0.034 seat head)
+          (tube 0.044 crown head)
+          (mirror [0 0 1]
+            (union
+              (tube 0.02 crank (+ rear [0 0 0.09]))
+              (tube 0.018 seat (+ rear [0 0 0.09]))
+              (tube 0.024 crown (+ front [0 0 0.09]))))))
+      (paint steel
+        (union
+          (tube 0.025 head [0.72 1.16 0])
+          (tube 0.022 seat [-0.32 1.14 0])
+          (tube 0.022 [0.72 1.16 -0.5] [0.72 1.16 0.5])
+          (tube 0.018 (- crank [0 0 0.13]) (+ crank [0 0 0.13]))
+          ; the chainring: teeth and cuts in one flat profile
+          (translate (- crank [0 0 0.08])
+            (extrude 0.02
+              (difference
+                (union (circle :r 0.17) (ring 30 (translate [0.17 0] (circle :r 0.012))))
+                (ring 5 (translate [0.1 0] (circle :r 0.04))))))))
+      (pedal 1)
+      (pedal -1)
+      (paint rubber
+        (union
+          (mirror [0 0 1] (capsule :r 0.034 :from [0.72 1.16 0.32] :to [0.72 1.16 0.5]))
+          (translate [-0.34 1.17 0]
+            (smooth-union 0.08
+              (capsule :r 0.045 :from [-0.12 0 0] :to [0.24 0 0])
+              (mirror [0 0 1] (capsule :r 0.045 :from [-0.14 0 0.07] :to [0 0 0])))))))))

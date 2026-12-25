@@ -1,8 +1,9 @@
-use super::curve::{self, Bend, Many, Segment};
+use super::curve::{self, Bend, Knot, Many, Segment};
 use super::params::{apply, positive, random, Parameter};
 use super::syntax::{Expr, Form};
 use super::*;
 use std::collections::{HashMap, VecDeque};
+use std::hash::{BuildHasherDefault, Hasher};
 
 #[derive(Clone)]
 enum Value {
@@ -13,41 +14,24 @@ enum Value {
     Material(Rc<Material>),
     /// A piece of a path, which only `path` can use.
     Segment(Rc<Segment>),
-    HalfSpace(HalfSpace),
+    Path(Rc<Path>),
+}
+
+/// What `path` makes: a list of points, for whatever reads one.
+struct Path {
+    points: Vec<Value>,
+    /// The same with its arcs, for an outline. A path in 3D has none.
+    knots: Vec<Knot>,
 }
 
 /// A function call that has been worked out.
-struct Known {
+struct Known<'a> {
     result: Value,
     /// The work it took.
     work: usize,
     /// Its arguments. The key of the call holds addresses of what is in
     /// them, which must not be used for anything else.
-    _arguments: Env,
-}
-
-/// Everything on the side of a plane that the normal points to. It has no
-/// size, so it becomes a box when it is known what it cuts.
-#[derive(Clone, Copy)]
-struct HalfSpace {
-    dim: u8,
-    at: [f32; 3],
-    normal: [f32; 3],
-}
-
-/// What a half-space does to a shape.
-enum Cut {
-    /// All of the shape is in it.
-    Whole,
-    /// None of the shape is.
-    Nothing,
-    /// This box does the same to the shape as the half-space.
-    Box(Shape),
-}
-
-enum Operand {
-    Shape(Shape),
-    HalfSpace(HalfSpace),
+    _arguments: Env<'a>,
 }
 
 impl Value {
@@ -82,18 +66,14 @@ impl Value {
             Self::Shape(shape) => key.extend([3, Rc::as_ptr(shape) as usize]),
             Self::Material(material) => key.extend([4, Rc::as_ptr(material) as usize]),
             Self::Segment(segment) => key.extend([5, Rc::as_ptr(segment) as usize]),
-            Self::HalfSpace(half) => {
-                key.extend([6, half.dim as usize]);
-                let numbers = half.at.iter().chain(&half.normal);
-                key.extend(numbers.map(|x| x.to_bits() as usize));
-            }
+            Self::Path(path) => key.extend([6, Rc::as_ptr(path) as usize]),
         }
     }
     fn items(&self) -> Result<&[Value]> {
-        if let Self::List(v) = self {
-            Ok(v)
-        } else {
-            Err("expected a vector or list".into())
+        match self {
+            Self::List(v) => Ok(v),
+            Self::Path(path) => Ok(&path.points),
+            _ => Err("expected a vector or list".into()),
         }
     }
     /// Numbers, as many as there are.
@@ -110,15 +90,16 @@ impl Value {
 }
 
 #[derive(Default)]
-struct Args {
+struct Args<'a> {
     pos: VecDeque<Value>,
-    named: HashMap<String, Value>,
+    named: Vec<(&'a str, Value)>,
 }
-impl Args {
+impl Args<'_> {
+    fn has(&self, key: &str) -> bool {
+        self.named.iter().any(|(name, _)| *name == key)
+    }
     fn take(&mut self, keys: &str) -> Option<Value> {
-        keys.split('|')
-            .find_map(|k| self.named.remove(k))
-            .or_else(|| self.pos.pop_front())
+        self.option(keys).or_else(|| self.pos.pop_front())
     }
     fn need(&mut self, keys: &str) -> Result<Value> {
         self.take(keys)
@@ -131,7 +112,7 @@ impl Args {
             (None, None) => Ok(None),
             (Some(a), Some(b)) => {
                 let (a, b) = (point(a)?, point(b)?);
-                if self.named.contains_key("h") || self.named.contains_key("height") {
+                if self.has("h") || self.has("height") {
                     return Err("the height comes from :from and :to. Leave :h out".into());
                 }
                 if a == b {
@@ -157,10 +138,15 @@ impl Args {
     }
     /// An argument that has a default: given by name or not at all.
     fn option(&mut self, keys: &str) -> Option<Value> {
-        keys.split('|').find_map(|k| self.named.remove(k))
+        if self.named.is_empty() {
+            return None;
+        }
+        let place = |key: &str| self.named.iter().position(|(name, _)| *name == key);
+        let found = keys.split('|').find_map(place)?;
+        Some(self.named.swap_remove(found).1)
     }
     fn finish(&self) -> Result<()> {
-        if let Some(k) = self.named.keys().next() {
+        if let Some((k, _)) = self.named.first() {
             return Err(format!("unexpected argument :{k}"));
         }
         if !self.pos.is_empty() {
@@ -221,6 +207,7 @@ pub(super) const BUILT_IN: &[&str] = &[
     "cone",
     "torus",
     "capsule",
+    "card",
     "stroke",
     "sweep",
     "union",
@@ -242,8 +229,8 @@ pub(super) const BUILT_IN: &[&str] = &[
     "mirror",
     "elongate",
     "look-at",
-    "half-space",
     "populate",
+    "scatter",
 ];
 
 fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
@@ -339,78 +326,6 @@ impl Row {
     }
 }
 
-impl HalfSpace {
-    /// The half-space as a box around the part of a shape that is in it.
-    fn cut(&self, shape: &Shape) -> Result<Cut> {
-        if self.dim != shape.dim {
-            return Err(
-                "a half-space for a solid has a :normal [x y z], and one for a profile [x y]"
-                    .into(),
-            );
-        }
-        let dim = self.dim as usize;
-        let n = self.normal;
-        // The box stays on the shape's own axes when the plane does.
-        let straight = n.iter().filter(|x| **x != 0.0).count() == 1;
-        let angles = match (straight, dim) {
-            (true, _) => [0.0; 3],
-            (_, 2) => [0.0, 0.0, (-n[0]).atan2(n[1])],
-            _ => from_y(n),
-        };
-        let unit = |i: usize| [0, 1, 2].map(|j| (i == j) as u8 as f32);
-        let axes = [0, 1, 2].map(|i| bounds::rotated(unit(i), angles));
-        let ends = [0, 1, 2].map(|i| {
-            if i < dim {
-                shape
-                    .bound
-                    .along(axes[i].map(|x| if x.abs() < 1e-7 { 0.0 } else { x }))
-            } else {
-                [0.0; 2]
-            }
-        });
-        // The axis across the plane, and whether the kept side is up it.
-        let across = if straight {
-            (0..3).find(|i| n[*i] != 0.0).unwrap()
-        } else {
-            1
-        };
-        let up = curve::dot(axes[across], n) > 0.0;
-        let plane = curve::dot(self.at, axes[across]);
-        let [low, high] = ends[across];
-        let near = 1e-5 * (high - low);
-        let (inside, outside) = if up {
-            (low >= plane - near, high <= plane + near)
-        } else {
-            (high <= plane + near, low >= plane - near)
-        };
-        if inside {
-            return Ok(Cut::Whole);
-        }
-        if outside {
-            return Ok(Cut::Nothing);
-        }
-        // Its other faces stay clear of the shape, so that only the plane
-        // makes a surface.
-        let clear = 0.01
-            * ends
-                .iter()
-                .map(|[low, high]| high - low)
-                .fold(0.0, f32::max);
-        let mut ends = ends.map(|[low, high]| [low - clear, high + clear]);
-        ends[across][!up as usize] = plane;
-        let half = ends.map(|[low, high]| (high - low) / 2.0);
-        let mut at = [0.0; 3];
-        for i in 0..dim {
-            let middle = (ends[i][0] + ends[i][1]) / 2.0;
-            at = [0, 1, 2].map(|k| at[k] + middle * axes[i][k]);
-        }
-        let op = if dim == 3 { BOX } else { RECTANGLE };
-        let radius = half[..dim].iter().fold(0.0f32, |sum, x| sum.hypot(*x));
-        let part = Node::new(self.dim, radius, Kind::Leaf(instruction(op, &half[..dim])))?;
-        Ok(Cut::Box(placed(part, angles, at)?))
-    }
-}
-
 /// Turns a shape around the origin and then moves it.
 fn placed(mut shape: Shape, angles: [f32; 3], at: [f32; 3]) -> Result<Shape> {
     for (op, v) in [(ROTATE, angles), (TRANSLATE, at)] {
@@ -500,24 +415,78 @@ fn path(points: &[[f32; 3]]) -> Result<Vec<Instruction>> {
     Ok(records)
 }
 
-type Env = HashMap<String, Value>;
+/// The names that have a value in a function, a `let` or a `for`. They are
+/// few, so looking through them is faster than hashing.
+#[derive(Clone, Default)]
+struct Env<'a>(Vec<(&'a str, Value)>);
+
+impl<'a> Env<'a> {
+    fn get(&self, name: &str) -> Option<&Value> {
+        let mut all = self.0.iter();
+        all.find(|(known, _)| *known == name).map(|(_, v)| v)
+    }
+    fn insert(&mut self, name: &'a str, value: Value) {
+        match self.0.iter_mut().find(|(known, _)| *known == name) {
+            Some((_, old)) => *old = value,
+            None => self.0.push((name, value)),
+        }
+    }
+    fn remove(&mut self, name: &str) {
+        self.0.retain(|(known, _)| *known != name);
+    }
+}
+
+/// A hash for keys that come from the file itself. The one that maps use
+/// unless told otherwise resists chosen keys, which takes several times as
+/// long.
+#[derive(Default)]
+struct Quick(u64);
+
+impl Hasher for Quick {
+    fn write(&mut self, bytes: &[u8]) {
+        for part in bytes.chunks(8) {
+            let mut word = [0; 8];
+            word[..part.len()].copy_from_slice(part);
+            let mixed = self.0.rotate_left(5) ^ u64::from_le_bytes(word);
+            self.0 = mixed.wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+    }
+    fn finish(&self) -> u64 {
+        // The map looks at the lowest bits, and the highest are mixed best.
+        self.0.rotate_left(26)
+    }
+}
+
+type Quickly<K, V> = HashMap<K, V, BuildHasherDefault<Quick>>;
+
+/// A parameter: its name, and its default if it has one.
+type Input<'a> = (&'a str, Option<&'a Form>);
+
 struct Function<'a> {
-    params: &'a [Form],
+    params: Rc<[Input<'a>]>,
+    /// The parameters as the file has them.
+    written: &'a [Form],
     body: &'a Form,
 }
 #[derive(Default)]
 struct Eval<'a> {
-    globals: Env,
-    funcs: HashMap<String, Function<'a>>,
+    globals: Quickly<&'a str, Value>,
+    funcs: Quickly<&'a str, Function<'a>>,
     params: Vec<Parameter>,
     /// Every material that a paint has used so far.
     materials: Vec<Material>,
     /// The paths of the height maps, each once.
     maps: Vec<Rc<str>>,
+    /// The paths of the images on cards, each once.
+    pictures: Vec<Rc<str>>,
+    /// The height maps that a scatter had to read, the first ones of `maps`.
+    heights: Vec<Arc<HeightMap>>,
+    /// Where the paths start.
+    folder: PathBuf,
     /// The calls of the file's functions so far. The same function with the
     /// same arguments always gives the same result, and a scene repeats a
     /// good part of its calls.
-    known: HashMap<Vec<usize>, Known>,
+    known: Quickly<Vec<usize>, Known<'a>>,
     depth: usize,
     work: usize,
 }
@@ -532,48 +501,61 @@ fn located<T>(line: usize, r: Result<T>) -> Result<T> {
     })
 }
 
-/// What a file describes: the shape, its parameters, its materials and the
-/// paths of its height maps.
-type Model = (Shape, Vec<Parameter>, Vec<Material>, Vec<Rc<str>>);
+/// What a file describes: the shape, its parameters, its materials, the paths
+/// of its height maps and of the images on its cards, and the height maps that
+/// have been read already.
+type Model = (
+    Shape,
+    Vec<Parameter>,
+    Vec<Material>,
+    Vec<Rc<str>>,
+    Vec<Rc<str>>,
+    Vec<Arc<HeightMap>>,
+);
 
 /// Builds the shape that the function named `entry` returns. A parameter
 /// takes its value from `chosen` when one there has its name, and otherwise
 /// its default.
-pub fn construct(forms: &[Form], entry: &str, chosen: &[Parameter]) -> Result<Model> {
-    let mut vm = Eval::default();
+pub fn construct(
+    forms: &[Form],
+    entry: &str,
+    chosen: &[Parameter],
+    folder: &std::path::Path,
+) -> Result<Model> {
+    let mut vm = Eval {
+        folder: folder.to_owned(),
+        ..Default::default()
+    };
     // Slot 0 is what nothing painted.
     vm.materials.push(Material::default());
     for (key, n) in [("pi", std::f32::consts::PI), ("tau", std::f32::consts::TAU)] {
-        vm.globals.insert(key.into(), Value::num(n));
+        vm.globals.insert(key, Value::num(n));
     }
     for form in forms {
         located(form.line, vm.define(form))?
     }
     let f = vm.funcs.get(entry).ok_or_else(|| {
-        let mut names: Vec<_> = vm.funcs.keys().map(String::as_str).collect();
+        let mut names: Vec<_> = vm.funcs.keys().copied().collect();
         names.sort_unstable();
         format!(
             "missing (defn {entry} [...] ...). The file defines: {}",
             names.join(", ")
         )
     })?;
-    let (params, body) = (f.params, f.body);
-    let mut env = Env::new();
-    for p in params {
-        let (name, spec) = located(p.line, param_parts(p))?;
+    let (params, written, body) = (f.params.clone(), f.written, f.body);
+    let mut env = Env::default();
+    for ((name, spec), form) in params.iter().copied().zip(written) {
         // Nothing calls this function, so nothing can give it an argument.
         let Some(form) = spec else {
-            return located(
-                p.line,
-                Err(format!(
-                    "{entry} cannot be drawn by itself: its parameter {name} has no default. Write ({name} 1)"
-                )),
-            );
+            return Err(format!(
+                "line {}: {entry} cannot be drawn by itself: its parameter {name} has no default. Write ({name} 1)",
+                form.line
+            ));
         };
-        let default = vm.eval(form, &Env::new())?;
+        let default = vm.eval(form, &Env::default())?;
         // Only numbers are adjustable in the viewer.
         let Value::Num(default) = default else {
-            env.insert(name.into(), default);
+            env.insert(name, default);
             continue;
         };
         let value = chosen
@@ -585,11 +567,18 @@ pub fn construct(forms: &[Form], entry: &str, chosen: &[Parameter]) -> Result<Mo
             value,
             default,
         });
-        env.insert(name.into(), Value::Num(value));
+        env.insert(name, Value::Num(value));
     }
     let shape = vm.eval(body, &env)?;
     let shape = vm.solid(shape)?;
-    Ok((shape, vm.params, vm.materials, vm.maps))
+    Ok((
+        shape,
+        vm.params,
+        vm.materials,
+        vm.maps,
+        vm.pictures,
+        vm.heights,
+    ))
 }
 
 impl<'a> Eval<'a> {
@@ -601,8 +590,8 @@ impl<'a> Eval<'a> {
         }
         match (head, args) {
             ("def", [_, v]) => {
-                let value = self.eval(v, &Env::new())?;
-                self.globals.insert(name.into(), value);
+                let value = self.eval(v, &Env::default())?;
+                self.globals.insert(name, value);
             }
             ("defn", [_, params, body]) => {
                 if BUILT_IN.contains(&name) {
@@ -610,15 +599,20 @@ impl<'a> Eval<'a> {
                         "{name} is built in. Give the function another name"
                     ));
                 }
-                let params = params.vector()?;
-                let mut seen = std::collections::HashSet::new();
-                for p in params {
-                    let (n, _) = param_parts(p)?;
-                    if !seen.insert(n) {
+                let written = params.vector()?;
+                let params = written.iter().map(param_parts);
+                let params = params.collect::<Result<Rc<[_]>>>()?;
+                for (i, (n, _)) in params.iter().enumerate() {
+                    if params[..i].iter().any(|(known, _)| known == n) {
                         return Err(format!("duplicate parameter {n}"));
                     }
                 }
-                self.funcs.insert(name.into(), Function { params, body });
+                let function = Function {
+                    params,
+                    written,
+                    body,
+                };
+                self.funcs.insert(name, function);
             }
             _ => return Err("expected (def name value) or (defn name [params] body)".into()),
         }
@@ -626,12 +620,12 @@ impl<'a> Eval<'a> {
     }
     fn tick(&mut self, n: usize) -> Result<()> {
         self.work += n;
-        if self.work > 2_000_000 {
+        if self.work > 50_000_000 {
             return Err("construction expansion limit exceeded".into());
         }
         Ok(())
     }
-    fn eval(&mut self, form: &Form, env: &Env) -> Result<Value> {
+    fn eval(&mut self, form: &'a Form, env: &Env<'a>) -> Result<Value> {
         self.tick(1)?;
         if self.depth >= 128 {
             return Err("function or expression nesting limit exceeded".into());
@@ -639,12 +633,12 @@ impl<'a> Eval<'a> {
         self.depth += 1;
         let r = match &form.expr {
             Expr::Text(s) => Ok(Value::Text(Rc::from(s.as_str()))),
-            Expr::Atom(s) => match s.parse::<f32>() {
-                Ok(x) if x.is_finite() => Ok(Value::num(x)),
-                Ok(_) => Err("expected a finite number".into()),
-                Err(_) => env
+            Expr::Atom(s, number) => match number {
+                Some(x) if x.is_finite() => Ok(Value::num(*x)),
+                Some(_) => Err("expected a finite number".into()),
+                None => env
                     .get(s)
-                    .or_else(|| self.globals.get(s))
+                    .or_else(|| self.globals.get(s.as_str()))
                     .cloned()
                     .ok_or_else(|| format!("unknown name '{s}'")),
             },
@@ -658,7 +652,7 @@ impl<'a> Eval<'a> {
         self.depth -= 1;
         located(form.line, r)
     }
-    fn call(&mut self, form: &Form, env: &Env) -> Result<Value> {
+    fn call(&mut self, form: &'a Form, env: &Env<'a>) -> Result<Value> {
         let (name, forms) = form.call()?;
         if name == "let" || name == "for" {
             let [bindings, body] = forms else {
@@ -705,18 +699,18 @@ impl<'a> Eval<'a> {
                     it.next().ok_or_else(|| format!("missing :{key} value"))?,
                     env,
                 )?;
-                if args.named.insert(key.into(), value).is_some() {
+                if args.has(key) {
                     return Err(format!("duplicate argument :{key}"));
                 }
+                args.named.push((key, value));
             } else {
                 args.pos.push_back(self.eval(expr, env)?)
             }
         }
         if let Some(f) = self.funcs.get(name) {
-            let (params, body) = (f.params, f.body);
-            let mut locals = Env::new();
-            for param in params {
-                let (key, spec) = param_parts(param)?;
+            let (params, body) = (f.params.clone(), f.body);
+            let mut locals = Env::default();
+            for (key, spec) in params.iter().copied() {
                 // A parameter without a default takes the next positional
                 // argument. One with a default is given by name or left out.
                 let v = match spec {
@@ -728,13 +722,12 @@ impl<'a> Eval<'a> {
                         None => self.eval(expr, &locals)?,
                     },
                 };
-                locals.insert(key.into(), v);
+                locals.insert(key, v);
             }
             args.finish()?;
             let mut key = vec![std::ptr::from_ref(body) as usize];
-            for param in params {
-                locals[param_parts(param)?.0].identify(&mut key);
-            }
+            // One value for each parameter, in order.
+            locals.0.iter().for_each(|(_, v)| v.identify(&mut key));
             if let Some(known) = self.known.get(&key) {
                 let (result, work) = (known.result.clone(), known.work);
                 // The shape is as large as if it had been made again, so it
@@ -759,7 +752,6 @@ impl<'a> Eval<'a> {
             "nth" => nth(&mut args)?,
             "path" => self.path(&mut args)?,
             "line" | "arc" | "bezier" => Value::Segment(Rc::new(segment(name, &mut args)?)),
-            "half-space" => Value::HalfSpace(half_space(&mut args)?),
             "material" => Value::Material(Rc::new(material(&mut args)?)),
             _ => Value::Shape(self.geometry(name, &mut args)?),
         };
@@ -769,9 +761,9 @@ impl<'a> Eval<'a> {
 
     fn expand(
         &mut self,
-        pairs: &[Form],
-        body: &Form,
-        env: &mut Env,
+        pairs: &'a [Form],
+        body: &'a Form,
+        env: &mut Env<'a>,
         out: &mut Vec<Value>,
     ) -> Result<()> {
         if pairs.is_empty() {
@@ -781,7 +773,7 @@ impl<'a> Eval<'a> {
         let mut names = Vec::new();
         located(pairs[0].line, bound_names(&pairs[0], &mut names))?;
         let seq = self.eval(&pairs[1], env)?;
-        let old: Vec<_> = names.iter().map(|name| env.get(*name).cloned()).collect();
+        let old: Vec<_> = names.iter().map(|name| env.get(name).cloned()).collect();
         for item in seq.items()? {
             self.tick(1)?;
             located(pairs[0].line, bind(&pairs[0], item, env))?;
@@ -789,7 +781,7 @@ impl<'a> Eval<'a> {
         }
         for (name, old) in names.into_iter().zip(old) {
             if let Some(v) = old {
-                env.insert(name.into(), v);
+                env.insert(name, v);
             } else {
                 env.remove(name);
             }
@@ -918,21 +910,11 @@ impl<'a> Eval<'a> {
         }
     }
 
+    // Visit collections without recursing on shared or deeply nested lists.
     fn collect_shapes(
         &mut self,
         values: impl DoubleEndedIterator<Item = Value>,
     ) -> Result<Vec<Shape>> {
-        let shape = |operand| match operand {
-            Operand::Shape(s) => Ok(s),
-            Operand::HalfSpace(_) => {
-                Err("a half-space only goes inside intersection or difference, by itself".into())
-            }
-        };
-        self.collect(values)?.into_iter().map(shape).collect()
-    }
-
-    // Visit collections without recursing on shared or deeply nested lists.
-    fn collect(&mut self, values: impl DoubleEndedIterator<Item = Value>) -> Result<Vec<Operand>> {
         let mut shapes = Vec::new();
         let mut pending: Vec<_> = values.rev().collect();
         while let Some(value) = pending.pop() {
@@ -941,55 +923,11 @@ impl<'a> Eval<'a> {
                     self.tick(items.len())?;
                     pending.extend(items.iter().rev().cloned());
                 }
-                Value::Shape(s) => shapes.push(Operand::Shape(s)),
-                Value::HalfSpace(h) => shapes.push(Operand::HalfSpace(h)),
+                Value::Shape(s) => shapes.push(s),
                 _ => return Err("expected a shape or a list of shapes".into()),
             }
         }
         Ok(shapes)
-    }
-
-    /// The operands of an intersection or a difference, each half-space as a
-    /// box. One that changes nothing is left out, and then the second value is
-    /// true.
-    fn cut_shapes(
-        &mut self,
-        opcode: u32,
-        values: impl DoubleEndedIterator<Item = Value>,
-    ) -> Result<(Vec<Shape>, bool)> {
-        let operands = self.collect(values)?;
-        let mut shapes = operands.iter().filter_map(|operand| match operand {
-            Operand::Shape(s) => Some(s),
-            Operand::HalfSpace(_) => None,
-        });
-        let whole = if opcode == DIFFERENCE {
-            if let Some(Operand::HalfSpace(_)) = operands.first() {
-                return Err("difference cannot cut from a half-space".into());
-            }
-            shapes.next()
-        } else {
-            // The result is inside every shape, so any will do.
-            shapes.min_by(|a, b| a.bound.size(a.dim).total_cmp(&b.bound.size(b.dim)))
-        };
-        let whole = whole.cloned();
-        let mut out = Vec::new();
-        let mut idle = false;
-        for operand in operands {
-            let half = match operand {
-                Operand::Shape(s) => {
-                    out.push(s);
-                    continue;
-                }
-                Operand::HalfSpace(half) => half,
-            };
-            let whole = whole.as_ref().ok_or("a half-space needs a shape to cut")?;
-            match (half.cut(whole)?, opcode) {
-                (Cut::Box(part), _) => out.push(part),
-                (Cut::Whole, INTERSECTION) | (Cut::Nothing, DIFFERENCE) => idle = true,
-                _ => return Err("the half-space leaves nothing of the shape".into()),
-            }
-        }
-        Ok((out, idle))
     }
 
     /// (path start segment ...): the points of a line, in as many dimensions
@@ -1026,8 +964,14 @@ impl<'a> Eval<'a> {
         }
         let points = curve::flatten(&start, &segments, tolerance)?;
         self.tick(points.len())?;
+        let knots = if start.len() == 2 {
+            curve::knots(&start, &segments, tolerance)?
+        } else {
+            Vec::new()
+        };
         let point = |p: Vec<f32>| Value::list(p.into_iter().map(Value::Num).collect());
-        Ok(Value::list(points.into_iter().map(point).collect()))
+        let points = points.into_iter().map(point).collect();
+        Ok(Value::Path(Rc::new(Path { points, knots })))
     }
 
     /// Copies of a shape at equal distances along a path, turned to it.
@@ -1051,7 +995,19 @@ impl<'a> Eval<'a> {
             _ => return Err("populate needs either :count or :spacing".into()),
         };
         let up = a.option("up");
+        let mut number = |key: &str| a.option(key).map(|x| x.scalar()).transpose();
+        let radius = number("radius")?.unwrap_or(0.0);
+        let turn = number("turn")?;
+        let spread = number("turn-spread")?;
+        if spread.is_some_and(|x| x < 0.0) {
+            return Err(
+                "turn-spread is how far a turn is off at most, which cannot be negative".into(),
+            );
+        }
         let s = self.shape(a, "shape")?;
+        if s.dim == 2 && (turn.is_some() || spread.is_some()) {
+            return Err(":turn and :turn-spread are for solids along a 3D path".into());
+        }
         let points = line(&a.need("path|points")?, s.dim as usize)?;
         let up = match up {
             Some(_) if s.dim == 2 => return Err(":up is for solids along a 3D path".into()),
@@ -1061,21 +1017,118 @@ impl<'a> Eval<'a> {
         let places = curve::places(&points, many)?;
         let mut before = None;
         let mut turned = Vec::new();
-        for (at, way) in places {
-            let angles = if s.dim == 2 {
-                [0.0, 0.0, way[1].atan2(way[0])]
+        for (k, (at, way)) in places.into_iter().enumerate() {
+            let (y, angles) = if s.dim == 2 {
+                ([-way[1], way[0], 0.0], [0.0, 0.0, way[1].atan2(way[0])])
             } else {
                 let y = curve::upright(way, up, before);
                 before = Some(y);
-                curve::angles(way, y)
+                // Where the path starts is in the seed, so that no two
+                // branches of a tree are alike.
+                let [x0, y0, z0] = points[0];
+                let off = 2.0 * random(&[x0, y0, z0, k as f32]) - 1.0;
+                let around = turn.unwrap_or(0.0) * k as f32 + spread.unwrap_or(0.0) * off;
+                let y = if around == 0.0 {
+                    y
+                } else {
+                    curve::around(y, way, around)
+                };
+                (y, curve::angles(way, y))
+            };
+            let at = if radius == 0.0 {
+                at
+            } else {
+                [0, 1, 2].map(|i| at[i] + radius * y[i])
             };
             turned.push((at, angles));
         }
-        // In a straight row that leaves room, two copies do for all.
-        if points.len() == 2 && turned.len() > 2 {
-            let (first, angles) = turned[0];
+        let alike = turn.is_none() && spread.is_none();
+        let gap = (points.len() == 2 && turned.len() > 2 && alike).then(|| {
             let gaps = (turned.len() - 1) as f32;
-            let step = [0, 1, 2].map(|i| (points[1][i] - points[0][i]) / gaps);
+            [0, 1, 2].map(|i| (points[1][i] - points[0][i]) / gaps)
+        });
+        self.apart(s, &mut |vm, s| vm.stand(s, &turned, gap))
+    }
+
+    /// Copies of a solid at random places on the surface of another one, each
+    /// turned to it and then by a random angle.
+    fn scatter(&mut self, a: &mut Args) -> Result<Shape> {
+        let count = a.option("count").ok_or("scatter needs a :count")?;
+        let count = count.scalar()?.floor();
+        let up = a.option("up").map(|up| direction(&up, 3)).transpose()?;
+        let steepest = a.option("steepest").map(|x| x.scalar()).transpose()?;
+        let seed = a.option("seed").map_or(Ok(0.0), |x| x.scalar())?;
+        let s = self.shape(a, "shape")?;
+        let on = self.shape(a, "solid to scatter on")?;
+        if s.dim != 3 || on.dim != 3 {
+            return Err("scatter needs a solid or a card, and a solid to put it on".into());
+        }
+        let most = if cards::part(&s)?[0].is_some() {
+            curve::MAX_COPIES
+        } else {
+            cards::MAX_CARDS
+        };
+        if !(1.0..=most as f32).contains(&count) {
+            return Err(format!(
+                "scatter needs a count from 1 to {most} here, not {count}. Cards can be {}, solids {}",
+                cards::MAX_CARDS,
+                curve::MAX_COPIES
+            ));
+        }
+        let count = count as usize;
+        self.tick(count)?;
+        let on = cards::part(&on)?[0].take();
+        let on = on.ok_or("scatter needs a solid to put copies on, and a card is flat")?;
+        for path in &self.maps[self.heights.len()..] {
+            self.heights
+                .push(heights::shared(&self.folder.join(&**path))?);
+        }
+        let above = up.unwrap_or([0.0, 1.0, 0.0]);
+        let least = steepest.map(|angle| angle.clamp(0.0, std::f32::consts::PI).cos());
+        let places = measure::places(&on, &self.heights, count, seed, above, least)?;
+        if places.len() < count {
+            return Err(format!(
+                "scatter found only {} places for {count} copies. Is :steepest too small?",
+                places.len()
+            ));
+        }
+        let copies = places.iter().enumerate().map(|(k, (at, normal))| {
+            let y = up.unwrap_or(*normal);
+            let angle = std::f32::consts::TAU * random(&[seed, k as f32]);
+            let x = curve::around(curve::upright(y, [1.0, 0.0, 0.0], None), y, angle);
+            placed(s.clone(), curve::angles(x, y), *at)
+        });
+        fold(UNION, 0.0, copies.collect::<Result<_>>()?)
+    }
+
+    /// Does the same to the cards of a shape and to the rest of it. What
+    /// folds space then only ever gets solids.
+    fn apart(
+        &mut self,
+        s: Shape,
+        make: &mut dyn FnMut(&mut Self, Shape) -> Result<Shape>,
+    ) -> Result<Shape> {
+        if !s.carded {
+            return make(self, s);
+        }
+        let mut made = Vec::new();
+        for part in cards::part(&s)?.into_iter().flatten() {
+            made.push(make(self, part)?);
+        }
+        fold(UNION, 0.0, made)
+    }
+
+    /// A copy of the shape at each of these places and angles. `step` is
+    /// from one to the next where they stand in a straight row, all alike.
+    fn stand(
+        &mut self,
+        s: Shape,
+        turned: &[([f32; 3], [f32; 3])],
+        step: Option<[f32; 3]>,
+    ) -> Result<Shape> {
+        // In a straight row that leaves room, two copies do for all.
+        if let Some(step) = step.filter(|_| !s.carded) {
+            let (first, angles) = turned[0];
             let one = placed(s.clone(), angles, [0.0; 3])?;
             let row = Row::new(turned.len() as f32, step, &one);
             if !row.overlaps() {
@@ -1084,9 +1137,25 @@ impl<'a> Eval<'a> {
         }
         self.tick(turned.len())?;
         let copies = turned
-            .into_iter()
-            .map(|(at, angles)| placed(s.clone(), angles, at));
+            .iter()
+            .map(|(at, angles)| placed(s.clone(), *angles, *at));
         fold(UNION, 0.0, copies.collect::<Result<_>>()?)
+    }
+
+    /// A profile that is made of corners. `wide` is how far it goes from them.
+    fn outline(&mut self, mut op: Instruction, knots: &[Knot], wide: f32) -> Result<Shape> {
+        // The interpreter has loops of their own for outlines with arcs.
+        let bent = knots.iter().any(|p| p[2] != 0.0) as u32;
+        op[if op[0] == STROKE { 3 } else { 2 }] = bent;
+        self.tick(knots.len())?;
+        let mut radius = 0.0f32;
+        let mut from = knots[knots.len() - 1];
+        for to in knots {
+            radius = radius.max(curve::farthest([from[0], from[1]], *to));
+            from = *to;
+        }
+        let vertices = knots.iter().map(|p| instruction(VERTEX, p)).collect();
+        Node::new(2, radius + wide, Kind::Points(op, vertices))
     }
 
     /// One shape. The shapes in a list become their hard union.
@@ -1115,7 +1184,7 @@ impl<'a> Eval<'a> {
         };
         let step = std::f32::consts::TAU / count;
         let clear = |i: usize| s.bound.min[i] > 0.0 || s.bound.max[i] < 0.0;
-        if clear(from) || clear(to) {
+        if !s.carded && (clear(from) || clear(to)) {
             // Every corner of the box is less than half a turn from its
             // centre, which the angles are taken from.
             let centre = s.bound.centre();
@@ -1150,6 +1219,26 @@ impl<'a> Eval<'a> {
             placed(s.clone(), angles, [0.0; 3])
         });
         fold(UNION, 0.0, copies.collect::<Result<_>>()?)
+    }
+
+    /// A shape with copies of it in a row, each `step` from the one before.
+    fn array(&mut self, count: f32, step: [f32; 3], s: Shape) -> Result<Shape> {
+        if s.carded {
+            self.tick(count as usize)?;
+            let copies =
+                (0..count as u32).map(|k| placed(s.clone(), [0.0; 3], step.map(|x| x * k as f32)));
+            return fold(UNION, 0.0, copies.collect::<Result<_>>()?);
+        }
+        let row = Row::new(count, step, &s);
+        if row.overlaps() {
+            return Err(format!(
+                "the copies of the array overlap: the shape is {} long along the axis \
+                 and the copies are {} apart",
+                row.high - row.low,
+                row.apart
+            ));
+        }
+        row.of(s)
     }
 
     /// The part that :from and :to or an :axis have in extrude: how high,
@@ -1244,6 +1333,16 @@ impl<'a> Eval<'a> {
                 let radius = r.max(top).hypot(height * 0.5);
                 upright(Node::new(3, radius, Kind::Leaf(cone))?, between)
             }
+            "card" => {
+                let Value::Text(path) = a.need("image")? else {
+                    return Err("card needs the path of a PNG image, as \"leaf.png\"".into());
+                };
+                let height = a.option("size").unwrap_or(Value::num(1.0)).scalar()?;
+                positive(height, "size")?;
+                let image = listed(&mut self.pictures, path);
+                let card = [CARD, image, height.to_bits(), 0];
+                Node::new(3, height, Kind::Leaf(card))
+            }
             "torus" => {
                 let r = a.option("r|radius").unwrap_or(Value::num(0.6)).scalar()?;
                 let tube = a.option("tube").unwrap_or(Value::num(0.2)).scalar()?;
@@ -1254,15 +1353,12 @@ impl<'a> Eval<'a> {
             "stroke" => {
                 let width = a.option("width").unwrap_or(Value::num(0.1)).scalar()?;
                 positive(width, "width")?;
-                let points = line(&a.need("points")?, 2)?;
-                self.tick(points.len())?;
-                let radius = points.iter().map(|p| p[0].hypot(p[1])).fold(0.0, f32::max);
+                let points = match a.need("points")? {
+                    Value::Path(path) if path.knots.len() > 1 => path.knots.clone(),
+                    points => line(&points, 2)?,
+                };
                 let op = [STROKE, points.len() as u32, (width * 0.5).to_bits(), 0];
-                let vertices = points
-                    .iter()
-                    .map(|p| instruction(VERTEX, &p[..2]))
-                    .collect();
-                Node::new(2, radius + width * 0.5, Kind::Points(op, vertices))
+                self.outline(op, &points, width * 0.5)
             }
             "sweep" => {
                 let points = line(&a.need("points|path")?, 3)?;
@@ -1288,32 +1384,17 @@ impl<'a> Eval<'a> {
                 if count == 1.0 {
                     return Ok(s);
                 }
-                self.ring(count, s)
+                self.apart(s, &mut |vm, s| vm.ring(count, s))
             }
             "mirror" => {
                 let axis = a.need("axis|normal")?;
                 let s = self.shape(a, "shape")?;
                 let normal = direction(&axis, s.dim)?;
-                let [low, high] = s.bound.along(normal);
-                let near = 1e-5 * (high - low);
-                let transform = |op: u32, n: [f32; 3]| {
-                    Node::new(
-                        s.dim,
-                        s.radius,
-                        Kind::Transform(instruction(op, &n), s.clone()),
-                    )
-                };
-                // A shape on one side of the plane is measured once.
-                if low >= -near {
-                    transform(MIRROR, normal)
-                } else if high <= near {
-                    transform(MIRROR, normal.map(|x| -x))
-                } else {
-                    fold(UNION, 0.0, vec![s.clone(), transform(REFLECT, normal)?])
-                }
+                self.apart(s, &mut |_, s| mirrored(s, normal))
             }
             "extrude" => self.extrude(a),
             "populate" => self.populate(a),
+            "scatter" => self.scatter(a),
             "elongate" => {
                 let by = a.need("by")?;
                 let s = self.shape(a, "shape")?;
@@ -1384,20 +1465,30 @@ impl<'a> Eval<'a> {
             }
             "polygon" => {
                 let points = a.need("points|vertices")?;
-                let points = points.items()?;
-                if !(3..=1024).contains(&points.len()) {
+                let mut knots = Vec::new();
+                match &points {
+                    Value::Path(path) if !path.knots.is_empty() => {
+                        knots.clone_from(&path.knots);
+                        // A path that returns to its start ends there.
+                        let last = knots[knots.len() - 1];
+                        if knots.len() > 2 && last[..2] == knots[0][..2] {
+                            knots.pop();
+                            knots[0][2] = last[2];
+                        }
+                    }
+                    _ => {
+                        for point in points.items()? {
+                            let xy = point.vector(2)?;
+                            knots.push([xy[0], xy[1], 0.0]);
+                        }
+                    }
+                }
+                // With an arc, two are enough.
+                let least = 3 - knots.iter().any(|p| p[2] != 0.0) as usize;
+                if !(least..=1024).contains(&knots.len()) {
                     return Err("polygon needs 3 to 1024 vertices".into());
                 }
-                let mut radius = 0.0f32;
-                let mut vertices = Vec::new();
-                for point in points {
-                    let xy = point.vector(2)?;
-                    radius = radius.max(xy[0].hypot(xy[1]));
-                    vertices.push(instruction(VERTEX, &xy));
-                }
-                self.tick(vertices.len())?;
-                let op = [POLYGON, vertices.len() as u32, 0, 0];
-                Node::new(2, radius, Kind::Points(op, vertices))
+                self.outline([POLYGON, knots.len() as u32, 0, 0], &knots, 0.0)
             }
             "union" | "intersection" | "difference" | "smooth-union" => {
                 let (opcode, k) = match name {
@@ -1417,14 +1508,7 @@ impl<'a> Eval<'a> {
                     let first = self.solid(first)?;
                     operands.push_front(Value::Shape(first));
                 }
-                let (shapes, idle) = if matches!(opcode, INTERSECTION | DIFFERENCE) {
-                    self.cut_shapes(opcode, operands.into_iter())?
-                } else {
-                    (self.collect_shapes(operands.into_iter())?, false)
-                };
-                if idle && shapes.len() == 1 {
-                    return Ok(shapes.into_iter().next().unwrap());
-                }
+                let shapes = self.collect_shapes(operands.into_iter())?;
                 if shapes.is_empty() {
                     return Err(format!("{name} needs at least one shape"));
                 }
@@ -1495,12 +1579,8 @@ impl<'a> Eval<'a> {
                 if s.dim != 3 {
                     return Err("displace needs a solid".into());
                 }
-                let known = self.maps.iter().position(|known| *known == path);
-                let map = known.unwrap_or_else(|| {
-                    self.maps.push(path);
-                    self.maps.len() - 1
-                });
-                let op = [DISPLACE, map as u32, height.to_bits(), scale.to_bits()];
+                let map = listed(&mut self.maps, path);
+                let op = [DISPLACE, map, height.to_bits(), scale.to_bits()];
                 Node::new(3, s.radius + height, Kind::Modifier(op, s))
             }
             "paint" => {
@@ -1558,16 +1638,7 @@ impl<'a> Eval<'a> {
                 let mut step = [0.0; 3];
                 step[..s.dim as usize].copy_from_slice(&axis.vector(s.dim as usize)?);
                 positive(distance(step, [0.0; 3]), "the length of the axis")?;
-                let row = Row::new(count, step, &s);
-                if row.overlaps() {
-                    return Err(format!(
-                        "the copies of the array overlap: the shape is {} long along the axis \
-                         and the copies are {} apart",
-                        row.high - row.low,
-                        row.apart
-                    ));
-                }
-                row.of(s)
+                self.apart(s, &mut |vm, s| vm.array(count, step, s))
             }
             "revolve" => {
                 let profile = self.shape(a, "profile")?;
@@ -1591,6 +1662,37 @@ impl<'a> Eval<'a> {
     }
 }
 
+/// A shape and its mirror image across the plane through the origin that
+/// faces along `normal`.
+fn mirrored(s: Shape, normal: [f32; 3]) -> Result<Shape> {
+    let [low, high] = s.bound.along(normal);
+    let near = 1e-5 * (high - low);
+    let transform = |op: u32, n: [f32; 3]| {
+        Node::new(
+            s.dim,
+            s.radius,
+            Kind::Transform(instruction(op, &n), s.clone()),
+        )
+    };
+    // A shape on one side of the plane is measured once.
+    if low >= -near {
+        transform(MIRROR, normal)
+    } else if high <= near {
+        transform(MIRROR, normal.map(|x| -x))
+    } else {
+        fold(UNION, 0.0, vec![s.clone(), transform(REFLECT, normal)?])
+    }
+}
+
+/// The place of a path in the list, which it joins if it is new.
+fn listed(paths: &mut Vec<Rc<str>>, path: Rc<str>) -> u32 {
+    let known = paths.iter().position(|known| *known == path);
+    known.unwrap_or_else(|| {
+        paths.push(path);
+        paths.len() - 1
+    }) as u32
+}
+
 /// The names that a binding gives values to: one name, or a vector of
 /// bindings for the items of a list.
 fn bound_names<'f>(target: &'f Form, out: &mut Vec<&'f str>) -> Result<()> {
@@ -1604,17 +1706,14 @@ fn bound_names<'f>(target: &'f Form, out: &mut Vec<&'f str>) -> Result<()> {
     items.iter().try_for_each(|item| bound_names(item, out))
 }
 
-fn bind(target: &Form, value: &Value, env: &mut Env) -> Result<()> {
+fn bind<'a>(target: &'a Form, value: &Value, env: &mut Env<'a>) -> Result<()> {
     let Expr::Vector(names) = &target.expr else {
-        env.insert(target.name()?.into(), value.clone());
+        env.insert(target.name()?, value.clone());
         return Ok(());
     };
-    let Value::List(items) = value else {
-        return Err(format!(
-            "expected a list of {} items to unpack",
-            names.len()
-        ));
-    };
+    let items = value
+        .items()
+        .map_err(|_| format!("expected a list of {} items to unpack", names.len()))?;
     if items.len() != names.len() {
         return Err(format!(
             "cannot unpack a list of {} items into {} names",
@@ -1667,24 +1766,6 @@ fn segment(name: &str, a: &mut Args) -> Result<Segment> {
     }
 }
 
-fn half_space(a: &mut Args) -> Result<HalfSpace> {
-    let at = a.option("at");
-    let normal = a.need("normal")?;
-    let dim = normal.items()?.len();
-    if !(2..=3).contains(&dim) {
-        return Err("the normal of a half-space is [x y z], or [x y] for a profile".into());
-    }
-    let mut from = [0.0; 3];
-    if let Some(at) = at {
-        from[..dim].copy_from_slice(&at.vector(dim)?);
-    }
-    Ok(HalfSpace {
-        dim: dim as u8,
-        at: from,
-        normal: direction(&normal, dim as u8)?,
-    })
-}
-
 /// Combines shapes of one kind, at least one. `k` is the width of a smooth
 /// union.
 fn fold(opcode: u32, k: f32, shapes: Vec<Shape>) -> Result<Shape> {
@@ -1713,8 +1794,8 @@ fn share(value: &Value, what: &str) -> Result<f32> {
     Ok(x)
 }
 
-/// (material :color c :roughness r :metallic m :scale s). What is left out is as in
-/// the default material.
+/// (material :color c :roughness r :metallic m :scale s :mapping w :emission e). What is
+/// left out is as in the default material.
 fn material(a: &mut Args) -> Result<Material> {
     let mut material = Material::default();
     if let Some(color) = a.option("color") {
@@ -1742,8 +1823,29 @@ fn material(a: &mut Args) -> Result<Material> {
         material.scale = scale.scalar()?;
         positive(material.scale, "scale")?;
     }
+    if let Some(mapping) = a.option("mapping") {
+        material.triplanar = match &mapping {
+            Value::Text(name) if &**name == "triplanar" => true,
+            _ => {
+                return Err(
+                    "mapping can only be \"triplanar\". Leave it out to follow the shape".into(),
+                )
+            }
+        };
+        if matches!(material.color, Color::Rgb(_)) {
+            return Err("mapping is for a texture. Give :color the path of an image".into());
+        }
+    }
     if let Some(metallic) = a.option("metallic") {
         material.metallic = share(&metallic, "metallic")?;
+    }
+    if let Some(emission) = a.option("emission") {
+        let rgb = emission
+            .vector(3)
+            .map_err(|_| "emission needs [r g b]".to_owned())?;
+        for (to, from) in material.emission.iter_mut().zip(&rgb) {
+            *to = share(&Value::Num(*from), "an emission component")?;
+        }
     }
     Ok(material)
 }

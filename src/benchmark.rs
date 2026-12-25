@@ -110,15 +110,29 @@ fn drawn(side: u32, larger: f64) -> u32 {
     side + 2 * ((side as f64 * (larger - 1.0) / 2.0).round() as u32)
 }
 
-/// The middle of a picture with three bytes a pixel.
-fn middle_of(rgb: &[u8], from: [u32; 2], to: [u32; 2]) -> Vec<u8> {
+/// The middle of a picture with N values a pixel.
+fn middle_of<const N: usize, T: Copy>(all: &[T], from: [u32; 2], to: [u32; 2]) -> Vec<T> {
     let [left, top] = [0, 1].map(|i| ((from[i] - to[i]) / 2) as usize);
-    let rows = rgb.chunks_exact(from[0] as usize * 3);
+    let rows = all.chunks_exact(from[0] as usize * N);
     rows.skip(top)
         .take(to[1] as usize)
-        .flat_map(|row| &row[left * 3..][..to[0] as usize * 3])
+        .flat_map(|row| &row[left * N..][..to[0] as usize * N])
         .copied()
         .collect()
+}
+
+/// A NumPy file of a picture with four numbers a pixel.
+fn npy([width, height]: [u32; 2], numbers: &[f32]) -> Vec<u8> {
+    let about =
+        format!("{{'descr': '<f4', 'fortran_order': False, 'shape': ({height}, {width}, 4)}}");
+    // Ten bytes come before the header, and the numbers start at a multiple
+    // of 64. It ends in a line break.
+    let length = (about.len() + 11).next_multiple_of(64) - 10;
+    let mut bytes = b"\x93NUMPY\x01\x00".to_vec();
+    bytes.extend((length as u16).to_le_bytes());
+    bytes.extend(format!("{about:<0$}\n", length - 1).bytes());
+    bytes.extend(numbers.iter().flat_map(|n| n.to_le_bytes()));
+    bytes
 }
 
 /// The size of the picture to compare with a reference of this size: the
@@ -261,9 +275,15 @@ pub fn run(root: &Path, save: bool) -> Result<()> {
             }
             _last = Some(program);
         }
-        let rgb = middle_of(&bench.pixels(&picture)?, whole_size, size);
+        let rgb = middle_of::<3, _>(&bench.pixels(&picture)?, whole_size, size);
         let out = pictures.join(format!("{scene}.png"));
         crate::png::write(&out, size[0], size[1], &rgb)?;
+        // Its shape, for benchmark.py. After the times, which it would change.
+        if let Some(program) = &_last {
+            let shape = bench.shape(program, &camera, whole_size)?;
+            let shape = npy(size, &middle_of::<4, _>(&shape, whole_size, size));
+            std::fs::write(pictures.join(format!("{scene}_shape.npy")), shape)?;
+        }
         let name = format!("{scene} PSNR");
         if let Some((_, right)) = right {
             let psnr = psnr(&right, &rgb);
@@ -362,8 +382,21 @@ mod tests {
         assert!(camera("0,1,-9 0,1,0 60").is_err() && camera("0,1,-9 0,1,0 wide").is_err());
         assert_eq!([drawn(100, 1.0), drawn(100, 1.31)], [100, 132]);
         let numbered: Vec<u8> = (0..4 * 4).flat_map(|i| [i; 3]).collect();
-        let middle = middle_of(&numbered, [4, 4], [2, 2]);
+        let middle = middle_of::<3, _>(&numbered, [4, 4], [2, 2]);
         assert_eq!(middle, [5, 6, 9, 10].map(|i| [i; 3]).concat());
+    }
+
+    #[test]
+    fn a_shape_is_written_for_numpy() {
+        let numbers: Vec<f32> = (0..2 * 3 * 4).map(|i| i as f32).collect();
+        let bytes = npy([3, 2], &numbers);
+        let start = bytes.len() - numbers.len() * 4;
+        assert_eq!(start % 64, 0);
+        let length = u16::from_le_bytes([bytes[8], bytes[9]]) as usize;
+        assert_eq!((length + 10, bytes[start - 1]), (start, b'\n'));
+        let header = std::str::from_utf8(&bytes[10..start]).unwrap();
+        assert!(header.contains("'shape': (2, 3, 4)"), "{header}");
+        assert_eq!(bytes[start + 4..][..4], 1f32.to_le_bytes());
     }
 
     #[test]

@@ -5,6 +5,7 @@ mod gpu;
 mod heights;
 mod mesh;
 mod png;
+mod progress;
 mod simplify;
 mod skin;
 mod slime;
@@ -22,9 +23,14 @@ use winit::{
     event::{ElementState, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     keyboard::{KeyCode, PhysicalKey},
-    platform::windows::WindowAttributesExtWindows,
-    window::{Window, WindowId},
+    platform::windows::{IconExtWindows, WindowAttributesExtWindows},
+    window::{Icon, Window, WindowId},
 };
+
+/// Reading a file makes very many small lists and shapes, for which the
+/// allocator of Windows is slow.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 struct App {
     path: PathBuf,
@@ -40,20 +46,22 @@ struct App {
     camera: gpu::Camera,
     /// What the dropdown in the top left corner chose.
     view: gpu::View,
+    /// How deeply nested a box the Box view shows. None: as deep as there are
+    /// few enough to see through.
+    box_depth: Option<u32>,
+    /// Whether the SDF views show the sky behind the model.
+    sky: bool,
     /// A slider moved and the program has not been encoded with its value
     /// yet. That waits for the mouse button to come up.
     unapplied: bool,
     /// Cells along the longest side of the model's box when meshing.
     resolution: u32,
-    /// The mesh of the program, for the mesh view and for export.
-    mesh: Option<Vec<gpu::Meshed>>,
-    /// The program or the resolution changed since `mesh` was made.
+    /// The program or one of the resolutions changed since the mesh view's
+    /// mesh was last asked for.
     mesh_stale: bool,
     /// The longest side of the texture that occlusion is baked into, in
     /// texels.
     bake_resolution: u32,
-    /// Only that changed since the last bake.
-    bake_stale: bool,
     /// What the panel says about the last bake.
     baked: Option<String>,
     /// How the mesh view and an export change the colours.
@@ -79,6 +87,8 @@ struct App {
     /// The file's modification time when it was last loaded or tried.
     modified: Option<SystemTime>,
     last_poll: Instant,
+    /// When the progress of the meshing was last drawn.
+    last_tick: Instant,
 }
 
 /// The file the viewer opens when it starts without one, from the project
@@ -183,6 +193,13 @@ fn export(out: &std::path::Path, skinned: &gpu::Skinned) -> Result<String, Strin
 
 /// How often the viewer checks whether the file changed on disk.
 const POLL: Duration = Duration::from_millis(200);
+/// How often the window is drawn while the mesher works, to show how far it is.
+const TICK: Duration = Duration::from_millis(50);
+
+/// Says how far the work is, as in `meshing 40%`.
+fn percent(what: &str, done: f32) -> String {
+    format!("{what} {:.0}%", (done * 100.0).floor())
+}
 
 fn modified(path: &std::path::Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
@@ -230,6 +247,8 @@ struct Requests {
     refresh: bool,
     reload: bool,
     export: bool,
+    /// Start to bake the shadows, stop that, or remove them.
+    shadows: bool,
 }
 
 /// The slider's span for a parameter: from zero to twice its default. A
@@ -253,7 +272,8 @@ impl App {
         };
         self.modified = modified(&self.path);
         let chosen = if reset { &[][..] } else { &self.program.params };
-        match load(&self.path, self.shape.as_deref(), chosen) {
+        let loaded = load(&self.path, self.shape.as_deref(), chosen);
+        match loaded.and_then(|program| gpu.fits(&program).map(|()| program)) {
             Ok(program) => {
                 gpu.replace_program(&program);
                 self.program = program;
@@ -279,12 +299,26 @@ impl App {
         self.path = path;
         self.shape = None;
         self.exported = None;
+        self.box_depth = None;
         self.reload(true);
     }
 
     /// Lays out the panel, the frame time and the area that moves the camera.
     fn panel(&mut self, ctx: &egui::Context) -> Requests {
         let mut asked = Requests::default();
+        let [meshing, exporting] = match &self.renderer {
+            Some(gpu) => gpu.progress(),
+            None => [None, None],
+        };
+        let shadows = match &self.renderer {
+            Some(gpu) => gpu.shadows(),
+            None => gpu::Shadows::Off,
+        };
+        let bar = |ui: &mut egui::Ui, (step, done): (&str, f32)| {
+            let bar = egui::ProgressBar::new(done).desired_width(ui.available_width().max(200.0));
+            let text = format!("{:.0}%, {step}", (done * 100.0).floor());
+            ui.add(bar.corner_radius(0).text(text));
+        };
         egui::Window::new("Parameters")
             .anchor(egui::Align2::LEFT_BOTTOM, [8.0, -8.0])
             .default_open(false)
@@ -320,13 +354,40 @@ impl App {
         egui::Area::new(egui::Id::new("view mode"))
             .anchor(egui::Align2::LEFT_TOP, [8.0, 8.0])
             .show(ctx, |ui| {
-                egui::ComboBox::from_id_salt("view mode")
-                    .selected_text(self.view.name())
-                    .show_ui(ui, |ui| {
-                        for view in gpu::View::ALL {
-                            ui.selectable_value(&mut self.view, view, view.name());
+                ui.horizontal(|ui| {
+                    egui::ComboBox::from_id_salt("view mode")
+                        .selected_text(self.view.name())
+                        .show_ui(ui, |ui| {
+                            for view in gpu::View::ALL {
+                                ui.selectable_value(&mut self.view, view, view.name());
+                            }
+                        });
+                    if self.view == gpu::View::Boxes {
+                        let depth = self.box_depth.unwrap_or(self.program.clear_depth());
+                        let mut chosen = depth.min(self.program.deepest());
+                        let slider = egui::Slider::new(&mut chosen, 0..=self.program.deepest());
+                        if ui.add(slider.text("depth")).changed() {
+                            self.box_depth = Some(chosen);
                         }
-                    });
+                        ui.weak(format!("{} boxes", self.program.boxes_to(chosen)));
+                    }
+                    if !self.view.traced() {
+                        return;
+                    }
+                    let (does, note) = match shadows {
+                        gpu::Shadows::Off => ("Bake shadows", None),
+                        gpu::Shadows::Baking(_) => ("Stop baking", None),
+                        gpu::Shadows::Baked => ("Remove shadows", None),
+                        gpu::Shadows::Endless => (
+                            "Bake shadows",
+                            Some("The model has no box to bake shadows in"),
+                        ),
+                    };
+                    asked.shadows = ui.button(does).clicked();
+                    if let Some(note) = note {
+                        ui.colored_label(egui::Color32::LIGHT_RED, note);
+                    }
+                });
             });
         egui::Window::new("Mesh")
             .anchor(egui::Align2::RIGHT_BOTTOM, [-8.0, -8.0])
@@ -345,7 +406,7 @@ impl App {
                 let side = egui::Slider::new(&mut self.bake_resolution, atlas::SIDES)
                     .logarithmic(true)
                     .text("bake resolution");
-                self.bake_stale |= set(ui.add(side));
+                self.mesh_stale |= set(ui.add(side));
                 ui.separator();
                 ui.label("Textures");
                 let grade = &mut self.grade;
@@ -362,16 +423,22 @@ impl App {
                         }
                     });
                 }
-                for done in [&self.meshed, &self.baked].into_iter().flatten() {
-                    ui.weak(done);
+                match meshing {
+                    Some(now) => bar(ui, now),
+                    None => {
+                        for done in [&self.meshed, &self.baked].into_iter().flatten() {
+                            ui.weak(done);
+                        }
+                    }
                 }
                 ui.separator();
                 ui.checkbox(&mut self.keep_images, "keep original images")
-                    .on_hover_text(
-                        "Export the images at full size, and bake only the occlusion",
-                    );
-                asked.export = ui.button("Export glTF").clicked();
-                if let Some(exported) = &self.exported {
+                    .on_hover_text("Export the images at full size, and bake only the occlusion");
+                let button = egui::Button::new("Export glTF");
+                asked.export = ui.add_enabled(exporting.is_none(), button).clicked();
+                if let Some(now) = exporting {
+                    bar(ui, now);
+                } else if let Some(exported) = &self.exported {
                     ui.label(exported);
                 }
             });
@@ -381,11 +448,19 @@ impl App {
             .show(ctx, |ui| {
                 let ms = self.frame_time.as_secs_f32() * 1000.0;
                 let mut text = format!("{ms:.1} ms");
-                if !self.view.meshed() {
+                if self.view.traced() {
                     if let Some(percent) = self.refined {
                         text = format!("refining {percent}%, {text}");
                     } else if self.divisor > 1 {
                         text = format!("1/{} resolution, {text}", self.divisor);
+                    }
+                    if let gpu::Shadows::Baking(percent) = shadows {
+                        text = format!("shadows {percent}%, {text}");
+                    }
+                }
+                for (what, now) in [("exporting", exporting), ("meshing", meshing)] {
+                    if let Some((_, done)) = now {
+                        text = format!("{}, {text}", percent(what, done));
                     }
                 }
                 ui.add(egui::Label::new(egui::RichText::new(text).monospace()).extend());
@@ -408,6 +483,38 @@ impl App {
             });
         asked
     }
+
+    /// Takes over what the mesher has finished, and has the window drawn again
+    /// for that, or to show how far it is.
+    fn collect(&mut self, now: Instant) {
+        let Some(gpu) = self.renderer.as_mut() else {
+            return;
+        };
+        while let Some(finished) = gpu.finished() {
+            match finished {
+                gpu::Finished::Shown(Ok([meshed, baked])) => {
+                    (self.meshed, self.baked) = (Some(meshed), Some(baked));
+                }
+                gpu::Finished::Shown(Err(e)) => self.message = Some(e),
+                gpu::Finished::Exported(written) => {
+                    self.exported = Some(written.unwrap_or_else(|e| e));
+                }
+            }
+            gpu.window.request_redraw();
+        }
+        if self.working() && now - self.last_tick >= TICK {
+            self.last_tick = now;
+            if let Some(gpu) = &self.renderer {
+                gpu.window.request_redraw();
+            }
+        }
+    }
+
+    /// Whether the mesher has something to do.
+    fn working(&self) -> bool {
+        let gpu = self.renderer.as_ref();
+        gpu.is_some_and(|gpu| gpu.progress().iter().any(Option::is_some))
+    }
 }
 
 impl ApplicationHandler<PathBuf> for App {
@@ -426,15 +533,29 @@ impl ApplicationHandler<PathBuf> for App {
                 self.reload(false);
             }
         }
-        events.set_control_flow(ControlFlow::WaitUntil(self.last_poll + POLL));
+        self.collect(now);
+        let mut next = self.last_poll + POLL;
+        if self.working() {
+            next = next.min(self.last_tick + TICK);
+        }
+        events.set_control_flow(ControlFlow::WaitUntil(next));
     }
 
     fn resumed(&mut self, events: &ActiveEventLoop) {
         if self.renderer.is_some() {
             return;
         }
+        // The title bar and the taskbar show the icon at different sizes.
+        let scale = events.primary_monitor().map_or(1.0, |m| m.scale_factor());
+        let icon = |size: f64| {
+            let size = (size * scale).round() as u32;
+            // build.rs put the icon in the executable as resource 1.
+            Icon::from_resource(1, Some(PhysicalSize::new(size, size))).ok()
+        };
         let attrs = Window::default_attributes()
             .with_title(title(&self.path))
+            .with_window_icon(icon(16.0))
+            .with_taskbar_icon(icon(32.0))
             .with_inner_size(PhysicalSize::new(1280, 720))
             // drop.rs takes the drops, since winit ignores those of editors.
             .with_drag_and_drop(false)
@@ -504,6 +625,7 @@ impl ApplicationHandler<PathBuf> for App {
                             _ => gpu::View::Mesh,
                         }
                     }
+                    PhysicalKey::Code(KeyCode::Space) => self.sky = !self.sky,
                     PhysicalKey::Code(KeyCode::KeyR) => self.reload(true),
                     _ => {}
                 }
@@ -528,67 +650,38 @@ impl ApplicationHandler<PathBuf> for App {
                         Err(e) => self.message = Some(format!("{e}. The last valid shape stays.")),
                     }
                 }
-                // Mesh when the mesh is looked at, not before.
+                if asked.shadows {
+                    gpu.switch_shadows(&self.program);
+                }
+                // Mesh when the mesh is looked at, not before. That goes on
+                // in the background, and `collect` gets what it came to.
                 if self.mesh_stale && self.view.meshed() {
                     self.mesh_stale = false;
-                    let started = Instant::now();
-                    match gpu.pieces(&self.program, self.resolution) {
-                        Ok(meshed) => {
-                            let triangles = |(mesh, _): &gpu::Meshed| mesh.indices.len() / 3;
-                            let drawn = |m: &gpu::Meshed| triangles(m) * m.1.len();
-                            self.meshed = Some(format!(
-                                "{} triangles meshed in {:.0?}, {} drawn",
-                                meshed.iter().map(triangles).sum::<usize>(),
-                                started.elapsed(),
-                                meshed.iter().map(drawn).sum::<usize>()
-                            ));
-                            self.mesh = Some(meshed);
-                            self.bake_stale = true;
-                        }
-                        Err(e) => self.message = Some(e),
-                    }
-                }
-                if let (true, true, Some(meshed)) =
-                    (self.bake_stale, self.view.meshed(), &self.mesh)
-                {
-                    self.bake_stale = false;
-                    match gpu.show_meshes(&self.program, meshed, self.bake_resolution) {
-                        Ok(baked) => self.baked = Some(baked),
-                        Err(e) => self.message = Some(e),
-                    }
+                    gpu.show_meshes(&self.program, self.resolution, self.bake_resolution);
                 }
                 gpu.set_grade(self.grade);
                 if asked.export {
-                    let out = self.path.with_extension("glb");
-                    // The objects that the mesh view shows, if they are up
-                    // to date. Otherwise they are meshed for the export.
-                    let bake = |meshed: &[gpu::Meshed]| {
-                        gpu.skinned(
-                            &self.program,
-                            meshed,
-                            self.bake_resolution,
-                            self.grade,
-                            self.keep_images,
-                        )
-                        .and_then(|skinned| export(&out, &skinned))
-                    };
-                    let written = match &self.mesh {
-                        Some(meshed) if !self.mesh_stale => bake(meshed),
-                        _ => gpu
-                            .pieces(&self.program, self.resolution)
-                            .and_then(|meshed| bake(&meshed)),
-                    };
-                    self.exported = Some(written.unwrap_or_else(|e| e));
+                    self.exported = None;
+                    gpu.export(
+                        &self.program,
+                        self.resolution,
+                        self.bake_resolution,
+                        self.path.with_extension("glb"),
+                        self.grade,
+                        self.keep_images,
+                    );
                 }
                 let again = output.viewport_output.values();
                 if asked.refresh
+                    || asked.shadows
                     || asked.export
                     || again.into_iter().any(|v| v.repaint_delay.is_zero())
                 {
                     gpu.window.request_redraw();
                 }
                 let shapes = ctx.tessellate(output.shapes, output.pixels_per_point);
-                gpu.update(&self.program, self.view, &self.camera);
+                let depth = self.box_depth.unwrap_or(self.program.clear_depth());
+                gpu.update(&self.program, self.view, &self.camera, self.sky, depth);
                 let drawn = gpu.draw(
                     self.view,
                     &shapes,
@@ -669,6 +762,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut measure = false;
     let mut save_baseline = false;
     let mut bounds = false;
+    let mut box_depth = None;
+    let mut sky = false;
+    let mut shadows = false;
     let mut as_mesh = None;
     let mut overlay = gpu::Overlay::None;
     let mut render = None;
@@ -697,6 +793,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             as_mesh = Some(true);
         } else if arg == "--bounds" {
             bounds = true;
+        } else if arg == "--box-depth" {
+            let given = args.next().ok_or("--box-depth needs a number")?;
+            let depth = given.to_string_lossy().parse::<u32>();
+            box_depth = Some(depth.map_err(|_| "--box-depth needs a whole number")?);
+        } else if arg == "--sky" {
+            sky = true;
+        } else if arg == "--shadows" {
+            shadows = true;
         } else if arg == "--uv" {
             overlay = gpu::Overlay::Uv;
         } else if arg == "--keep-images" {
@@ -769,14 +873,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .ok_or(format!("{option} needs a number from 0 to 10"))?;
         } else if arg == "--help" || arg == "-h" {
             println!(
-                "slime [--dump] [--render out.png [--bounds] [--uv] [--mesh] [--wireframe] [--camera-position x,y,z]\n      \
+                "slime [--dump] [--render out.png [--bounds [--box-depth n]] [--uv] [--sky] [--shadows] [--mesh] [--wireframe] [--camera-position x,y,z]\n      \
                  [--camera-target x,y,z]] [--export out.glb] [--resolution n] [--bake-resolution n] [--keep-images] [--contrast x] [--saturation x] [--brightness x] [--ao x] [--shape name] [--set name=value]... [--no-cull]\n      \
                  [file.slime]\n\
                  slime --benchmark [--save-baseline]\n  \
                  --dump    Print bytecode and exit without opening a window.\n  \
                  --render  Write four views of the model to a PNG and exit without opening a window.\n  \
                  --bounds  Draw the bounding boxes of the model and of every union instead of the surface.\n  \
+                 --box-depth  Show the boxes of unions nested this deeply. As many levels as fit in 5000 boxes unless given.\n  \
                  --uv      Draw a checkerboard of the texture coordinates in the rendered views, instead of the materials.\n  \
+                 --sky     Show the sky behind the model in the rendered views, instead of black.\n  \
+                 --shadows Bake the shadows of the sun for the rendered views, which can take long for a large model.\n  \
                  --mesh    Render the mesh of the model, at --resolution, instead of tracing its surface.\n  \
                  --wireframe  Render the edges of that mesh.\n  \
                  --camera-position  Render one view from this position instead of four. 0,0,-5 unless given.\n  \
@@ -842,8 +949,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(out) = render {
         let image = pollster::block_on(gpu::render(
             &program,
-            bounds,
+            bounds.then(|| box_depth.unwrap_or(program.clear_depth())),
             overlay,
+            sky,
+            shadows,
             camera,
             as_mesh.map(|wire| gpu::MeshView {
                 resolution,
@@ -891,12 +1000,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         divisor: 1,
         refined: None,
         view: gpu::View::Sdf,
+        box_depth: None,
+        sky: true,
         unapplied: false,
         resolution,
-        mesh: None,
         mesh_stale: true,
         bake_resolution,
-        bake_stale: false,
         baked: None,
         grade,
         keep_images,
@@ -906,6 +1015,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         error: None,
         modified: modified(&path),
         last_poll: Instant::now(),
+        last_tick: Instant::now(),
         path,
         shape,
     };

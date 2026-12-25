@@ -1,0 +1,38 @@
+; Bars whose length follows their note: the pitch of a bar goes with one over its
+; length squared, so an octave is a bar 0.707 as long.
+(def pine (material :color "textures/pine.png" :roughness 0.5 :scale 1.5))
+(def steel (material :color [0.8 0.8 0.82] :roughness 0.2 :metallic 1))
+(def colours
+  [[0.8 0.08 0.08] [0.95 0.42 0.04] [0.95 0.8 0.08] [0.2 0.65 0.18] [0.08 0.6 0.6] [0.12 0.3 0.85] [0.5 0.18 0.7] [0.8 0.08 0.08]])
+; Halftones above the lowest note, for a major scale.
+(def scale-steps [0 2 4 5 7 9 11 12])
+
+; x to the power n, for a whole n.
+(defn power [x n] (if (> n 0) (* x (power x (- n 1))) 1))
+
+(defn bar [i]
+  (let [long (* 1.5 (power 0.97153 (nth scale-steps i)))]
+    (translate [(* 0.36 (- i 3.5)) 0 0]
+      (union
+        (paint (material :color (nth colours i) :roughness 0.25)
+          (difference
+            (offset 0.02 (box :size [0.26 0.04 long]))
+            ; hollowed underneath, which is how a bar is tuned
+            (cylinder :r 0.5 :from [-1 -0.48 0] :to [1 -0.48 0])))
+        (paint steel (mirror [0 0 1] (translate [0 0.045 (* 0.36 long)] (sphere :r 0.03))))))))
+
+(defn mallet [from to colour]
+  (union
+    (paint pine (cylinder :r 0.025 :from from :to to))
+    (paint (material :color colour :roughness 0.5) (translate from (sphere :r 0.095)))))
+
+(defn xylophone []
+  (rotate [-0.5 0 0]
+    (union
+      (for [i (range 8)] (bar i))
+      (paint pine
+        (union
+          (mirror [0 0 1] (box :size [0.09 0.12] :from [-1.5 -0.13 0.54] :to [1.5 -0.13 0.36]))
+          (for [x [-1.5 1.5]] (box :size [0.12 0.1] :from [x -0.13 -0.62] :to [x -0.13 0.62]))))
+      (mallet [-0.95 0.14 -0.1] [0.35 0.3 -0.95] [0.8 0.1 0.08])
+      (mallet [0.55 0.14 0.05] [1.6 0.35 -0.75] [0.1 0.25 0.7]))))

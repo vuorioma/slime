@@ -1,0 +1,37 @@
+; A hot-air balloon. The envelope is one Bezier outline spun around y, and thin
+; wedges cut it into gores: the outer paint colours what the inner leaves.
+(def red (material :color [0.75 0.08 0.06] :roughness 0.6))
+(def yellow (material :color [0.95 0.75 0.1] :roughness 0.6))
+(def wicker (material :color [0.62 0.45 0.25] :roughness 0.85))
+(def leather (material :color [0.3 0.18 0.1] :roughness 0.6))
+(def steel (material :color [0.7 0.71 0.72] :roughness 0.3 :metallic 1))
+(def flame (material :color [0 0 0] :emission [1 0.6 0.2]))
+
+(defn envelope []
+  (revolve
+    (polygon
+      (path :tolerance 0.0002 [-0.01 2] (line [0 2]) (bezier [0.75 2] [1.3 1.6] [1.3 0.95])
+        (bezier [1.3 0.2] [0.35 -0.2] [0.28 -0.75]) (line [-0.01 -0.75])))))
+
+(defn wedge [gores]
+  (let [half (/ pi (* 2 gores))]
+    (extrude 4 :axis [0 1 0]
+      (polygon [[0 0] [3 (* -3 half)] [3 (* 3 half)]]))))
+
+(defn balloon [(gores 8)]
+  (union
+    (paint yellow (intersection (envelope) (translate [0 1 0] (ring gores (wedge gores)))))
+    (paint red (offset -0.004 (envelope)))
+    (paint steel
+      (union
+        (ring 4 (cylinder :r 0.008 :from [0.27 -0.75 0] :to [0.17 -1.5 0]))
+        (translate [0 -1.12 0] (cylinder :r 0.09 :h 0.08))))
+    (paint flame (cone :r 0.06 :top 0.005 :from [0 -1.08 0] :to [0 -0.8 0]))
+    (paint wicker
+      (translate [0 -1.65 0]
+        (difference
+          (offset 0.03 (box :size [0.32 0.3 0.32]))
+          (translate [0 0.1 0] (box :size [0.3 0.36 0.3])))))
+    (paint leather
+      (sweep [[-0.18 -1.47 -0.18] [0.18 -1.47 -0.18] [0.18 -1.47 0.18] [-0.18 -1.47 0.18] [-0.18 -1.47 -0.18]]
+        (circle :r 0.03)))))

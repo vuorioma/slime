@@ -1,0 +1,17 @@
+A first year's classroom of the primary school Haus St. Marien in Neumarkt in der Oberpfalz, Bavaria.
+
+reference.png
+  A photo by DALIBRI, CC BY-SA 3.0, 6000 x 4000.
+  https://commons.wikimedia.org/wiki/File:Grundschule_Haus_St_Marien_Neumarkt_-_Klassenzimmer_06.JPG
+  https://creativecommons.org/licenses/by-sa/3.0/
+  Changed: turned by 1.64 degrees to level it, cropped to the middle 5754 x 3836 and scaled to 960 x 640.
+  This file stays under CC BY-SA 3.0.
+
+comparison.png
+  reference.png on the left, and Slime's own picture at the same size on the right. Also under CC BY-SA 3.0.
+
+The camera of the photo, fitted to the lines of the walls, ceiling and cabinets
+  The ceiling is taken to be 3 m high, which puts the camera 1.64 m above the floor.
+  It looks 29.63 degrees to the left of the back wall's normal and 7.49 degrees down.
+  The field of view is 40.9 degrees from top to bottom.
+  The corners of the room are within 2 pixels of the photo's at 1440 pixels wide.

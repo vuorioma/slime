@@ -1,0 +1,37 @@
+; Scales and leaves on a golden-angle spiral, as they grow. look-at turns each one
+; to face away from the middle.
+(def skin (material :color [0.72 0.42 0.08] :roughness 0.6))
+(def eye (material :color [0.35 0.2 0.05] :roughness 0.8))
+(def leaf (material :color [0.15 0.36 0.16] :roughness 0.6))
+
+(def golden 2.39996)
+
+(defn scales [n]
+  (for [i (range n)]
+    (let [t (/ (+ i 0.5) n)
+          y (- (* 1.9 t) 0.95)
+          r (* 0.68 (sqrt (- 1 (* 0.82 y y))))
+          a (* golden i)
+          out [(cos a) (* 0.55 y) (sin a)]]
+      (translate [(* r (cos a)) y (* r (sin a))]
+        (look-at out
+          (union
+            (paint skin (extrude 0.12 :taper 1.5 (rotate (/ pi 4) (offset 0.02 (rectangle :size 0.13)))))
+            (paint eye (cone :r 0.03 :top 0.005 :from [0 0 -0.05] :to [0 0.05 -0.13]))))))))
+
+; A leaf is a curved strip that is cut to a point: longer and steeper near the middle.
+(defn blade [i n]
+  (let [t (/ i n) long (+ 0.35 (* 0.55 t)) spread (* 0.55 (- 1.1 t))]
+    (rotate [0 (* golden i) 0]
+      (translate [(* 0.16 (- 1 t)) 0 0]
+        (union
+          (cone :r 0.07 :top 0.05 :from [0 0 0] :to [(* 0.45 spread) (* 0.6 long) 0])
+          (cone :r 0.05 :top 0.003 :from [(* 0.45 spread) (* 0.6 long) 0] :to [(* 1.2 spread) long 0]))))))
+
+(defn pineapple [(eyes 130) (leaves 34)]
+  (translate [0 -0.5 0]
+    (union
+      (paint eye (offset 0.2 (elongate [0 0.95 0] (sphere :r 0.42))))
+      (paint eye (cylinder :r 0.25 :from [0 -0.98 0] :to [0 1 0]))
+      (scales eyes)
+      (paint leaf (translate [0 0.92 0] (for [i (range leaves)] (blade i leaves)))))))

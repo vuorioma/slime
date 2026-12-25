@@ -9,12 +9,15 @@
 body{margin:0;color:var(--ink);background:var(--paper);font:14px/1.38 "Segoe UI",Arial,sans-serif}
 main{width:min(860px,95%);margin:0 auto;padding:22px 0}
 header{border-bottom:2px solid var(--ink);padding-bottom:13px;margin-bottom:16px}
-h1,h2,p{margin:0}
+h1,h2,h3,p{margin:0}
 h1{font-size:30px;letter-spacing:-1px;line-height:1}
 h1 span{font-size:16px;margin-left:10px;font-weight:450;letter-spacing:0;color:var(--soft)}
 section{margin-bottom:18px;break-inside:avoid}
 h2{font-size:18px;letter-spacing:-.3px;margin-bottom:6px;line-height:1.2}
-h2+p{margin:0 0 7px}
+h3{font-size:15px;margin-bottom:5px;line-height:1.2}
+h2+p,h3+p{margin:0 0 7px}
+#primitives{break-inside:auto}
+#primitives>section{margin:14px 0 0}
 table{width:100%;border-collapse:collapse;font-size:13px}
 th,td{text-align:left;padding:5px 8px;vertical-align:top;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
 thead th{font:700 11px/1.35 "Segoe UI",Arial,sans-serif;text-transform:uppercase;letter-spacing:1px}
@@ -30,7 +33,7 @@ tbody tr:hover{background:#ecf5f0}
 section:last-child{margin-bottom:12px}
 @media screen and (max-width:520px){main{width:94%}th,td{padding:5px 4px}code,td{font-size:12px}h1 span{display:block;margin:6px 0 0;font-size:14px}}
 @page{size:A4 portrait;margin:11mm}
-@media print{body{background:white}main{width:100%;padding:0}header{margin-bottom:8pt;padding-bottom:7pt}h1{font-size:19pt}h2{font-size:11pt}section{margin-bottom:9pt}th,td{padding:3pt}body,p,table,code{font-size:8pt}thead th{font-size:7pt}p{margin-top:4pt}}
+@media print{body{background:white}main{width:100%;padding:0}header{margin-bottom:8pt;padding-bottom:7pt}h1{font-size:19pt}h2{font-size:11pt}h3{font-size:9.5pt}section{margin-bottom:9pt}th,td{padding:3pt}body,p,table,code{font-size:8pt}thead th{font-size:7pt}p{margin-top:4pt}}
 </style></head>
 <body><main id="top">
 <header><h1>Slime <span>Language reference</span></h1></header>
@@ -67,19 +70,36 @@ section:last-child{margin-bottom:12px}
 </tbody></table></section>
 </div><div id="geometry">
 <section id="primitives"><h2>Primitives</h2>
-<p>A primitive creates geometry directly from values such as dimensions or points. Slime supports solids and profiles.</p>
-<table aria-label="Primitives"><thead><tr><th scope="col">Primitive</th><th scope="col">Returns</th><th scope="col">Dimensions</th></tr></thead><tbody>
-<tr><th scope="row"><code>(box :size [1 2 3])</code></th><td>Solid</td><td>XYZ dimensions. Default cube side 1.3.</td></tr>
-<tr><th scope="row"><code>(sphere :r 0.8)</code></th><td>Solid</td><td>Radius. Default 0.8.</td></tr>
-<tr><th scope="row"><code>(cylinder :r 0.5 :h 2)</code></th><td>Solid</td><td>Upright, along Y. Default radius 0.5, height 1.3.</td></tr>
-<tr><th scope="row"><code>(cone :r 0.5 :top 0.2 :h 2)</code></th><td>Solid</td><td>Upright. <code>:r</code> is the radius at the bottom and <code>:top</code> at the top, 0 unless given.</td></tr>
-<tr><th scope="row"><code>(capsule :r 0.2 :h 2)</code></th><td>Solid</td><td>Upright, with round ends that the height includes.</td></tr>
-<tr><th scope="row"><code>(torus :r 0.6 :tube 0.2)</code></th><td>Solid</td><td>A ring around Y. <code>:r</code> goes to the middle of the tube.</td></tr>
-<tr><th scope="row"><code>(circle :r 1)</code></th><td>Profile</td><td>XY disk. Default radius 0.8.</td></tr>
-<tr><th scope="row"><code>(rectangle :size [2 1])</code></th><td>Profile</td><td>XY dimensions. Default square side 1.3.</td></tr>
-<tr><th scope="row"><code>(polygon [[0 0] [1 0] [0 1]])</code></th><td>Profile</td><td>Closed XY contour. Supply vertices in perimeter order. Fill uses the even-odd rule.</td></tr>
-<tr><th scope="row"><code>(stroke :width 0.1 [[0 0] [1 0] [1 1]])</code></th><td>Profile</td><td>A band along a line of points, with round ends and corners. Default width 0.1.</td></tr>
-</tbody></table><p><code>:from [x y z]</code> and <code>:to [x y z]</code> put a <code>cylinder</code>, <code>cone</code>, <code>capsule</code>, <code>box</code> or <code>extrude</code> between two points, and take the place of its height: <code>(cylinder :r 0.1 :from [0 0 0] :to [1 2 0])</code>. A cone has its bottom at <code>:from</code>. A capsule has the centres of its round ends at the points. For a box, <code>:size</code> is then <code>[width thickness]</code>, or one number, with the width level.</p><p>Use full sizes. A scalar size sets every axis. Sizes and radii have defaults, so they are always named. An argument without a default is given by position, as in <code>(translate [1 0 0] s)</code>.</p></section>
+<p>A primitive is made directly from values such as dimensions or points. There are three kinds: solids, profiles and curves.</p>
+<p>Use full sizes. A scalar size sets every axis. Sizes and radii have defaults, so they are always named. An argument without a default is given by position, as in <code>(translate [1 0 0] s)</code>.</p>
+<section id="solids"><h3>Solids</h3>
+<table aria-label="Solids"><thead><tr><th scope="col">Primitive</th><th scope="col">Dimensions</th></tr></thead><tbody>
+<tr><th scope="row"><code>(box :size [1 2 3])</code></th><td>XYZ dimensions. Default cube side 1.3.</td></tr>
+<tr><th scope="row"><code>(sphere :r 0.8)</code></th><td>Radius. Default 0.8.</td></tr>
+<tr><th scope="row"><code>(cylinder :r 0.5 :h 2)</code></th><td>Upright, along Y. Default radius 0.5, height 1.3.</td></tr>
+<tr><th scope="row"><code>(cone :r 0.5 :top 0.2 :h 2)</code></th><td>Upright. <code>:r</code> is the radius at the bottom and <code>:top</code> at the top, 0 unless given.</td></tr>
+<tr><th scope="row"><code>(capsule :r 0.2 :h 2)</code></th><td>Upright, with round ends that the height includes.</td></tr>
+<tr><th scope="row"><code>(torus :r 0.6 :tube 0.2)</code></th><td>A ring around Y. <code>:r</code> goes to the middle of the tube.</td></tr>
+<tr><th scope="row"><code>(card "leaf.png" :size 0.1)</code></th><td>A flat picture cut out by its alpha, for leaves and the like. <code>:size</code> is its height. It stands on the origin by the middle of its lower edge, faces −Z and shows from both sides. It is no solid: move, turn, scale, repeat and <code>union</code> it, but do not cut or blend it. It keeps its own colours under <code>paint</code>. Thousands cost next to nothing. The mesh and exports leave cards out.</td></tr>
+</tbody></table><p><code>:from [x y z]</code> and <code>:to [x y z]</code> put a <code>cylinder</code>, <code>cone</code>, <code>capsule</code>, <code>box</code> or <code>extrude</code> between two points, and take the place of its height: <code>(cylinder :r 0.1 :from [0 0 0] :to [1 2 0])</code>. A cone has its bottom at <code>:from</code>. A capsule has the centres of its round ends at the points. For a box, <code>:size</code> is then <code>[width thickness]</code>, or one number, with the width level. A large one cuts along any plane: <code>(intersection s (box :size 9 :from [0 1 0] :to [0 9 4]))</code> keeps what lies past <code>:from</code>, toward <code>:to</code>.</p></section>
+<section id="profiles"><h3>Profiles</h3>
+<p>A profile is a flat shape in the XY plane. A conversion makes a solid from it.</p>
+<table aria-label="Profiles"><thead><tr><th scope="col">Primitive</th><th scope="col">Dimensions</th></tr></thead><tbody>
+<tr><th scope="row"><code>(circle :r 1)</code></th><td>XY disk. Default radius 0.8.</td></tr>
+<tr><th scope="row"><code>(rectangle :size [2 1])</code></th><td>XY dimensions. Default square side 1.3.</td></tr>
+<tr><th scope="row"><code>(polygon [[0 0] [1 0] [0 1]])</code></th><td>Closed XY contour. Supply vertices in perimeter order. Fill uses the even-odd rule.</td></tr>
+<tr><th scope="row"><code>(stroke :width 0.1 [[0 0] [1 0] [1 1]])</code></th><td>A band along a line of points, with round ends and corners. Default width 0.1.</td></tr>
+</tbody></table></section>
+<section id="curves"><h3>Curves</h3>
+<p>A curve is given as a path, which is a list of points. Give it to <code>polygon</code>, <code>stroke</code>, <code>sweep</code> or <code>populate</code>. <code>path</code> makes one with curves, in 2D or 3D.</p>
+<table aria-label="Curves"><thead><tr><th scope="col">Form</th><th scope="col">Meaning</th></tr></thead><tbody>
+<tr><th scope="row"><code>(path [-1 0] (line [-1 3]) (arc [1 3] :r 1) (line [1 0]))</code></th><td>Starts at a point. Each piece goes on from where the last one ended. This is a round arch.</td></tr>
+<tr><th scope="row"><code>(line [1 0] [1 2])</code></th><td>Straight to each point in turn.</td></tr>
+<tr><th scope="row"><code>(arc [1 3] :r 2)</code></th><td>To a point, around a circle of this radius, the short way. In 2D only. A positive radius turns right on the way, a negative one left.</td></tr>
+<tr><th scope="row"><code>(arc [1 3] :through [0 4])</code></th><td>To a point by way of another. Works in 3D too.</td></tr>
+<tr><th scope="row"><code>(bezier [0 1] [1 1] [1 0])</code></th><td>A Bézier curve: one or two control points, then the end.</td></tr>
+</tbody></table><p><code>polygon</code> and <code>stroke</code> draw an arc as it is and a Bézier curve as a few arcs, so they look smooth. For anything else, curves are cut into short lines. Every piece costs time. <code>(path :tolerance 0.01 …)</code> sets how far they may be off the curve. Unless given, that is 0.0005 of the path’s size.</p><p><code>populate</code> takes a profile along a 2D path and a solid along a 3D one. The copy’s x follows the path. In 2D, y points to the left of the way. In 3D, y stays as near to <code>:up</code> as it can, <code>[0 1 0]</code> unless given. An open path has copies on both ends. <code>:radius 0.1</code> moves the copies that far off the path along their y. <code>:turn 2.4</code> turns each solid around the path by that much more than the one before, and <code>:turn-spread 0.5</code> by a random angle of up to that much either way: <code>(populate :spacing 0.05 :turn 2.4 :turn-spread 0.5 :radius 0.02 (card "leaf.png" :size 0.1) branch)</code>. Each copy costs a whole copy, at most 4,096, except in a straight row without overlap, which costs two.</p></section>
+</section>
 <section id="operations"><h2>Operations</h2>
 <p>An operation preserves the geometry type. It takes one or more solids and returns a solid, or one or more profiles and returns a profile.</p>
 <table aria-label="Operations"><thead><tr><th scope="col">Operation</th><th scope="col">Type</th><th scope="col">Effect</th></tr></thead><tbody>
@@ -88,7 +108,6 @@ section:last-child{margin-bottom:12px}
 <tr><th scope="row"><code>(scale 2 s)</code></th><td>Solid or profile</td><td>Uniform positive factor.</td></tr>
 <tr><th scope="row"><code>(union a b …)</code></th><td>Solid or profile</td><td>Inside any operand.</td></tr>
 <tr><th scope="row"><code>(intersection a b …)</code></th><td>Solid or profile</td><td>Inside every operand.</td></tr>
-<tr><th scope="row"><code>(intersection s (half-space :at [0 0 4] :normal [0 0 1]))</code></th><td>Solid or profile</td><td>Keep the side of a plane that <code>:normal</code> points to. In <code>difference</code>, remove it. A half-space goes only in these two. <code>:at</code> is a point on the plane, the origin unless given. Use <code>[x y]</code> for a profile.</td></tr>
 <tr><th scope="row"><code>(difference a b c)</code></th><td>Solid or profile</td><td>Remove both <code>b</code> and <code>c</code> from <code>a</code>.</td></tr>
 <tr><th scope="row"><code>(smooth-union 0.1 a b)</code></th><td>Solid or profile</td><td>Blend left to right. Width must be positive.</td></tr>
 <tr><th scope="row"><code>(offset 0.1 s)</code></th><td>Solid or profile</td><td>Positive expands, negative erodes.</td></tr>
@@ -98,33 +117,13 @@ section:last-child{margin-bottom:12px}
 <tr><th scope="row"><code>(mirror [1 0 0] s)</code></th><td>Solid or profile</td><td>Add the mirror image across the plane through the origin that faces along the vector. Use <code>[x y]</code> in 2D.</td></tr>
 <tr><th scope="row"><code>(elongate [1 0 0] s)</code></th><td>Solid or profile</td><td>Pull apart at the origin by these full lengths and fill the gap, without distorting the rest: <code>(elongate [1 0 0] (torus))</code> is a chain link. Textures smear along the stretched part.</td></tr>
 <tr><th scope="row"><code>(look-at [1 0 0] s)</code></th><td>Solid</td><td>Turn the front, which faces −Z, toward a direction, with Y kept up.</td></tr>
-<tr><th scope="row"><code>(populate :count 14 s path)</code></th><td>Solid or profile</td><td>Stand copies at equal distances along a path, each turned to it. <code>:spacing 0.8</code> instead of a count sets about how far apart. See Paths.</td></tr>
+<tr><th scope="row"><code>(populate :count 14 s path)</code></th><td>Solid or profile</td><td>Stand copies at equal distances along a path, each turned to it. <code>:spacing 0.8</code> instead of a count sets about how far apart. Along a 3D path, <code>:up</code>, <code>:turn</code> and <code>:turn-spread</code> say how each is turned. <code>:radius</code> moves them off the path. See Curves.</td></tr>
+<tr><th scope="row"><code>(scatter :count 900 s ground)</code></th><td>Solid</td><td>Stand copies at random places all over the surface of another solid, which is not drawn: <code>union</code> it too. Each has its y along the way the surface faces, or along <code>:up [0 1 0]</code> if given, and a random turn around it. <code>:steepest 0.6</code> leaves out places tilted by more than that angle from <code>:up</code>, or from Y. Another <code>:seed</code> gives other places. At most 4,096 solids, or two million cards.</td></tr>
 <tr><th scope="row"><code>(displace "hills.png" :height 20 :scale 200 s)</code></th><td>Solid</td><td>Push the surface out by a height map: black stays, white goes out by <code>:height</code>. The PNG lies over the XZ plane, seen from above, with +X right and +Z at its top. It is centred on the origin, <code>:scale</code> units wide, and repeats. Both are 1 unless given. For terrain use a flat box and a 16-bit image: 8 bits make terraces. The sides swell too, so cut a little inside the edges.</td></tr>
 <tr><th scope="row"><code>(paint m s)</code></th><td>Solid</td><td>Give the material <code>m</code> to what is not painted yet, so the inner paint wins.</td></tr>
 </tbody></table><p>Wherever a shape goes, a list of shapes can go too, such as the result of <code>for</code>. It becomes a hard union: <code>(paint m (for [i (range 5)] …))</code>. Boolean operations flatten lists into operands, in order. A list as the first of several operands of <code>difference</code> is one union, from which the rest is cut.</p>
 <p><code>ring</code> costs two copies however many there are, as long as each stays within its own slice of the circle. Otherwise it costs all of them, at most 4,096. <code>mirror</code> costs one copy when the shape stays on one side of the plane.</p>
 <p><code>array</code> folds space onto one copy, so a million copies cost what two do. Nest arrays for a grid: <code>(array :count 4 :axis [0 0 3] (array :count 4 :axis [2 0 0] s))</code>. The fraction of a count is dropped. <code>paint</code> takes a material, not a number. A hard operation keeps the material of the operand that owns the surface, so a painted cutter colours the cut it leaves. Cut a little past a face: a cut that ends exactly on one leaves a speckled film. <code>smooth-union</code> blends the two materials across the blend.</p></section>
-<section id="materials"><h2>Materials</h2>
-<p>A material says what a painted surface is made of. Make one with <code>material</code>, name it with <code>def</code>, and give it to <code>paint</code>.</p>
-<table aria-label="Materials"><thead><tr><th scope="col">Form</th><th scope="col">Meaning</th></tr></thead><tbody>
-<tr><th scope="row"><code>(material :color [1 0.7 0] :roughness 0.4 :metallic 0)</code></th><td>A material. Every argument has a default and is given by name.</td></tr>
-<tr><th scope="row"><code>:color [r g b]</code></th><td>Red, green and blue, each from 0 to 1. Default grey, <code>[0.8 0.8 0.8]</code>.</td></tr>
-<tr><th scope="row"><code>:color "wood.png"</code></th><td>A string is the path of a PNG image, from the folder of the <code>.slime</code> file. The image tiles, one unit wide and high unless <code>:scale</code> says otherwise.</td></tr>
-<tr><th scope="row"><code>:roughness 0.4</code></th><td>From 0, a mirror, to 1, matte. Default 0.5.</td></tr>
-<tr><th scope="row"><code>:metallic 1</code></th><td>From 0, not a metal, to 1, a metal. Default 0.</td></tr>
-<tr><th scope="row"><code>:scale 8</code></th><td>How many units wide and high the image is on the surface. Default 1.</td></tr>
-<tr><th scope="row"><code>(def gold (material :color [1 0.8 0.3] :metallic 1))</code></th><td>Name a material to use it in several places.</td></tr>
-<tr><th scope="row"><code>(paint gold (sphere))</code></th><td>Paint with it. The inner paint wins: <code>(paint a (union (paint b s) t))</code> leaves <code>s</code> in <code>b</code>.</td></tr>
-</tbody></table><p>What nothing paints gets the default material, which is <code>(material)</code>. A model can use 255 materials besides the default. Images are drawn at 1024 by 1024 pixels. The <b>SDF</b> and <b>Mesh</b> views and <code>--render out.png</code> draw them.</p></section>
-<section id="paths"><h2>Paths</h2>
-<p>A path is a list of points. Give it to <code>polygon</code>, <code>stroke</code>, <code>sweep</code> or <code>populate</code>. <code>path</code> makes one with curves, in 2D or 3D.</p>
-<table aria-label="Paths"><thead><tr><th scope="col">Form</th><th scope="col">Meaning</th></tr></thead><tbody>
-<tr><th scope="row"><code>(path [-1 0] (line [-1 3]) (arc [1 3] :r 1) (line [1 0]))</code></th><td>Starts at a point. Each piece goes on from where the last one ended. This is a round arch.</td></tr>
-<tr><th scope="row"><code>(line [1 0] [1 2])</code></th><td>Straight to each point in turn.</td></tr>
-<tr><th scope="row"><code>(arc [1 3] :r 2)</code></th><td>To a point, around a circle of this radius, the short way. In 2D only. A positive radius turns right on the way, a negative one left.</td></tr>
-<tr><th scope="row"><code>(arc [1 3] :through [0 4])</code></th><td>To a point by way of another. Works in 3D too.</td></tr>
-<tr><th scope="row"><code>(bezier [0 1] [1 1] [1 0])</code></th><td>A Bézier curve: one or two control points, then the end.</td></tr>
-</tbody></table><p>Curves are cut into short lines when the file is read, and every line costs time. <code>(path :tolerance 0.01 …)</code> sets how far they may be off the curve. Unless given, that is 0.0005 of the path’s size.</p><p><code>populate</code> takes a profile along a 2D path and a solid along a 3D one. The copy’s x follows the path. In 2D, y points to the left of the way. In 3D, y stays as near to <code>:up</code> as it can, <code>[0 1 0]</code> unless given. An open path has copies on both ends. Each copy costs a whole copy, at most 4,096, except in a straight row without overlap, which costs two.</p></section>
 <section id="conversions"><h2>Conversions</h2>
 <p>A conversion returns geometry of a different type from its input.</p>
 <table aria-label="Conversions"><thead><tr><th scope="col">Conversion</th><th scope="col">Input type</th><th scope="col">Output type</th><th scope="col">Effect</th></tr></thead><tbody>
@@ -135,5 +134,19 @@ section:last-child{margin-bottom:12px}
 <tr><th scope="row"><code>(sweep [[0 0 0] [2 0 0] [2 0 2]] p)</code></th><td>Profile</td><td>Solid</td><td>Along a path of points, with mitred corners and flat ends. The profile’s x starts out level. End at the first point to close the path; a closed path should lie flat.</td></tr>
 <tr><th scope="row"><code>(revolve p)</code></th><td>Profile</td><td>Solid</td><td>Spin around Y. The profile receives radius and height.</td></tr>
 </tbody></table><p><code>p</code> is an XY profile. To make a filled body of revolution, extend the profile slightly across the axis.</p></section>
+<section id="materials"><h2>Materials</h2>
+<p>A material says what a painted surface is made of. Make one with <code>material</code>, name it with <code>def</code>, and give it to <code>paint</code>.</p>
+<table aria-label="Materials"><thead><tr><th scope="col">Form</th><th scope="col">Meaning</th></tr></thead><tbody>
+<tr><th scope="row"><code>(material :color [1 0.7 0] :roughness 0.4 :metallic 0)</code></th><td>A material. Every argument has a default and is given by name.</td></tr>
+<tr><th scope="row"><code>:color [r g b]</code></th><td>Red, green and blue, each from 0 to 1. Default grey, <code>[0.8 0.8 0.8]</code>.</td></tr>
+<tr><th scope="row"><code>:color "wood.png"</code></th><td>A string is the path of a PNG image, from the folder of the <code>.slime</code> file. The image tiles, one unit wide and high unless <code>:scale</code> says otherwise.</td></tr>
+<tr><th scope="row"><code>:roughness 0.4</code></th><td>From 0, a mirror, to 1, matte. Default 0.5.</td></tr>
+<tr><th scope="row"><code>:metallic 1</code></th><td>From 0, not a metal, to 1, a metal. Default 0.</td></tr>
+<tr><th scope="row"><code>:emission [1 0.9 0.6]</code></th><td>Light that the surface gives off by itself, red, green and blue from 0 to 1, for a lamp or a screen. It does not light other shapes. Default <code>[0 0 0]</code>.</td></tr>
+<tr><th scope="row"><code>:scale 8</code></th><td>How many units wide and high the image is on the surface. Default 1.</td></tr>
+<tr><th scope="row"><code>:mapping "triplanar"</code></th><td>Lay the image straight through the world along X, Y and Z, mixed by the way the surface faces. Use it for rock and ground, where the usual mapping swirls around a <code>sphere</code> or smears. The image stays put when the shape moves or grows, so leave it out for parts that move and for wood grain.</td></tr>
+<tr><th scope="row"><code>(def gold (material :color [1 0.8 0.3] :metallic 1))</code></th><td>Name a material to use it in several places.</td></tr>
+<tr><th scope="row"><code>(paint gold (sphere))</code></th><td>Paint with it. The inner paint wins: <code>(paint a (union (paint b s) t))</code> leaves <code>s</code> in <code>b</code>.</td></tr>
+</tbody></table><p>What nothing paints gets the default material, which is <code>(material)</code>. A model can use 255 materials besides the default. Images are drawn at 1024 by 1024 pixels. The <b>SDF</b> and <b>Mesh</b> views and <code>--render out.png</code> draw them.</p></section>
 </div>
 </main></body></html>

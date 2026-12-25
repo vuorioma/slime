@@ -1,0 +1,32 @@
+; A spiral staircase: tread i is turned and raised i times, and the handrail is a
+; helix through the tops of the balusters.
+(def iron (material :color [0.06 0.06 0.065] :roughness 0.4 :metallic 0.8))
+(def oak (material :color "textures/oak.png" :roughness 0.6 :scale 1))
+(def brass (material :color [0.88 0.68 0.3] :roughness 0.25 :metallic 1))
+
+(defn tread [step]
+  (extrude 0.05 :axis [0 1 0]
+    (offset 0.02 (polygon [[0.04 -0.05] [1 (* -0.58 step)] [1.04 0] [1 (* 0.58 step)] [0.04 0.05]]))))
+
+; A point of a helix, i steps up.
+(defn on-helix [r i step rise lift]
+  [(* r (cos (* i step))) (+ (* i rise) lift) (* r (sin (* i step)))])
+
+(defn staircase [(steps 18) (rise 0.15) (turns 1.1)]
+  (let [step (/ (* tau turns) steps) tall (* steps rise)]
+    (translate [0 (- -0.3 (/ tall 2)) 0]
+      (union
+        (paint iron
+          (union
+            (cylinder :r 0.07 :from [0 0 0] :to [0 (+ tall 0.65) 0])
+            (translate [0 -0.03 0] (cylinder :r 1.2 :h 0.06))
+            (for [i (range steps)]
+              (cylinder :r 0.012 :from (on-helix 0.96 i step rise 0.13) :to (on-helix 0.96 i step rise 0.72)))))
+        (paint oak
+          (for [i (range steps)]
+            ; a turn about y goes from +x toward -z, so its sign is flipped
+            (translate [0 (+ (* i rise) 0.12) 0] (rotate [0 (- (* i step)) 0] (tread step)))))
+        (paint brass
+          (union
+            (sweep (for [i (range (- (* 3 steps) 2))] (on-helix 0.96 (/ i 3) step rise 0.73)) (circle :r 0.028))
+            (translate [0 (+ tall 0.7) 0] (sphere :r 0.11))))))))

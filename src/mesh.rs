@@ -1,5 +1,6 @@
 //! Turns a grid of distances into triangles, and writes them as glTF.
 
+use crate::progress::Progress;
 use crate::skin::{heaviest, Skin, Textures};
 
 /// A box of evenly spaced sample points. Sample (i, j, k) is at
@@ -253,7 +254,10 @@ pub type Crossings<'a> = &'a mut dyn FnMut(&[[f32; 4]], f32) -> Result<Vec<[f32;
 /// surface at the cell's crossings meet, which is on an edge or a corner of
 /// the model if the cell holds one. That mesh has no normals yet: it is for
 /// `simplify::finish`.
+///
+/// `progress` hears of the steps, and may stop them with an error.
 pub fn near_surface(
+    progress: &Progress,
     grid: &Grid,
     mut measure: impl FnMut(&[[f32; 3]], f32, u32) -> Result<Vec<f32>, String>,
     crossings: Option<Crossings>,
@@ -278,6 +282,7 @@ pub fn near_surface(
             }
         }
     }
+    progress.step("finding the surface", 0.0, 0.02)?;
     loop {
         // Keep the cubes that the surface may pass through.
         let half = grid.cell * size as f32 / 2.0;
@@ -325,6 +330,7 @@ pub fn near_surface(
         ));
     }
     let origins: Vec<[f32; 3]> = cubes.iter().map(|at| place(*at)).collect();
+    progress.step("sampling", 0.02, 0.1)?;
     let distances = measure(&origins, grid.cell, side as u32)?;
     let sample = |block: usize, at: [usize; 3]| {
         distances[block * per + at[0] + side * (at[1] + side * at[2])]
@@ -362,6 +368,7 @@ pub fn near_surface(
                 [x, y, z, (*axis + 4 * *inside as usize) as f32]
             })
             .collect();
+        progress.step("finding edges", 0.1, 0.2)?;
         let found = crossings(&asked, grid.cell)?;
         for ((here, axis, _), found) in crossed.iter().zip(found) {
             hermite.insert((key(*here), *axis), found);
@@ -369,8 +376,12 @@ pub fn near_surface(
     }
 
     // One vertex for each cell that the surface passes through.
+    progress.step("making triangles", 0.2, 0.4)?;
     let mut vertex_of = std::collections::HashMap::new();
     for (b, first) in cubes.iter().enumerate() {
+        if b % 1024 == 0 {
+            progress.reached(b as f32 / cubes.len() as f32)?;
+        }
         for n in 0..within {
             let [i, j, k] = local(n);
             let corner = |n: usize| [i + (n & 1), j + (n >> 1 & 1), k + (n >> 2)];
@@ -659,7 +670,13 @@ pub fn scene(pieces: &[Piece], name: &str, skin: Option<&Skin>) -> Result<Vec<u8
         ));
         let start = data.len();
         // A triangle without area has no normal. glTF wants one anyway.
-        let normal = |n: &[f32; 3]| if *n == [0.0; 3] { [0.0, 1.0, 0.0] } else { mirror(n) };
+        let normal = |n: &[f32; 3]| {
+            if *n == [0.0; 3] {
+                [0.0, 1.0, 0.0]
+            } else {
+                mirror(n)
+            }
+        };
         for x in mesh.normals.iter().flat_map(normal) {
             data.extend(x.to_le_bytes());
         }
@@ -754,7 +771,11 @@ pub fn scene(pieces: &[Piece], name: &str, skin: Option<&Skin>) -> Result<Vec<u8
     if let Some(skin) = skin {
         let mut images = Vec::new();
         let files: Vec<&Vec<u8>> = match &skin.textures {
-            Textures::Baked { colour, finish } => vec![colour, finish],
+            Textures::Baked {
+                colour,
+                finish,
+                emission,
+            } => [colour, finish].into_iter().chain(emission).collect(),
             Textures::Tiled { open, images, .. } => std::iter::once(open).chain(images).collect(),
         };
         for file in files {
@@ -778,17 +799,26 @@ pub fn scene(pieces: &[Piece], name: &str, skin: Option<&Skin>) -> Result<Vec<u8
             })
             .collect();
         let materials = match &skin.textures {
-            Textures::Baked { .. } => format!(
+            Textures::Baked { emission, .. } => format!(
                 concat!(
                     r#"{{"name":"{}","pbrMetallicRoughness":{{"#,
                     r#""baseColorTexture":{{"index":0,"texCoord":1}},"#,
-                    r#""metallicRoughnessTexture":{{"index":1,"texCoord":1}}}}}}"#
+                    r#""metallicRoughnessTexture":{{"index":1,"texCoord":1}}}}{}}}"#
                 ),
-                name
+                name,
+                emission.as_ref().map_or("", |_| concat!(
+                    r#","emissiveFactor":[1,1,1],"#,
+                    r#""emissiveTexture":{"index":2,"texCoord":1}"#
+                ))
             ),
             Textures::Tiled { looks, .. } => {
                 let looks = looks.iter().map(|look| {
                     let [r, g, b] = look.colour;
+                    let mut emission = String::new();
+                    if look.emission != [0.0; 3] {
+                        let [r, g, b] = look.emission;
+                        emission = format!(r#""emissiveFactor":[{r},{g},{b}],"#);
+                    }
                     // The occlusion is the first texture.
                     let image = look.image.map_or(String::new(), |image| {
                         let scale = 1.0 / look.scale;
@@ -806,10 +836,18 @@ pub fn scene(pieces: &[Piece], name: &str, skin: Option<&Skin>) -> Result<Vec<u8
                         concat!(
                             r#"{{"name":"{}-{}","pbrMetallicRoughness":{{{}"#,
                             r#""baseColorFactor":[{},{},{},1],"#,
-                            r#""roughnessFactor":{},"metallicFactor":{}}},"#,
+                            r#""roughnessFactor":{},"metallicFactor":{}}},{}"#,
                             r#""occlusionTexture":{{"index":0,"texCoord":1}}}}"#
                         ),
-                        name, look.material, image, r, g, b, look.roughness, look.metallic
+                        name,
+                        look.material,
+                        image,
+                        r,
+                        g,
+                        b,
+                        look.roughness,
+                        look.metallic,
+                        emission
                     )
                 });
                 looks.collect::<Vec<_>>().join(",")
@@ -922,6 +960,7 @@ mod tests {
             textures: Textures::Baked {
                 colour: vec![1, 2, 3],
                 finish: vec![4, 5],
+                emission: Some(vec![6]),
             },
         };
         let piece = Piece {
@@ -940,8 +979,15 @@ mod tests {
             text.contains(r#""baseColorTexture":{"index":0,"texCoord":1}"#),
             "{text}"
         );
-        // The two images are at the end, each from a multiple of four.
-        assert_eq!(file[file.len() - 8..], [1, 2, 3, 0, 4, 5, 0, 0]);
+        assert!(
+            text.contains(r#""emissiveTexture":{"index":2,"texCoord":1}"#),
+            "{text}"
+        );
+        // The three images are at the end, each from a multiple of four.
+        assert_eq!(
+            file[file.len() - 12..],
+            [1, 2, 3, 0, 4, 5, 0, 0, 6, 0, 0, 0]
+        );
     }
 
     #[test]
@@ -959,6 +1005,7 @@ mod tests {
             roughness: 0.5,
             metallic: 0.0,
             scale: 4.0,
+            emission: [0.5, 0.25, 0.0],
         };
         let skin = Skin {
             size: [1, 1],
@@ -982,6 +1029,7 @@ mod tests {
             r#""extensionsUsed":["KHR_texture_transform"]"#,
             r#""baseColorTexture":{"index":1,"texCoord":0,"extensions":{"KHR_texture_transform":{"scale":[0.25,0.25]}}}"#,
             r#""occlusionTexture":{"index":0,"texCoord":1}"#,
+            r#""emissiveFactor":[0.5,0.25,0]"#,
             r#""textures":[{"sampler":0,"source":0},{"sampler":1,"source":1}]"#,
         ] {
             assert!(text.contains(part), "{part} in {text}");
@@ -1053,6 +1101,7 @@ mod tests {
         let dense = surface_nets(&grid, &distances);
         let mut sampled = 0;
         let sparse = near_surface(
+            &Progress::default(),
             &grid,
             |origins, spacing, side| {
                 let mut out = Vec::new();
@@ -1148,7 +1197,8 @@ mod tests {
             }
             Ok(out)
         };
-        let mesh = near_surface(&grid, measure, Some(&mut crossings)).unwrap();
+        let progress = Progress::default();
+        let mesh = near_surface(&progress, &grid, measure, Some(&mut crossings)).unwrap();
         let eps = 0.02 * grid.cell;
         // Away from the ball, which rounds the wedge off.
         let flat = |p: &[f32; 3]| ball(*p) < -3.0 * grid.cell;

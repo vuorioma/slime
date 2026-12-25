@@ -16,7 +16,15 @@ fn validate_shader() {
         with(field::PROBE),
         with(field::OPEN),
         super::shader(true).to_owned(),
+        tracer(false, true, false).to_owned(),
+        tracer(true, true, false).to_owned(),
+        tracer(false, false, true).to_owned(),
+        tracer(true, true, true).to_owned(),
+        with(cards::CARDS),
+        with(boxes::BOXES),
         mesh_shader(),
+        shadow::shader(false),
+        shadow::shader(true),
         sky::shiny_shader(),
         sky::matte_shader(),
     ] {
@@ -274,6 +282,9 @@ fn texture_coordinates_follow_the_primitives() {
         ("(extrude 2 (rectangle :size [2 1]))", [0.4, 0.5, 0.0], [0.0, 1.6]),
         // A polygon's from its last vertex.
         ("(extrude 2 (polygon [[1 -1] [1 1] [-1 1] [-1 -1]]))", [1.0, 0.5, 0.0], [0.0, 3.5]),
+        // Along an arc, to its top and then its end.
+        ("(extrude 2 (polygon (path [-1 0] (arc [1 0] :r 1))))", [0.0, 1.0, 0.0], [0.0, 2.0 + quarter]),
+        ("(extrude 2 (stroke :width 0.5 (path [-1 0] (arc [1 0] :r 1) (line [1 -2]))))", [1.25, -1.0, 0.0], [0.0, 2.0 * quarter + 1.0]),
         // A ring: u around the axis at the tube's middle, v around the tube.
         ("(revolve (translate [2 0] (circle :r 0.5)))", [2.5, 0.0, 0.0], [quarter * 2.0, 0.0]),
         ("(revolve (translate [2 0] (circle :r 0.5)))", [0.0, 0.5, -2.0], [0.0, quarter * 0.5]),
@@ -392,6 +403,7 @@ fn sampling_near_the_surface_meshes_the_examples_alike() {
         let dense = crate::mesh::surface_nets(&grid, &distances);
         let mut sampled = 0;
         let sparse = crate::mesh::near_surface(
+            &field.progress,
             &grid,
             |origins, spacing, side| {
                 sampled += origins.len() * (side * side * side) as usize;
@@ -484,6 +496,7 @@ fn a_turned_box_has_its_vertices_on_its_faces() {
     let mut crossings =
         |edges: &[[f32; 4]], cell: f32| field.crossings(&device, &queue, &program, edges, cell);
     let mesh = crate::mesh::near_surface(
+        &field.progress,
         &grid,
         |origins, spacing, side| field.blocks(&device, &queue, &program, origins, spacing, side),
         Some(&mut crossings),
@@ -536,7 +549,7 @@ fn a_turned_box_has_its_vertices_on_its_faces() {
         })
         .collect();
     let about = field.surfaces(&device, &queue, &program, &middles).unwrap();
-    crate::simplify::finish(&mut mesh, &about, grid.cell);
+    crate::simplify::finish(&field.progress, &mut mesh, &about, grid.cell).unwrap();
     let (off_after, cut_after, vertices, triangles) = count(&mesh);
     println!("finished: {off_after} of {vertices} vertices off the faces, {cut_after} of {triangles} triangles cut a corner");
     assert!(
@@ -618,6 +631,50 @@ impl Probe {
     fn measure(&self, body: &str) -> Vec<f32> {
         let program = crate::slime::encode(&format!("(defn myshape [] {body})"));
         self.distances(&program.unwrap_or_else(|e| panic!("{body}: {e}")))
+    }
+}
+
+// Construction measures solids with the same interpreter written in Rust.
+#[test]
+#[ignore = "requires a GPU"]
+fn the_cpu_measures_what_the_shader_does() {
+    let probe = Probe::new(4.0);
+    let compare = |name: &str, program: &Program| {
+        let cpu = crate::slime::measure::distances(program, &probe.points);
+        for ((p, gpu), cpu) in probe.points.iter().zip(probe.distances(program)).zip(cpu) {
+            let near = 2e-4 * (1.0 + gpu.abs());
+            assert!((gpu - cpu).abs() < near, "{name} at {p:?}: {gpu}, {cpu}");
+        }
+    };
+    for body in [
+        "(translate [1 0.5 0] (rotate [0.3 0.7 1.1] (scale 1.4 (box :size [1 2 0.5]))))",
+        "(union (sphere) (translate [2 0 0] (cylinder)) (translate [-2 0 0] (cone :top 0.2)) (torus :r 2.5))",
+        "(smooth-union 0.6 (box) (translate [0.8 0.6 0] (sphere :r 0.7)))",
+        "(difference (shell 0.1 (sphere :r 2)) (translate [1 1 0] (offset 0.2 (box))))",
+        "(intersection (capsule :r 1 :h 4) (elongate [1 0 2] (sphere :r 1)))",
+        "(extrude 2 :taper 0.4 (polygon [[-1 -1] [1 -1] [1.5 0.5] [0 0] [-1 1]]))",
+        "(extrude 1 (polygon (path [0 2] (arc [0 -2] :r 2) (arc [0 2] :r -3))))",
+        "(extrude 1 (stroke :width 0.3 (path [-2 0] (arc [0 0] :r 1) (line [2 1]))))",
+        "(revolve (translate [1.5 0] (rectangle :size [0.5 1])))",
+        "(sweep [[-2 0 0] [0 1 0] [1 1 2]] (rectangle :size [0.6 0.3]))",
+        "(sweep [[-2 0 -2] [2 0 -2] [0 1 2] [-2 0 -2]] (circle :r 0.3))",
+        "(array :count 4 :axis [1.5 0 0] (translate [-2 0.2 0] (sphere :r 0.6)))",
+        "(ring 7 (translate [2 0 0.3] (box :size [1 0.4 0.5])))",
+        "(extrude 1 (ring 5 (translate [2 0] (circle :r 0.5))))",
+        "(mirror [1 0 0] (translate [2 0 0] (rotate [0 0 0.4] (box))))",
+        "(union (for [i (range 40)] (translate [(- (* 0.2 i) 4) (sin i) (cos i)] (box :size 0.3))))",
+    ] {
+        let program = crate::slime::encode(&format!("(defn myshape [] {body})"));
+        compare(body, &program.unwrap_or_else(|e| panic!("{body}: {e}")));
+    }
+    let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+    for body in [
+        "(displace \"textures/hills.png\" :height 1.3 :scale 4 (box :size [3.99 0.1 3.99]))",
+        "(smooth-union 0.3 (sphere) (displace \"textures/hills.png\" :height 0.5 :scale 4 (box :size [5 0.5 5])))",
+    ] {
+        let source = format!("(defn myshape [] {body})");
+        let program = crate::slime::encode_with(&source, "myshape", &[], &examples);
+        compare(body, &program.unwrap_or_else(|e| panic!("{body}: {e}")));
     }
 }
 
@@ -751,6 +808,50 @@ fn new_shapes_measure_as_what_they_stand_for() {
     }
 }
 
+// Arcs measure as circles do, also on the lines through their ends and
+// middles, where a wrong side would tear the surface.
+#[test]
+#[ignore = "requires a GPU"]
+fn arcs_measure_as_circles_and_as_many_lines() {
+    let mut probe = Probe::new(4.0);
+    for (i, p) in probe.points.iter_mut().enumerate() {
+        p[2] = 0.0;
+        if i % 3 == 0 {
+            *p = p.map(|x| (x * 4.0).round() / 4.0);
+        }
+    }
+    let disc = "(circle :r 1.5)";
+    let half = "(union (stroke :width 0.5 (path [-1.5 0] (arc [1.5 0] :r 1.5))))";
+    let pie = "(polygon (path [0 0] (line [0 2]) (arc [2 0] :r 2) (line [0 0])))";
+    for (arcs, same) in [
+        ("(polygon (path [-1.5 0] (arc [1.5 0] :r 1.5) (arc [-1.5 0] :r 1.5)))", disc),
+        ("(polygon (path [0 1.5] (arc [0 -1.5] :r -1.5) (arc [0 1.5] :r -1.5)))", disc),
+        ("(polygon (path [0.9 1.2] (arc [0.9 -1.2] :through [-1.5 0]) (arc [0.9 1.2] :r -1.5)))", disc),
+        // A line of this width with round ends.
+        (half, "(polygon (path [-1.75 0] (arc [1.75 0] :r 1.75) (arc [1.25 0] :r 0.25) (arc [-1.25 0] :r -1.25) (arc [-1.75 0] :r 0.25)))"),
+        (pie, "(polygon (for [p (path :tolerance 1e-5 [0 0] (line [0 2]) (arc [2 0] :r 2))] p))"),
+        // Cut out of a square, around the other way, and flat.
+        (
+            "(polygon (path [-1 -1] (line [1 -1]) (arc [1 1] :r 1) (line [-1 1]) (arc [-1 -1] :r -4)))",
+            "(polygon (for [p (path :tolerance 1e-5 [-1 -1] (line [1 -1]) (arc [1 1] :r 1) (line [-1 1]) (arc [-1 -1] :r -4))] p))",
+        ),
+        (
+            "(polygon (path :tolerance 1e-4 [-2 0] (bezier [-2 3] [2 3] [2 0]) (bezier [1 -3] [-1 2] [-2 0])))",
+            "(polygon (for [p (path :tolerance 3e-5 [-2 0] (bezier [-2 3] [2 3] [2 0]) (bezier [1 -3] [-1 2] [-2 0]))] p))",
+        ),
+        (
+            "(stroke :width 0.3 (path :tolerance 1e-4 [-2 0] (bezier [-2 3] [2 -3] [2 1])))",
+            "(stroke :width 0.3 (for [p (path :tolerance 3e-5 [-2 0] (bezier [-2 3] [2 -3] [2 1]))] p))",
+        ),
+    ] {
+        let measured = |profile: &str| probe.measure(&format!("(extrude 20 {profile})"));
+        let (a, b) = (measured(arcs), measured(same));
+        for ((a, b), p) in a.iter().zip(&b).zip(&probe.points) {
+            assert!((a - b).abs() < 5e-4, "{arcs} at {p:?}: {a}, not {b}");
+        }
+    }
+}
+
 // The corners of a sweep are mitres, so a frame around a square is a box
 // without its middle. The distance may be too short near a corner, never too
 // long, and the surface is exact.
@@ -773,33 +874,6 @@ fn a_sweep_meets_itself_in_mitres() {
         inside += (*a < 0.0) as u32;
     }
     assert!(inside > 100);
-}
-
-// A half-space becomes a box, whose other faces must stay out of the shape.
-#[test]
-#[ignore = "requires a GPU"]
-fn a_half_space_cuts_as_a_huge_box_does() {
-    let probe = Probe::new(4.0);
-    let shape = "(translate [0.5 0 0.2] (rotate [0.3 0.5 0] (box :size [3 4 5])))";
-    // The third is the angle that turns y to the normal.
-    for (normal, at, turn) in [
-        ("[0 0 -1]", "[0 0 0.5]", "[-1.5707964 0 0]"),
-        ("[0 1 0]", "[0 -1 0]", "[0 0 0]"),
-        ("[3 4 0]", "[0.3 0.4 0]", "[0 0 -0.6435011]"),
-    ] {
-        for name in ["intersection", "difference"] {
-            let cut = probe.measure(&format!(
-                "({name} {shape} (half-space :at {at} :normal {normal}))"
-            ));
-            let huge = probe.measure(&format!(
-                "({name} {shape} (translate {at} (rotate {turn} (translate [0 50 0] (box :size 100)))))"
-            ));
-            for ((a, b), p) in cut.iter().zip(&huge).zip(&probe.points) {
-                let wrong = (*a < 0.0) != (*b < 0.0) && b.abs() > 1e-4;
-                assert!(!wrong, "{name} {normal} at {p:?}: {a}, not {b}");
-            }
-        }
-    }
 }
 
 // The walls of a taper slant, so its distance is too short, but never too

@@ -1,0 +1,62 @@
+; 52 white keys from an array. The black keys repeat every octave, in twos and threes.
+(def lacquer (material :color [0.015 0.015 0.02] :roughness 0.08))
+(def ivory (material :color [0.95 0.93 0.88] :roughness 0.3))
+(def brass (material :color [0.88 0.68 0.3] :roughness 0.2 :metallic 1))
+(def felt (material :color [0.45 0.03 0.05] :roughness 0.95))
+(def paper (material :color [0.95 0.94 0.9] :roughness 0.8))
+
+(def key 0.056)
+
+(defn slab [size at] (translate at (offset 0.012 (box :size (- size 0.024)))))
+
+(defn keys [octaves]
+  (translate [(* -3.5 key octaves) 0 0]
+    (union
+      (paint ivory
+        (array :count (* 7 octaves) :axis [key 0 0]
+          (translate [(/ key 2) 0 0] (box :size [(- key 0.004) 0.05 0.34]))))
+      (paint lacquer
+        (array :count octaves :axis [(* 7 key) 0 0]
+          (for [k [1 2 4 5 6]]
+            (translate [(* k key) 0.035 0.06] (box :size [0.03 0.05 0.22]))))))))
+
+(defn sheet []
+  (union
+    (paint paper (box :size [0.42 0.56 0.012]))
+    (paint lacquer
+      (for [line (range 5)]
+        (translate [0 (- (* 0.1 line) 0.2) -0.007]
+          (union
+            (array :count 5 :axis [0 0.012 0] (translate [0 -0.024 0] (box :size [0.36 0.002 0.002])))
+            (for [n (range 9)]
+              (translate [(- (* 0.04 n) 0.16) (* 0.006 (randn -4 4 [line n])) 0] (sphere :r 0.007)))))))))
+
+(defn piano [(octaves 7)]
+  (let [wide (+ (* 7 key octaves) 0.24)]
+    (translate [0 -0.1 0.2]
+      (union
+        (paint lacquer
+          (union
+            (slab [wide 2 0.4] [0 0.05 0.35])
+            (slab [(+ wide 0.08) 0.06 0.5] [0 1.08 0.33])
+            (slab [wide 0.12 0.6] [0 -0.1 -0.05])
+            (mirror [1 0 0]
+              (union
+                (slab [0.1 0.34 0.56] [(- (/ wide 2) 0.05) 0.02 -0.05])
+                (slab [0.1 0.9 0.1] [(- (/ wide 2) 0.1) -0.55 -0.26])
+                (slab [0.12 0.08 0.66] [(- (/ wide 2) 0.1) -0.97 -0.04])))
+            (translate [0 0.5 0.08] (rotate [0.2 0 0] (box :size [1.3 0.04 0.12])))))
+        (translate [0 0 -0.12] (keys octaves))
+        (paint felt (translate [0 0.01 0.055] (box :size [(* 7 key octaves) 0.05 0.02])))
+        (translate [0 0.8 0.08] (rotate [0.15 0 0] (mirror [1 0 0] (translate [0.23 0 0] (sheet)))))
+        (paint brass
+          (translate [0 -0.92 0.05]
+            (for [x [-0.14 0 0.14]] (translate [x 0 0] (elongate [0 0 0.2] (sphere :r 0.035))))))
+        ; the stool
+        (translate [0 -0.5 -0.95]
+          (union
+            (paint felt (offset 0.05 (box :size [0.8 0.04 0.3])))
+            (paint lacquer
+              (union
+                (translate [0 -0.09 0] (box :size [0.86 0.08 0.36]))
+                (mirror [1 0 0] (mirror [0 0 1] (cone :r 0.02 :top 0.035 :from [0.38 -0.5 0.14] :to [0.38 -0.1 0.14])))))))))))

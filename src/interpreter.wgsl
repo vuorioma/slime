@@ -4,6 +4,7 @@
 // distance, and also finds where on its primitive the nearest surface is.
 // Lines marked displace are only there for a model with a DISPLACE, which also
 // gets the functions in displace.wgsl.
+// src/slime/measure.rs is distance_within in Rust: change both together.
 //
 // Beside each distance, surface_within keeps a place of three numbers:
 //   solid    u and v, the texture coordinates, in units of length.
@@ -108,9 +109,14 @@ fn surface_within(world: vec3f, limit: f32) -> Surface { // uv
                 paints[sd] = NO_PAINT; // uv
                 sd++;
             }
-            case 17u: { // POLYGON followed by vertex records (18)
-                distances[sd] = polygon(p.xy, pc + 1u, inst.y);
-                places[sd] = vec3f(polygon_walk(p.xy, pc + 1u, inst.y), 0.0, 0.0); // uv
+            case 17u: { // POLYGON: count, 1 with arcs. Then the vertex records (18).
+                if inst.z == 1u {
+                    distances[sd] = polygon_bent(p.xy, pc + 1u, inst.y);
+                    places[sd] = vec3f(polygon_walk_bent(p.xy, pc + 1u, inst.y), 0.0, 0.0); // uv
+                } else {
+                    distances[sd] = polygon(p.xy, pc + 1u, inst.y);
+                    places[sd] = vec3f(polygon_walk(p.xy, pc + 1u, inst.y), 0.0, 0.0); // uv
+                }
                 paints[sd] = NO_PAINT; // uv
                 sd++;
                 pc += inst.y;
@@ -193,8 +199,13 @@ fn surface_within(world: vec3f, limit: f32) -> Surface { // uv
                 stretched = clamp(p.y, -args.y, args.y); // uv
                 p -= clamp(p, -args, args);
             }
-            case 34u: { // STROKE: count, half width. Then the vertex records.
-                let line = stroke(p.xy, pc + 1u, inst.y);
+            case 34u: { // STROKE: count, half width, 1 with arcs. Then the vertex records.
+                var line: vec2f;
+                if inst.w == 1u {
+                    line = stroke_bent(p.xy, pc + 1u, inst.y);
+                } else {
+                    line = stroke(p.xy, pc + 1u, inst.y);
+                }
                 distances[sd] = line.x - args.y;
                 places[sd] = vec3f(line.y, 0.0, 0.0); // uv
                 paints[sd] = NO_PAINT; // uv

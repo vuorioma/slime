@@ -1,0 +1,73 @@
+; A chess position written as a table: a row for every piece, with its square.
+(def light (material :color [0.85 0.75 0.58] :roughness 0.3))
+(def dark (material :color [0.13 0.08 0.06] :roughness 0.3))
+(def frame (material :color "textures/walnut.png" :roughness 0.4 :scale 4))
+
+; Every piece starts from the same turned foot.
+(defn foot []
+  (revolve
+    (polygon [[-0.01 0] [0.36 0] [0.36 0.08] [0.3 0.14] [0.31 0.2] [0.2 0.28] [0.13 0.4] [-0.01 0.4]])))
+
+(defn stem [h r]
+  (union (foot) (cone :r 0.17 :top r :from [0 0.25 0] :to [0 h 0])
+    (translate [0 h 0] (cylinder :r (+ r 0.09) :h 0.06))))
+
+(defn pawn [] (union (stem 0.62 0.09) (translate [0 0.78 0] (sphere :r 0.18))))
+
+(defn rook []
+  (union (stem 0.75 0.17)
+    (translate [0 0.93 0]
+      (difference
+        (cylinder :r 0.26 :h 0.32)
+        (translate [0 0.15 0] (cylinder :r 0.17 :h 0.3))
+        (translate [0 0.15 0] (ring 6 (translate [0.25 0 0] (box :size [0.2 0.2 0.09]))))))))
+
+(defn bishop []
+  (union (stem 0.95 0.1)
+    (difference
+      (union
+        (translate [0 1.15 0] (sphere :r 0.19))
+        (cone :r 0.175 :top 0.03 :from [0 1.22 0] :to [0 1.45 0])
+        (translate [0 1.48 0] (sphere :r 0.05)))
+      (translate [0.12 1.3 0] (rotate [0 0 -0.6] (box :size [0.04 0.3 0.5]))))))
+
+(defn knight []
+  (union (foot)
+    (translate [0 0.35 0]
+      (extrude 0.22
+        (offset 0.03
+          (polygon [[-0.2 0] [0.2 0] [0.2 0.35] [0.12 0.65] [-0.02 0.75] [-0.06 0.85] [-0.1 0.72] [-0.34 0.48] [-0.3 0.38] [-0.08 0.42]]))))))
+
+(defn queen []
+  (union (stem 1.2 0.1) (cone :r 0.12 :top 0.25 :from [0 1.2 0] :to [0 1.5 0])
+    (translate [0 1.5 0] (ring 8 (translate [0.21 0 0] (sphere :r 0.05))))
+    (translate [0 1.55 0] (sphere :r 0.1))))
+
+(defn king []
+  (union (stem 1.3 0.11) (cone :r 0.13 :top 0.24 :from [0 1.3 0] :to [0 1.6 0])
+    (translate [0 1.8 0] (union (box :size [0.08 0.4 0.08]) (box :size [0.26 0.08 0.08])))))
+
+(def pieces [(pawn) (rook) (knight) (bishop) (queen) (king)])
+
+; Which piece, and its square: column and row, counted from 0.
+(def white-men [[1 0 0] [5 6 0] [1 5 0] [0 5 1] [0 6 1] [0 7 1] [0 0 1] [0 4 3] [3 2 3] [2 5 2] [4 7 4]])
+(def black-men [[1 0 7] [5 4 7] [1 7 7] [4 3 7] [0 0 6] [0 1 6] [0 5 6] [0 6 5] [0 4 4] [2 2 5] [3 2 4]])
+
+(defn men [rows turn]
+  (for [[piece x z] rows]
+    (translate [(- x 3.5) 0 (- z 3.5)] (rotate [0 turn 0] (nth pieces piece)))))
+
+(defn squares []
+  (array :count 4 :axis [2 0 0]
+    (array :count 4 :axis [0 0 2]
+      (translate [-3.5 -0.05 -3.5]
+        (union (box :size [1 0.1 1]) (translate [1 0 1] (box :size [1 0.1 1])))))))
+
+(defn chess [(tilt 0.6)]
+  (rotate [(- tilt) 0 0] (scale 0.36
+    (union
+      (paint dark (squares))
+      (paint light (translate [0 -0.05 0] (box :size [7.99 0.098 7.99])))
+      (paint frame (translate [0 -0.15 0] (offset 0.05 (box :size [8.7 0.15 8.7]))))
+      (paint light (men white-men (/ pi 2)))
+      (paint dark (men black-men (/ pi -2)))))))

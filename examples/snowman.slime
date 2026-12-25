@@ -1,0 +1,49 @@
+; Everything built around one list of balls: buttons, scarf and hat find their place
+; from it.
+(def snow (material :color [0.9 0.93 0.97] :roughness 0.85))
+(def coal (material :color [0.03 0.03 0.035] :roughness 0.7))
+(def carrot (material :color [0.95 0.4 0.05] :roughness 0.6))
+(def wood (material :color [0.25 0.15 0.08] :roughness 0.9))
+(def red (material :color [0.7 0.05 0.05] :roughness 0.9))
+(def white (material :color [0.93 0.9 0.85] :roughness 0.9))
+
+; A twig forks twice, each time with shorter pieces.
+(defn twig [n]
+  (union
+    (cone :r (* 0.017 (+ n 1)) :top (* 0.017 n) :from [0 0 0] :to [0 0.42 0])
+    (if (> n 1)
+      (for [turn [-0.55 0.35]]
+        (translate [0 0.4 0] (rotate [0.2 0 turn] (scale 0.7 (twig (- n 1)))))))))
+
+(defn stripes [bands r tube]
+  (for [i (range bands)]
+    (paint (if (= (mod i 2) 0) red white)
+      (translate [0 (* 1.3 tube i) 0] (torus :r (- r (* 0.016 i i)) :tube tube)))))
+
+(defn snowman [(tilt 0.08)]
+  (translate [0 -0.75 0]
+    (union
+      (paint snow
+        (smooth-union 0.1
+          (translate [0 -0.8 0] (cylinder :r 1.5 :h 0.15))
+          (translate [0 -0.2 0] (sphere :r 0.75))
+          (translate [0 0.75 0] (sphere :r 0.54))))
+      (paint coal (for [y [0.45 0.7 0.95]] (translate [0 y (- -0.03 (sqrt (- 0.292 (* (- y 0.75) (- y 0.75)))))] (sphere :r 0.055))))
+      (paint wood (mirror [1 0 0] (translate [0.45 0.85 0] (rotate [0 0 -1] (twig 3)))))
+      (translate [0 1.5 0]
+        (rotate [0 0.15 tilt]
+          (union
+            (paint snow (sphere :r 0.4))
+            (paint carrot (cone :r 0.07 :top 0.012 :from [0 0 -0.36] :to [0.03 -0.05 -0.85]))
+            (paint coal
+              (union
+                (mirror [1 0 0] (translate [0.14 0.12 -0.36] (sphere :r 0.045)))
+                (for [i (range 5)] (let [x (* 0.075 (- i 2))] (translate [x (- (* 3 x x) 0.2) -0.35] (sphere :r 0.026))))))
+            ; a knitted hat with a bobble
+            (translate [0 0.2 0] (stripes 5 0.33 0.08))
+            (paint red (translate [0 0.55 0] (sphere :r 0.15)))
+            (paint white (translate [0 0.74 0] (sphere :r 0.1))))))
+      (paint red
+        (union
+          (translate [0 1.17 0] (torus :r 0.32 :tube 0.095))
+          (extrude :from [0.2 1.15 -0.32] :to [0.3 0.55 -0.6] (rectangle :size [0.2 0.08])))))))

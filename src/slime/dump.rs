@@ -154,7 +154,21 @@ impl fmt::Display for Program {
             if m.scale != 1.0 {
                 write!(f, ", scale {}", short(m.scale))?;
             }
+            if m.triplanar {
+                write!(f, ", triplanar")?;
+            }
+            if m.emission != [0.0; 3] {
+                write!(f, ", emission {}", triple(m.emission))?;
+            }
             writeln!(f)?;
+        }
+        if !self.cards.is_empty() {
+            writeln!(
+                f,
+                "  cards      {} of {} images",
+                self.cards.len(),
+                self.card_images.len()
+            )?;
         }
         for p in &self.params {
             writeln!(

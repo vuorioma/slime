@@ -1,9 +1,9 @@
-//! The light of the mesh view: a photographed sky all around the model.
+//! The light of the model: a photographed sky all around it, and the sun in it.
 //!
 //! resources/sky.hdr is "Kloofendal 48d Partly Cloudy (Pure Sky)" from Poly
 //! Haven, CC0. Its columns go once around the horizon and its rows from
 //! straight up to straight down.
-use super::{fullscreen, paint};
+use super::{fullscreen, paint, Frame};
 use wgpu::util::DeviceExt;
 
 const FILE: &[u8] = include_bytes!("../../resources/sky.hdr");
@@ -19,8 +19,8 @@ const SOFT_WIDTH: u32 = 64;
 /// How bright a white surface that faces up is, where 1 is the brightest a
 /// screen shows.
 const WHITE: f32 = 0.8;
-/// Where the sun stands around the model: ahead and to the left of the
-/// default camera, as the light of the SDF view does.
+/// Where the sun stands around the model: behind the default camera, to its
+/// left. Its height is that in the photo.
 const SUN: [f32; 2] = [-0.45, -0.62];
 
 /// Light in linear red, green and blue, top row first.
@@ -104,12 +104,22 @@ impl Light {
         [level * around.sin(), down.cos(), level * around.cos()]
     }
 
+    /// Toward the brightest place.
+    fn sun(&self) -> [f32; 3] {
+        let brightest = self.brightest();
+        self.direction(brightest % self.width, brightest / self.width)
+    }
+
+    fn brightest(&self) -> usize {
+        (0..self.rgb.len())
+            .max_by(|a, b| brightness(self.rgb[*a]).total_cmp(&brightness(self.rgb[*b])))
+            .unwrap_or(0)
+    }
+
     /// Turns the sky so that its brightest place stands at SUN, and sets the
     /// exposure by WHITE.
     fn arranged(mut self) -> Self {
-        let brightest = (0..self.rgb.len())
-            .max_by(|a, b| brightness(self.rgb[*a]).total_cmp(&brightness(self.rgb[*b])))
-            .unwrap_or(0);
+        let brightest = self.brightest();
         let wanted = SUN[0].atan2(SUN[1]) / std::f32::consts::TAU + 0.5;
         let column = (wanted * self.width as f32) as usize % self.width;
         let by = (column + self.width - brightest % self.width) % self.width;
@@ -143,8 +153,8 @@ fn half_float(x: f32) -> u16 {
     ((x.to_bits() - (112 << 23)) >> 13) as u16
 }
 
-/// How the pixels of the sky lie around the model. The mesh view reads its
-/// two pictures with this too.
+/// How the pixels of the sky lie around the model. The tracer and the mesh
+/// view read its pictures with this too.
 pub(super) const SKY: &str = r#"
 fn sky_direction(uv: vec2f) -> vec3f {
     let down = uv.y * 3.14159265;
@@ -243,6 +253,10 @@ pub(super) fn matte_shader() -> String {
 
 /// The sky on the GPU, blurred for every roughness.
 pub(super) struct Sky {
+    /// Toward the sun.
+    pub(super) sun: [f32; 3],
+    /// As it is in the file, for the background.
+    clear: wgpu::TextureView,
     shiny: wgpu::TextureView,
     matte: wgpu::TextureView,
     smoothly: wgpu::Sampler,
@@ -254,11 +268,18 @@ impl Sky {
         Self::from(device, queue, light)
     }
 
-    fn from(device: &wgpu::Device, queue: &wgpu::Queue, mut light: Light) -> Self {
+    fn from(device: &wgpu::Device, queue: &wgpu::Queue, light: Light) -> Self {
+        let mut light = light.arranged();
+        let sun = light.sun();
+        let texels = |light: &Light| -> Vec<u16> {
+            let rgba = light.rgb.iter().map(|[r, g, b]| [*r, *g, *b, 1.0]);
+            rgba.flat_map(|rgba| rgba.map(half_float)).collect()
+        };
+        let clear = texels(&light);
+        let clear_size = [light.width as u32, light.height as u32];
         while light.width > WIDTH as usize {
             light = light.half();
         }
-        let mut light = light.arranged();
         // The sky and ever smaller copies of it.
         let size = [light.width as u32, light.height as u32];
         let levels = size[0].ilog2() + 1;
@@ -267,9 +288,7 @@ impl Sky {
             if level > 0 {
                 light = light.half();
             }
-            for [r, g, b] in &light.rgb {
-                pixels.extend([*r, *g, *b, 1.0].map(half_float));
-            }
+            pixels.extend(texels(&light));
         }
         let describe = |label, [width, height]: [u32; 2], levels, usage| wgpu::TextureDescriptor {
             label: Some(label),
@@ -285,14 +304,17 @@ impl Sky {
             usage: usage | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         };
-        let sky = device
-            .create_texture_with_data(
+        let upload = |label, size, levels, pixels: &[u16]| {
+            let texture = device.create_texture_with_data(
                 queue,
-                &describe("Sky", size, levels, wgpu::TextureUsages::empty()),
+                &describe(label, size, levels, wgpu::TextureUsages::empty()),
                 wgpu::util::TextureDataOrder::LayerMajor,
-                bytemuck::cast_slice(&pixels),
-            )
-            .create_view(&Default::default());
+                bytemuck::cast_slice(pixels),
+            );
+            texture.create_view(&Default::default())
+        };
+        let clear = upload("Clear sky", clear_size, 1, &clear);
+        let sky = upload("Sky", size, levels, &pixels);
         let smoothly = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("Sky"),
             address_mode_u: wgpu::AddressMode::Repeat,
@@ -343,7 +365,7 @@ impl Sky {
                     mip_level_count: Some(1),
                     ..Default::default()
                 });
-                paint(&mut encoder, &view, &pipeline, &bindings);
+                paint(&mut encoder, &view, &pipeline, &bindings, None);
             }
             texture.create_view(&Default::default())
         };
@@ -356,10 +378,34 @@ impl Sky {
         );
         queue.submit([encoder.finish()]);
         Self {
+            sun,
+            clear,
             shiny,
             matte,
             smoothly,
         }
+    }
+
+    /// Says where the sun is.
+    pub(super) fn write(&self, frame: &mut Frame) {
+        let [x, y, z] = self.sun;
+        frame[6] = [x, y, z, 0.0];
+    }
+
+    /// What the tracer reads: the background and the reflections.
+    pub(super) fn entries(&self) -> [wgpu::BindGroupEntry<'_>; 3] {
+        let picture = |binding, view| wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::TextureView(view),
+        };
+        [
+            picture(7, &self.clear),
+            picture(8, &self.shiny),
+            wgpu::BindGroupEntry {
+                binding: 13,
+                resource: wgpu::BindingResource::Sampler(&self.smoothly),
+            },
+        ]
     }
 
     /// Group 1 of a pipeline that lights the mesh with the sky.
@@ -392,14 +438,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_sun_stands_where_the_other_light_does() {
+    fn the_sun_stands_where_it_should() {
         let light = Light::read(FILE).unwrap();
         assert_eq!((light.width, light.height), (2048, 1024));
         let light = light.half().arranged();
-        let brightest = (0..light.rgb.len())
-            .max_by(|a, b| brightness(light.rgb[*a]).total_cmp(&brightness(light.rgb[*b])))
-            .unwrap();
-        let [x, y, z] = light.direction(brightest % light.width, brightest / light.width);
+        let [x, y, z] = light.sun();
         assert!(y > 0.5, "the sun is {y} up");
         let along = (x * SUN[0] + z * SUN[1]) / x.hypot(z) / SUN[0].hypot(SUN[1]);
         assert!(along > 0.999, "{x} {z}");

@@ -5,7 +5,7 @@ use super::Result;
 /// The data the sphere tracer needs besides the program: the viewport, then
 /// the centre, half size and rotation of the model's bounding box, then the
 /// camera's angles and distance and the point it looks at.
-pub type Frame = [[f32; 4]; 6];
+pub type Frame = [[f32; 4]; 9];
 
 #[derive(Debug, Clone)]
 pub struct Parameter {

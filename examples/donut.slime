@@ -1,0 +1,31 @@
+; Sprinkles by seeded chance: each takes its place, turn and colour from randf.
+(def dough (material :color [0.74 0.36 0.08] :roughness 0.7))
+(def icing (material :color [0.95 0.25 0.4] :roughness 0.2))
+(def colours [[0.83 0.05 0.05] [0.05 0.2 0.8] [1 0.75 0.05] [1 0.97 0.9] [0.1 0.5 0.12] [1 0.4 0.05]])
+
+; A point on the top of a ring: turn goes around it, lean goes across the tube.
+(defn sprinkle [i]
+  (let [turn (* tau (randf [i 1]))
+        lean (* 1.1 (- (* 2 (randf [i 2])) 1))]
+    (paint (material :color (nth colours (randn 0 5 [i 3])) :roughness 0.4)
+      (rotate [0 turn 0]
+        (translate [1 0 0]
+          (rotate [0 0 lean]
+            (translate [0 0.61 0]
+              (rotate [0 (* pi (randf [i 4])) (/ pi 2)]
+                (capsule :r 0.022 :h 0.15)))))))))
+
+(defn donut [(sprinkles 130) (drips 11)]
+  (rotate [-0.5 0 0]
+    (union
+      (paint dough (torus :r 1 :tube 0.56))
+      ; the icing is the top of a larger torus, with a wavy edge
+      (paint icing
+        (intersection
+          (torus :r 1 :tube 0.6)
+          (smooth-union 0.1
+            (translate [0 1.08 0] (box :size [4 2 4]))
+            (for [i (range drips)]
+              (rotate [0 (* i (/ tau drips)) 0]
+                (cylinder :r 0.17 :from [1.5 0.3 0] :to [1.5 (- -0.02 (* 0.2 (randf i))) 0]))))))
+      (for [i (range sprinkles)] (sprinkle i)))))

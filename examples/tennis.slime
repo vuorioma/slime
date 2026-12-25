@@ -1,0 +1,49 @@
+; The strings are two arrays, kept only inside the frame: the frame's own outline cuts
+; them to length.
+(def frame (material :color [0.75 0.1 0.08] :roughness 0.2))
+(def string (material :color [0.92 0.9 0.72] :roughness 0.5))
+(def grip (material :color [0.12 0.12 0.13] :roughness 0.85))
+(def felt (material :color [0.75 0.9 0.12] :roughness 0.95))
+(def white (material :color [0.95 0.95 0.92] :roughness 0.9))
+
+(defn oval [] (elongate [0 0.3] (circle :r 0.62)))
+
+(defn bars [n step wide]
+  (translate (* step (/ (- n 1) -2)) (array :count n :axis step (rectangle :size wide))))
+
+(defn racket [strings]
+  (union
+    (translate [0 0.75 0]
+      (union
+        (paint frame (offset 0.015 (extrude 0.07 (shell 0.06 (oval)))))
+        (paint string
+          (extrude 0.014
+            (intersection
+              (oval)
+              (union
+                (bars strings [(/ 1.26 strings) 0] [0.01 3])
+                (bars (* 1.25 strings) [0 (/ 1.26 strings)] [3 0.01])))))))
+    (paint frame
+      (union
+        (mirror [1 0 0] (box :size [0.09 0.07] :from [0.34 0.12 0] :to [0.03 -0.6 0]))
+        (sweep (path [-0.27 -0.02 0] (arc [0.27 -0.02 0] :through [0 0.09 0])) (rectangle :size 0.06))))
+    (paint grip
+      (union
+        (extrude :from [0 -0.55 0] :to [0 -1.45 0] (offset 0.02 (ring 4 (rectangle :size [0.13 0.1]))))
+        (translate [0 -1.46 0] (cylinder :r 0.095 :h 0.05))))))
+
+(defn ball []
+  (union
+    (paint felt (sphere :r 0.2))
+    ; the seam waves around the ball
+    (paint white
+      (sweep
+        (for [i (range 49)]
+          (let [a (* i (/ tau 48)) y (* 0.5 (sin (* 2 a)))]
+            (* 0.2 (normalize [(* (sqrt (- 1 (* y y))) (cos a)) y (* (sqrt (- 1 (* y y))) (sin a))]))))
+        (circle :r 0.01)))))
+
+(defn tennis [(strings 16)]
+  (union
+    (rotate [0 0 -0.4] (racket strings))
+    (translate [0.85 -0.9 -0.2] (ball))))

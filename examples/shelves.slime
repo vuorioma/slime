@@ -1,0 +1,59 @@
+; A shop shelf. Every product is one function; the arrays that fill the shelves hold
+; hundreds of them for the price of a few.
+(def paint-white (material :color [0.9 0.9 0.88] :roughness 0.5))
+(def green (material :color [0.1 0.45 0.2] :roughness 0.4))
+(def tin (material :color [0.8 0.8 0.82] :roughness 0.2 :metallic 1))
+(def card (material :color [0.95 0.93 0.85] :roughness 0.8))
+(defn ink [c] (material :color c :roughness 0.35))
+
+(defn can [c]
+  (union
+    (paint tin (union (cylinder :r 0.07 :h 0.2) (mirror [0 1 0] (translate [0 0.1 0] (torus :r 0.066 :tube 0.006)))))
+    (paint (ink c) (cylinder :r 0.072 :h 0.16))
+    (paint card (translate [0 0.01 -0.04] (extrude 0.068 (circle :r 0.04))))))
+
+(defn carton [c]
+  (union
+    (paint (ink c) (box :size [0.2 0.32 0.09]))
+    (paint card (translate [0 -0.02 -0.044] (extrude 0.006 (union (circle :r 0.07) (translate [0 0.11] (rectangle :size [0.15 0.03]))))))))
+
+(defn bottle [c]
+  (union
+    (paint (ink c)
+      (revolve (polygon (path [-0.01 -0.16] (line [0.06 -0.16] [0.06 0.03]) (bezier [0.06 0.1] [0.022 0.09] [0.022 0.17]) (line [-0.01 0.17])))))
+    (paint card (translate [0 -0.06 0] (cylinder :r 0.062 :h 0.1)))
+    (paint tin (translate [0 0.175 0] (cylinder :r 0.026 :h 0.03)))))
+
+; n across, two deep and as many high as given.
+(defn block [across high size item]
+  (let [[w h d] size]
+    (array :count high :axis [0 h 0]
+      (array :count 2 :axis [0 0 d]
+        (array :count across :axis [w 0 0]
+          (translate [(/ w 2) (/ h 2) (/ d 2)] item))))))
+
+(defn board [y]
+  (translate [0 y 0]
+    (union
+      (paint paint-white (translate [0 -0.02 0.2] (box :size [3 0.04 0.55])))
+      (paint green (translate [0 -0.03 -0.09] (box :size [3 0.08 0.02])))
+      ; price tags
+      (paint card (translate [-1.4 -0.03 -0.105] (array :count 10 :axis [0.31 0 0] (box :size [0.12 0.055 0.01])))))))
+
+(defn shelves []
+  (translate [0 -1.15 0]
+    (union
+      (paint paint-white
+        (union
+          (translate [0 1.1 0.5] (box :size [3.1 2.3 0.05]))
+          (mirror [1 0 0] (translate [1.53 1.1 0.2] (box :size [0.06 2.3 0.6])))))
+      (paint green (translate [0 2.25 0.15] (box :size [3.12 0.26 0.72])))
+      (for [y [0.1 0.65 1.2 1.7]] (board y))
+      (translate [-1.45 0.1 0] (block 9 1 [0.155 0.4 0.2] (bottle [0.1 0.35 0.12])))
+      (translate [0.03 0.1 0] (block 9 1 [0.155 0.4 0.2] (bottle [0.45 0.05 0.08])))
+      (translate [-1.45 0.65 0] (block 6 1 [0.24 0.35 0.2] (carton [0.9 0.55 0.05])))
+      (translate [0.02 0.65 0] (block 6 1 [0.24 0.35 0.2] (carton [0.1 0.25 0.65])))
+      (translate [-1.45 1.2 0] (block 6 2 [0.16 0.213 0.2] (can [0.75 0.08 0.06])))
+      (translate [-0.47 1.2 0] (block 6 2 [0.16 0.213 0.2] (can [0.9 0.7 0.1])))
+      (translate [0.5 1.2 0] (block 6 2 [0.16 0.213 0.2] (can [0.1 0.4 0.55])))
+      (translate [-1.45 1.7 0] (block 12 1 [0.242 0.35 0.2] (carton [0.55 0.1 0.35]))))))

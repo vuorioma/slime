@@ -2,6 +2,7 @@
 //! materials, merges the triangles of its flat parts, and cuts it along the
 //! edges and borders, so that each side has vertices of its own.
 use crate::mesh::Mesh;
+use crate::progress::Progress;
 
 type V3 = [f64; 3];
 
@@ -248,7 +249,14 @@ impl Work {
 /// it, which for a copy is a little way into its own side. A vertex whose
 /// side is all of one material gets that material; the paint of the others
 /// is left as not a number, for the caller to ask about.
-pub fn finish(mesh: &mut Mesh, about: &[[f32; 12]], cell: f32) {
+///
+/// `progress` hears how much is done. If that stops it, the mesh is as it was.
+pub fn finish(
+    progress: &Progress,
+    mesh: &mut Mesh,
+    about: &[[f32; 12]],
+    cell: f32,
+) -> Result<(), String> {
     let cell = cell as f64;
     let at: Vec<V3> = mesh.positions.iter().map(|p| p.map(f64::from)).collect();
     let mut triangles = Vec::new();
@@ -372,10 +380,16 @@ pub fn finish(mesh: &mut Mesh, about: &[[f32; 12]], cell: f32) {
             work.merge(u, v, tolerance, true);
         }
     }
-    for _ in 0..64 {
+    for pass in 0..64 {
         let mut merged = 0;
         for u in 0..work.at.len() as u32 {
             let ui = u as usize;
+            if u % 4096 == 0 {
+                // Nobody knows how many passes there will be. Each is taken
+                // as half of what is left.
+                let passes = pass as f32 + u as f32 / work.at.len() as f32;
+                progress.reached(1.0 - 0.5f32.powf(passes))?;
+            }
             let borders = work.borders[ui].len();
             if work.gone[ui] || work.around[ui].is_empty() || borders == 1 || borders > 2 {
                 continue;
@@ -431,6 +445,9 @@ pub fn finish(mesh: &mut Mesh, about: &[[f32; 12]], cell: f32) {
         group
     };
     for u in 0..work.at.len() {
+        if u % 4096 == 0 {
+            progress.reached(1.0)?;
+        }
         if work.gone[u] {
             continue;
         }
@@ -510,4 +527,5 @@ pub fn finish(mesh: &mut Mesh, about: &[[f32; 12]], cell: f32) {
         .map(|p| p.unwrap_or([f32::NAN; 8]))
         .collect();
     mesh.indices = indices;
+    Ok(())
 }

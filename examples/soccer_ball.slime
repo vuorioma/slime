@@ -1,0 +1,38 @@
+; The twelve corners of an icosahedron carry the black patches, its thirty edges the
+; seams. Two rings of five and two poles are all it takes.
+(def white (material :color [0.93 0.92 0.88] :roughness 0.3))
+(def black (material :color [0.02 0.02 0.022] :roughness 0.3))
+
+(def pole [0 1 0])
+; The corners around the poles, k fifths of a turn along. sink is their height.
+(defn corner [k sink]
+  (let [a (* k (/ tau 5))] [(* 0.894427 (cos a)) sink (* 0.894427 (sin a))]))
+
+(defn patch []
+  (extrude 1 (offset 0.04 (polygon (for [i (range 5)] [(* 0.3 (sin (* i (/ tau 5)))) (* 0.3 (cos (* i (/ tau 5))))])))))
+
+; Along the ball from one corner to the next.
+(defn seam [a b]
+  (sweep (path a (arc b :through (normalize (+ a b)))) (circle :r 0.018)))
+
+(defn cap []
+  (let [high 0.447214]
+    (union
+      (ring 5 (rotate [0 (/ pi 2) 0] (translate [0 high -0.894427] (look-at [0 high -0.894427] (patch)))))
+      (translate pole (rotate [(/ pi 2) 0 0] (patch)))
+      (for [k (range 5)]
+        (union
+          (seam pole (corner k high))
+          (seam (corner k high) (corner (+ k 1) high))
+          (seam (corner k high) (corner (+ k 0.5) (- high))))))))
+
+(defn soccer-ball [(size 1.5)]
+  (rotate [0.4 0.3 0.2]
+    (scale size
+      (union
+        (paint white (sphere :r 1))
+        (paint black
+          (intersection
+            (sphere :r 1.004)
+            ; the lower half is the upper one turned over
+            (union (cap) (rotate [pi 0 0] (cap)))))))))

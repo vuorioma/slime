@@ -1,0 +1,41 @@
+; Painted in layers: each is a ball with the next one taken out, then cut by the same
+; box, so the cut shows them all.
+(def rind (material :color [0.07 0.25 0.06] :roughness 0.3))
+(def stripe (material :color [0.45 0.62 0.25] :roughness 0.3))
+(def pith (material :color [0.88 0.93 0.72] :roughness 0.5))
+(def flesh (material :color [0.88 0.12 0.15] :roughness 0.35))
+(def seed (material :color [0.03 0.02 0.02] :roughness 0.2))
+
+(defn layer [outer inner cut]
+  (difference (intersection (sphere :r outer) cut) (sphere :r inner)))
+
+(defn streaks [n]
+  (ring n (extrude 3 :axis [0 1 0] (polygon [[0 0] [0.5 0.05] [0.8 0.09] [1.1 0.03] [1.1 -0.07] [0.8 -0.05]]))))
+
+; What cut leaves of a melon.
+(defn melon [cut]
+  (union
+    (paint flesh (intersection (sphere :r 0.88) cut))
+    (paint pith (layer 0.94 0.879 cut))
+    (paint rind (layer 1 0.939 cut))
+    (paint stripe (intersection (layer 1.003 0.95 cut) (streaks 11)))))
+
+(defn seeds [n r]
+  (rotate [(/ pi -2) 0 0]
+    (ring n (translate [r 0 0] (elongate [0.05 0 0] (sphere :r 0.028))))))
+
+(defn watermelon [(wedge 0.55)]
+  (union
+    (translate [-0.6 0.15 0.5]
+      (rotate [0.15 0.25 0.4]
+        (union
+          (melon (box :size 4 :from [0 0 0] :to [0 0 3]))
+          (paint seed (union (seeds 15 0.62) (seeds 9 0.38))))))
+    ; a slice: two sides that meet in the middle of the melon
+    (translate [0.8 -1 -0.5]
+      (rotate [0 0.4 0]
+        (union
+          (melon (extrude 0.3 (polygon [[0 0] [(* -2 (sin wedge)) (* 2 (cos wedge))] [(* 2 (sin wedge)) (* 2 (cos wedge))]])))
+          (paint seed
+            (for [[x y] [[0 0.4] [-0.12 0.58] [0.13 0.6] [-0.24 0.74] [0 0.76] [0.25 0.73]]]
+              (translate [x y -0.15] (elongate [0 0.05 0] (sphere :r 0.028))))))))))

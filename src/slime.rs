@@ -1,9 +1,14 @@
 //! Construction produces typed shape trees. Emission visits them in sample order.
 mod bounds;
+mod cards;
 mod curve;
 mod dump;
 mod emit;
 mod eval;
+#[cfg(test)]
+pub mod measure;
+#[cfg(not(test))]
+mod measure;
 mod params;
 mod syntax;
 #[cfg(test)]
@@ -12,6 +17,7 @@ mod tests;
 use crate::heights::{self, HeightMap};
 use crate::texture::Image;
 use bounds::{Aabb, Placement};
+pub use cards::Card;
 pub use params::Frame;
 pub use params::Parameter;
 use std::path::{Path, PathBuf};
@@ -53,7 +59,7 @@ const SCALE: u32 = 13;
 const SCALE_DISTANCE: u32 = 14;
 const CIRCLE: u32 = 15;
 const RECTANGLE: u32 = 16;
-const POLYGON: u32 = 17;
+const POLYGON: u32 = 17; // VERTEX count, 1 with arcs
 const VERTEX: u32 = 18;
 const SLAB: u32 = 19; // height; with a taper also the width gained per unit of z, and at z = 0
 const EXTRUDE: u32 = 20; // joins SLAB or SWEEP and profile; for a taper, a safety factor and SLAB's widths
@@ -70,7 +76,7 @@ const CYLINDER: u32 = 30; // radius, half height, along y
 const CONE: u32 = 31; // bottom radius, top radius, half height, along y
 const TORUS: u32 = 32; // ring radius around y, tube radius
 const ELONGATE: u32 = 33; // pulls space apart at the origin by these half lengths
-const STROKE: u32 = 34; // VERTEX count, half width
+const STROKE: u32 = 34; // VERTEX count, half width, 1 with arcs
 const SWEEP: u32 = 35; // path record count, 1 if closed; then VERTEX records with a SIDE between
 const SIDE: u32 = 36; // direction of the profile's x along one SWEEP piece
 const RING: u32 = 37; // ARRAY around y: count, 0 or 1 as in ARRAY, angle of the shape's middle
@@ -79,6 +85,8 @@ const REFLECT: u32 = 39; // reflects the sample in the plane through the origin 
 const MIRROR: u32 = 40; // REFLECT, but only for a sample behind the plane
 const DISPLACE: u32 = 41; // which height map, the height of white, how many units wide the image is
 const CALM: u32 = 42; // makes a distance safe that RAW ones went into: how high they reach, their smallest scale
+/// Which image, height. Only in the tree: cards leave it before emission.
+const CARD: u32 = 43;
 /// Added to the height map's number in a DISPLACE whose distance goes into a
 /// blend, an offset or another DISPLACE. The usual one jumps where the
 /// interpreter knows more or less about the image, which would show there. A
@@ -95,6 +103,12 @@ pub struct Material {
     pub metallic: f32,
     /// How many units wide and high the image of a texture is.
     pub scale: f32,
+    /// Whether the image is laid through the world along the three axes,
+    /// instead of by the texture coordinates of the shape.
+    pub triplanar: bool,
+    /// The light that the surface gives off by itself: red, green and blue
+    /// from 0 to 1.
+    pub emission: [f32; 3],
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -113,6 +127,8 @@ impl Default for Material {
             roughness: 0.5,
             metallic: 0.0,
             scale: 1.0,
+            triplanar: false,
+            emission: [0.0; 3],
         }
     }
 }
@@ -122,11 +138,14 @@ pub static CULL: AtomicBool = AtomicBool::new(true);
 /// The distance that the interpreter starts with takes one place.
 const STACK_SIZE: usize = 16;
 const MAX_NESTING: usize = 96;
-const MAX_WORDS: usize = 1 << 20;
-/// The most boxes that the viewer draws.
-const MAX_OUTLINES: usize = 256;
+/// The most records of a program: 256 MiB of them. That is as large as wgpu's
+/// default limits let a buffer be, and twice what they let a shader read, so
+/// the GPU is asked for more. One that cannot do that takes shorter programs.
+pub const MAX_WORDS: usize = 1 << 24;
+/// How many boxes the Box view starts with at most.
+const FEW_BOXES: usize = 5000;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Program {
     pub ops: Vec<Instruction>,
     pub positions: usize,
@@ -136,7 +155,7 @@ pub struct Program {
     /// Boxes to draw: the whole model's, then every hard union's. Each is a
     /// centre and three half axes in world space. The centre's fourth number
     /// is how deeply the union is nested: 0 for the whole model, 1 for an
-    /// outermost union.
+    /// outermost union. The least nested come first.
     pub outlines: Vec<[[f32; 4]; 4]>,
     /// The numeric inputs of the entry function. Their values are written into the
     /// records, so call `refresh` after changing one.
@@ -151,6 +170,10 @@ pub struct Program {
     pub images: Vec<Option<Arc<Image>>>,
     /// The height maps of the model. DISPLACE names one by its place here.
     pub heights: Vec<Arc<HeightMap>>,
+    /// The cards, which the renderer draws beside the records, and the
+    /// images that they name by place.
+    pub cards: Vec<Card>,
+    pub card_images: Vec<Arc<Image>>,
     /// The parts that an export writes as objects of their own. Empty when
     /// the model is one object.
     pub objects: Vec<Object>,
@@ -163,7 +186,7 @@ pub struct Program {
 
 /// A part of the model that stands by itself: an operand of the model's
 /// outermost union, or what an array repeats.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Object {
     /// The part where its first copy stands. Only what meshing needs of a
     /// program is filled in.
@@ -269,10 +292,9 @@ pub struct Bound {
 
 impl Program {
     /// The uniform data for one frame: the viewport and the bounding box.
-    pub fn frame(&self, width: u32, height: u32, show_bounds: bool) -> Frame {
-        let outlines = if show_bounds { self.outlines.len() } else { 0 };
+    pub fn frame(&self, width: u32, height: u32) -> Frame {
         let mut frame: Frame = Default::default();
-        frame[0] = [width as f32, height as f32, 0.0, outlines as f32];
+        frame[0] = [width as f32, height as f32, 0.0, 0.0];
         if let Some(bound) = &self.bound {
             let [x, y, z] = bound.centre;
             frame[1] = [x, y, z, 1.0];
@@ -282,6 +304,27 @@ impl Program {
             frame[3] = [x, y, z, 0.0];
         }
         frame
+    }
+
+    /// How many of the boxes are nested no deeper than this.
+    pub fn boxes_to(&self, depth: u32) -> usize {
+        self.outlines
+            .partition_point(|outline| outline[0][3] <= depth as f32)
+    }
+
+    /// How deeply the most nested box is.
+    pub fn deepest(&self) -> u32 {
+        self.outlines
+            .last()
+            .map_or(0, |outline| outline[0][3] as u32)
+    }
+
+    /// The depth down to which there are few enough boxes to see through.
+    pub fn clear_depth(&self) -> u32 {
+        let mut depths = (1..=self.deepest()).rev();
+        depths
+            .find(|depth| self.boxes_to(*depth) <= FEW_BOXES)
+            .unwrap_or(1)
     }
 
     /// Encodes the source again with the parameters' current values. On an
@@ -310,6 +353,8 @@ struct Node {
     records: usize,
     /// Whether there is a DISPLACE in it.
     displaced: bool,
+    /// Whether there is a card in it.
+    carded: bool,
     kind: Kind,
 }
 
@@ -368,6 +413,7 @@ impl Node {
             Kind::Fold(_, shapes) => shapes.iter().any(|s| s.displaced),
         };
         Ok(Rc::new(Node {
+            carded: cards::within(&kind)?,
             displaced,
             dim,
             bound: bounds::of(dim, radius, &kind, true),
@@ -389,9 +435,6 @@ impl Node {
     /// Collects the box of every hard union of solids, placed in the world.
     /// `level` counts the unions around this shape, starting at 1.
     fn outline(&self, at: Placement, level: u32, out: &mut Vec<[[f32; 4]; 4]>) {
-        if out.len() >= MAX_OUTLINES {
-            return;
-        }
         match &self.kind {
             Kind::Fold(op, ss) => {
                 if op[0] == UNION {
@@ -470,13 +513,17 @@ pub fn encode_with(
 
 fn build(source: &str, entry: &str, chosen: &[Parameter], folder: &Path) -> Result<Program> {
     let forms = syntax::parse(source)?;
-    let (shape, params, materials, maps) = eval::construct(&forms, entry, chosen)?;
+    // What construction has read stays in memory until it is read again below.
+    let (whole, params, materials, maps, pictures, _read) =
+        eval::construct(&forms, entry, chosen, folder)?;
     let image = |material: &Material| match &material.color {
         Color::Texture(path) => crate::texture::shared(&folder.join(path)).map(Some),
         Color::Rgb(_) => Ok(None),
     };
     let images = materials.iter().map(image).collect::<Result<Vec<_>>>()?;
-    let maps = maps.iter().map(|path| heights::shared(&folder.join(&**path)));
+    let maps = maps
+        .iter()
+        .map(|path| heights::shared(&folder.join(&**path)));
     let heights = maps.collect::<Result<Vec<_>>>()?;
     let pixels = |map: &Arc<HeightMap>| map.width as usize * map.height as usize;
     if heights.iter().map(pixels).sum::<usize>() > heights::MAX_PIXELS {
@@ -485,11 +532,21 @@ fn build(source: &str, entry: &str, chosen: &[Parameter], folder: &Path) -> Resu
             heights::MAX_PIXELS
         ));
     }
-    if shape.dim != 3 {
+    if whole.dim != 3 {
         return Err(format!(
             "{entry} returns a profile. Use extrude or revolve to make a solid"
         ));
     }
+    let pictures = pictures
+        .iter()
+        .map(|path| crate::texture::shared(&folder.join(&**path)));
+    let card_images = pictures.collect::<Result<Vec<_>>>()?;
+    let aspect = |image: &Arc<Image>| image.width as f32 / image.height as f32;
+    let aspects: Vec<f32> = card_images.iter().map(aspect).collect();
+    let mut cards = Vec::new();
+    cards::collect(&whole, Placement::WORLD, &aspects, &mut cards)?;
+    let [solid, _] = cards::part(&whole)?;
+    let shape = solid.map_or_else(cards::nothing, Ok)?;
     let ops = shape.program()?;
     let (positions, distances) = stack_depths(&ops)?;
     let mut objects = Vec::new();
@@ -509,6 +566,8 @@ fn build(source: &str, entry: &str, chosen: &[Parameter], folder: &Path) -> Resu
                 materials: Vec::new(),
                 images: Vec::new(),
                 heights: heights.clone(),
+                cards: Vec::new(),
+                card_images: Vec::new(),
                 objects: Vec::new(),
                 entry: entry.to_owned(),
                 source: String::new(),
@@ -542,6 +601,7 @@ fn build(source: &str, entry: &str, chosen: &[Parameter], folder: &Path) -> Resu
         };
         outlines.push([[c[0], c[1], c[2], 0.0], axis(0), axis(1), axis(2)]);
         shape.outline(Placement::WORLD, 1, &mut outlines);
+        outlines.sort_by(|a, b| a[0][3].total_cmp(&b[0][3]));
     }
     Ok(Program {
         ops,
@@ -554,6 +614,8 @@ fn build(source: &str, entry: &str, chosen: &[Parameter], folder: &Path) -> Resu
         materials,
         images,
         heights,
+        cards,
+        card_images,
         objects,
         entry: entry.to_owned(),
         source: source.to_owned(),

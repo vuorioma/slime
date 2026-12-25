@@ -1,0 +1,37 @@
+; Lathe work: the outline of a pin is a path of Bezier curves. The bands are thin
+; slices of the same pin, a hair larger.
+(def white (material :color [0.93 0.92 0.85] :roughness 0.24))
+(def red (material :color [0.68 0.02 0.03] :roughness 0.26))
+(def purple (material :color [0.12 0.05 0.3] :roughness 0.12))
+(def lane (material :color "textures/pine.png" :roughness 0.25 :scale 1.5))
+
+(defn body []
+  (revolve
+    (polygon
+      (path :tolerance 0.0002 [-0.01 0] (line [0.13 0]) (bezier [0.2 0.12] [0.31 0.36] [0.31 0.56])
+        (bezier [0.31 0.86] [0.115 1.05] [0.115 1.35]) (bezier [0.115 1.5] [0.17 1.58] [0.17 1.7])
+        (bezier [0.17 1.84] [0.08 1.92] [-0.01 1.92])))))
+
+(defn pin []
+  (union
+    (paint white (body))
+    (paint red
+      (intersection
+        (offset 0.004 (body))
+        (union (for [y [1.2 1.42]] (translate [0 y 0] (box :size [1 0.09 1]))))))))
+
+(defn ball []
+  (paint purple
+    (difference
+      (sphere :r 0.55)
+      (for [[x z] [[-0.1 0.08] [0.1 0.08] [0 -0.18]]]
+        (cylinder :r 0.06 :from [x 0.25 z] :to [(* 1.6 x) 1 (* 1.6 z)])))))
+
+(defn bowling [(rows 4)]
+  (translate [0 -0.8 0.6]
+    (union
+      (paint lane (translate [0 -0.05 -0.6] (box :size [3.4 0.1 5])))
+      ; a triangle of pins, one more in every row
+      (for [row (range rows) i (range (+ row 1))]
+        (translate [(* 0.8 (- i (/ row 2))) 0 (* 0.7 row)] (pin)))
+      (translate [0.75 0.55 -1.9] (rotate [-0.7 0.4 0] (ball))))))
