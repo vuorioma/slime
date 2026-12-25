@@ -43,6 +43,14 @@ fn decode(op: Instruction) -> String {
             EXTRUDE => ("EXTRUDE", 0),
             REVOLVE => ("REVOLVE", 1),
             REVOLVED => ("REVOLVED", 0),
+            REGION => {
+                let fade = f32::from_bits(op[2]);
+                return format!("REGION in the next {} records, fades over {fade}", op[1]);
+            }
+            PAINT if op[3] != 0 => {
+                let [material, fade] = [op[1], op[2]].map(f32::from_bits);
+                return format!("PAINT {material} in the region, fades over {fade}");
+            }
             PAINT => ("PAINT", 1),
             ARRAY => {
                 let which = if f32::from_bits(op[2]) > 0.5 {
@@ -65,6 +73,13 @@ fn decode(op: Instruction) -> String {
             SWEEP => {
                 let closed = if op[2] == 1 { ", closed" } else { "" };
                 return format!("SWEEP along {} points{closed}", op[1].div_ceil(2));
+            }
+            TAPERED => {
+                let [gained, extent] = [op[2], op[3]].map(f32::from_bits);
+                return format!(
+                    "TAPERED along {} points, {gained} wider per unit, extent {extent}",
+                    op[1].div_ceil(2)
+                );
             }
             SIDE => ("  SIDE", 3),
             RING | RING_FLAT => {
@@ -97,7 +112,7 @@ fn decode(op: Instruction) -> String {
 }
 
 /// A number to three decimals, without trailing zeros.
-fn short(x: f32) -> String {
+pub(super) fn short(x: f32) -> String {
     let text = format!("{x:.3}");
     let text = text.trim_end_matches('0').trim_end_matches('.');
     if text == "-0" { "0" } else { text }.to_owned()

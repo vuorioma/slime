@@ -105,17 +105,13 @@ impl Shadow {
     }
 }
 
-/// The pipelines that trace the map: for a plain model and for one with a
-/// DISPLACE. Each is made when the first model comes that needs it.
+/// The pipelines that trace the map, by what a model needs. Each is made when the first model comes that needs it.
 #[derive(Default)]
-pub struct Suns([Option<wgpu::RenderPipeline>; 2]);
+pub struct Suns([Option<wgpu::RenderPipeline>; Extras::KINDS]);
 
-pub fn shader(displaced: bool) -> String {
-    let own = without(
-        SUNLIGHT,
-        &[if displaced { "// plain" } else { "// displace" }],
-    );
-    let tracer = tracer(displaced, false, false).replace("fn fs(", "fn fs_traced(");
+pub fn shader(extras: Extras) -> String {
+    let own = without(SUNLIGHT, &[extras.unused()]);
+    let tracer = tracer(extras, false, false).replace("fn fs(", "fn fs_traced(");
     format!("{tracer}\n{own}")
 }
 
@@ -153,9 +149,9 @@ impl Making {
             let side = longest as f32 * h / across.max(up);
             (side.ceil() as u32).clamp(16, longest)
         });
-        let displaced = !program.heights.is_empty();
-        let pipeline = suns.0[displaced as usize]
-            .get_or_insert_with(|| fullscreen(device, FORMAT, &shader(displaced), "Shadow map"))
+        let extras = Extras::of(program);
+        let pipeline = suns.0[extras.index()]
+            .get_or_insert_with(|| fullscreen(device, FORMAT, &shader(extras), "Shadow map"))
             .clone();
         let mut values = program.frame(size[0], size[1]);
         let [x, y, z] = sun;

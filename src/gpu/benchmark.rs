@@ -125,13 +125,13 @@ impl Bench {
         size: [u32; 2],
     ) -> Result<Vec<f32>, Box<dyn std::error::Error>> {
         let (device, queue) = (&self.device, &self.queue);
-        let displaced = !program.heights.is_empty();
+        let extras = Extras::of(program);
         let carded = !program.cards.is_empty();
-        let mut own = without(SHAPE, &[if displaced { "// plain" } else { "// displace" }]);
+        let mut own = without(SHAPE, &[extras.unused()]);
         if !carded {
             own = without(&own, &["// cards"]);
         }
-        let tracer = tracer(displaced, carded, false).replace("fn fs(", "fn fs_traced(");
+        let tracer = tracer(extras, carded, false).replace("fn fs(", "fn fs_traced(");
         let format = wgpu::TextureFormat::Rgba32Float;
         let pipeline = fullscreen(device, format, &format!("{tracer}\n{own}"), "Shape");
         let code = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {

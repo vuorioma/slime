@@ -246,6 +246,8 @@ struct Requests {
     /// encoded again.
     refresh: bool,
     reload: bool,
+    /// Make the parameters' values their defaults in the file.
+    save: bool,
     export: bool,
     /// Start to bake the shadows, stop that, or remove them.
     shadows: bool,
@@ -286,6 +288,20 @@ impl App {
             }
         }
         gpu.window.request_redraw();
+    }
+
+    /// Writes the parameters' values into the file as their defaults.
+    fn save(&mut self) -> Result<(), String> {
+        let failed = |e: std::io::Error| format!("{}: {e}", self.path.display());
+        let source = std::fs::read_to_string(&self.path).map_err(failed)?;
+        let saved = self.program.with_defaults(&source)?;
+        std::fs::write(&self.path, &saved).map_err(failed)?;
+        // The model is the same, so there is nothing to build again. If
+        // something else in the file has changed, the next poll reloads it.
+        if self.program.settle(&source, saved) {
+            self.modified = modified(&self.path);
+        }
+        Ok(())
     }
 
     /// Shows a file dropped on the window in place of the current one. It is
@@ -340,7 +356,16 @@ impl App {
                     ui.weak(format!("{} has no numeric parameters", self.program.entry));
                 }
                 ui.separator();
-                asked.reload = ui.button("Reload (R)").clicked();
+                ui.horizontal(|ui| {
+                    asked.reload = ui.button("Reload (R)").clicked();
+                    // Values that do not build stay out of the file.
+                    let moved = self.program.params.iter().any(|p| p.value != p.default);
+                    let able = moved && self.message.is_none();
+                    asked.save = ui
+                        .add_enabled(able, egui::Button::new("Save"))
+                        .on_hover_text("Write the values into the file as the new defaults")
+                        .clicked();
+                });
                 if let Some(message) = &self.message {
                     ui.colored_label(egui::Color32::LIGHT_RED, message);
                 }
@@ -706,6 +731,12 @@ impl ApplicationHandler<PathBuf> for App {
                 if asked.reload {
                     self.reload(true);
                 }
+                if asked.save {
+                    self.message = self.save().err();
+                    if let Some(gpu) = &self.renderer {
+                        gpu.window.request_redraw();
+                    }
+                }
             }
             _ => {}
         }
@@ -759,6 +790,7 @@ fn aim(
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let started = Instant::now();
     let mut dump = false;
+    let mut boxes = None;
     let mut measure = false;
     let mut save_baseline = false;
     let mut bounds = false;
@@ -778,10 +810,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut path = None;
     let mut shape = None;
     let mut chosen = Vec::new();
-    let mut args = std::env::args_os().skip(1);
+    let mut args = std::env::args_os().skip(1).peekable();
     while let Some(arg) = args.next() {
         if arg == "--dump" {
             dump = true;
+        } else if arg == "--boxes" {
+            // The names can be left out, so what follows may be the file.
+            let names = args.next_if(|next| {
+                let next = next.to_string_lossy();
+                !next.starts_with("--") && !next.to_lowercase().ends_with(".slime")
+            });
+            boxes = Some(names.unwrap_or_default().to_string_lossy().into_owned());
         } else if arg == "--benchmark" {
             measure = true;
         } else if arg == "--save-baseline" {
@@ -873,11 +912,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .ok_or(format!("{option} needs a number from 0 to 10"))?;
         } else if arg == "--help" || arg == "-h" {
             println!(
-                "slime [--dump] [--render out.png [--bounds [--box-depth n]] [--uv] [--sky] [--shadows] [--mesh] [--wireframe] [--camera-position x,y,z]\n      \
+                "slime [--dump] [--boxes [names]] [--render out.png [--bounds [--box-depth n]] [--uv] [--sky] [--shadows] [--mesh] [--wireframe] [--camera-position x,y,z]\n      \
                  [--camera-target x,y,z]] [--export out.glb] [--resolution n] [--bake-resolution n] [--keep-images] [--contrast x] [--saturation x] [--brightness x] [--ao x] [--shape name] [--set name=value]... [--no-cull]\n      \
                  [file.slime]\n\
                  slime --benchmark [--save-baseline]\n  \
                  --dump    Print bytecode and exit without opening a window.\n  \
+                 --boxes   Print the boxes of the parts that these functions make, as in oven,bakery/lamp, and how they lie\n            \
+                 to each other. Without names, the boxes of every part. Exit without opening a window.\n  \
                  --render  Write four views of the model to a PNG and exit without opening a window.\n  \
                  --bounds  Draw the bounding boxes of the model and of every union instead of the surface.\n  \
                  --box-depth  Show the boxes of unions nested this deeply. As many levels as fit in 5000 boxes unless given.\n  \
@@ -920,11 +961,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = path.unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(SESSION_FILE));
     // The viewer starts each session from the cube. --dump, --render and
     // --export read the file as it is, so they can use a session in progress.
-    if session && !dump && render.is_none() && export_to.is_none() {
+    if session && !dump && boxes.is_none() && render.is_none() && export_to.is_none() {
         if let Some(folder) = path.parent() {
             std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
         }
         std::fs::write(&path, SESSION).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    if let Some(names) = boxes {
+        if dump || render.is_some() || export_to.is_some() {
+            return Err("--boxes does not go with --dump, --render or --export".into());
+        }
+        let source =
+            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let folder = path.parent().unwrap_or(std::path::Path::new(""));
+        let name = shape.unwrap_or_else(|| entry(&path));
+        let found = slime::boxes(&source, &name, &chosen, folder, &names)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        std::io::stdout().lock().write_all(found.as_bytes())?;
+        return Ok(());
     }
     let program = load(&path, shape.as_deref(), &chosen)?;
     for set in &chosen {

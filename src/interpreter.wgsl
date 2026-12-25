@@ -3,7 +3,8 @@
 // and the grid sampler call it. surface_within leaves out every line marked
 // distance, and also finds where on its primitive the nearest surface is.
 // Lines marked displace are only there for a model with a DISPLACE, which also
-// gets the functions in displace.wgsl.
+// gets the functions in displace.wgsl. Those marked taper, or taper uv, are for
+// a model with a TAPERED, and taper.wgsl goes with them.
 // src/slime/measure.rs is distance_within in Rust: change both together.
 //
 // Beside each distance, surface_within keeps a place of three numbers:
@@ -140,6 +141,9 @@ fn surface_within(world: vec3f, limit: f32) -> Surface { // uv
                     distances[sd] *= wide * args.x;
                     places[sd].x *= wide; // uv
                 }
+                // A TAPERED left the width in z.
+                if args.z < 0.0 { distances[sd] *= p.z * args.x; } // taper
+                if args.z < 0.0 { places[sd].x *= p.z; } // taper uv
                 places[sd - 1u] = extrude_uv(places[sd - 1u], places[sd].x, distances[sd - 1u], distances[sd]); // uv
                 distances[sd - 1u] = corner(vec2f(distances[sd - 1u], distances[sd]));
             }
@@ -223,6 +227,16 @@ fn surface_within(world: vec3f, limit: f32) -> Surface { // uv
                 sd++;
                 pc += inst.y;
             }
+            // 44 is TAPERED: count, width per unit of the path, extent. Then the path.
+            case 44u: { // taper
+                let at = swept_taper(p, pc + 1u, inst.y, args.y, args.z); // taper
+                p = vec3f(at.across / at.wide, at.wide); // taper
+                distances[sd] = at.beyond; // taper
+                places[sd] = vec3f(at.across, at.walked); // taper uv
+                paints[sd] = NO_PAINT; // taper uv
+                sd++; // taper
+                pc += inst.y; // taper
+            } // taper
             case 37u, 38u: { // RING around y, or around z for a profile:
                 // count, which copy, the angle of the shape's middle.
                 let slice = 6.2831853 / args.x;
@@ -242,8 +256,22 @@ fn surface_within(world: vec3f, limit: f32) -> Surface { // uv
             case 40u: { p -= 2.0 * min(dot(p, args), 0.0) * args; } // MIRROR: normal
             case 41u: { distances[sd - 1u] = displaced(p, distances[sd - 1u], inst); } // displace
             case 42u: { distances[sd - 1u] = calmed(distances[sd - 1u], args.x, args.y); } // displace
-            case 26u: { // PAINT: the number of the material
-                paints[sd - 1u] = painted(paints[sd - 1u], args.x); // uv
+            case 45u: { // REGION: count, how far the paint fades beyond the region
+                // The records ahead measure a region where the sample is, and
+                // end in the PAINT that needs to know. The surface does not.
+                pc += inst.y; // distance
+                distances[sd] = args.y; // uv
+                places[sd] = vec3f(0.0); // uv
+                paints[sd] = NO_PAINT; // uv
+                sd++; // uv
+            }
+            case 26u: { // PAINT: the number of the material. After a REGION also how far it fades, and 1.
+                var share = 1.0; // uv
+                if args.z > 0.5 { // uv
+                    sd--; // uv
+                    share = region_share(distances[sd], args.y); // uv
+                } // uv
+                paints[sd - 1u] = painted_part(paints[sd - 1u], args.x, share); // uv
             }
             default: { return 100.0; } // distance
             default: { return Surface(vec3f(0.0), 100.0, painted(NO_PAINT, 0.0)); } // uv

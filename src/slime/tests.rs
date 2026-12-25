@@ -579,6 +579,43 @@ fn paint_marks_a_solid_with_a_material_slot() {
     // The interpreter gets the number of the slot: 2 for the second material.
     assert_eq!(p.ops[p.ops.len() - 2], [PAINT, 2f32.to_bits(), 0, 0]);
     assert!(p.listing().to_string().contains("PAINT 2"));
+    // A region is measured before the PAINT, and never while a ray looks for
+    // the surface.
+    let shape = "(union (box) (translate [3 0 0] (sphere)))";
+    let region = "(union (for [i (range 9)] (translate [i 0 0] (box :size 0.5))))";
+    let painted = body(&format!(
+        "(paint (material) :region {region} :blend 0.25 {shape})"
+    ))
+    .unwrap();
+    let start = painted.ops.iter().position(|op| op[0] == REGION).unwrap();
+    assert_eq!(painted.ops[start][2], 0.25f32.to_bits());
+    let end = start + painted.ops[start][1] as usize;
+    let one = 1f32.to_bits();
+    assert_eq!(painted.ops[end], [PAINT, 0, 0.25f32.to_bits(), one]);
+    assert!(painted.fades() && painted.listing().to_string().contains("REGION in the next"));
+    let places: Vec<_> = (0..50).map(|i| [i as f32 * 0.1, 0.4, 0.7]).collect();
+    let plain = body(shape).unwrap();
+    assert_eq!(
+        measure::distances(&painted, &places),
+        measure::distances(&plain, &places)
+    );
+    assert_eq!(painted.span, plain.span);
+    let hard = body(&format!("(paint (material) :region {region} {shape})")).unwrap();
+    assert!(!hard.fades());
+    for (expr, why) in [
+        (
+            "(paint (material) :blend 0.2 (box))",
+            "the edge of its :region",
+        ),
+        ("(paint (material) :region (circle) (box))", "is a solid"),
+        (
+            "(paint (material) :region (box) :blend -1 (box))",
+            "negative",
+        ),
+    ] {
+        let error = body(expr).unwrap_err();
+        assert!(error.contains(why), "{expr}: {error}");
+    }
     let moss = Material {
         color: Color::Rgb([0.2, 0.5, 0.1]),
         roughness: 0.9,
@@ -1056,6 +1093,11 @@ fn a_sweep_carries_its_profile_around_corners() {
         ),
         ("(sweep [[0 0 0]] (circle))", "2 to 1024"),
         ("(sweep [[0 0] [1 0]] (circle))", "3 vector components"),
+        ("(sweep :taper -1 [[0 0 0] [1 0 0]] (circle))", "negative"),
+        (
+            "(sweep :taper 0.5 [[0 0 0] [1 0 0] [1 0 1] [0 0 0]] (circle))",
+            "closed path",
+        ),
     ] {
         let err = body(expr).unwrap_err();
         assert!(err.contains(why), "{expr}: {err}");
@@ -1300,6 +1342,17 @@ fn new_operations_have_boxes_and_errors() {
             [-3., -3., -2.],
             [3., 3., 2.],
         ),
+        // So does a sweep, and copies along the same path with it.
+        (
+            "(sweep :taper 0.5 [[0 0 0] [0 0 8]] (rectangle :size 2))",
+            [-1.4142135; 3],
+            [1.4142135, 1.4142135, 8.7071068],
+        ),
+        (
+            "(populate :count 3 :taper 0.5 :radius 1 (box :size 1) [[0 0 0] [0 0 8]])",
+            [-0.5, 0.25, -0.5],
+            [0.5, 1.5, 8.25],
+        ),
         // A box from a point on a plane cuts along it.
         (
             "(intersection (box :size 4) (box :size 9 :from [0 0 1] :to [0 0 9]))",
@@ -1365,6 +1418,12 @@ fn a_program_splits_into_objects() {
     // Through paint and moves, but only the outermost union.
     let nested = "(translate [1 0 0] (paint (material) (union (box) (union (sphere) (torus)))))";
     assert_eq!(count(nested), 2);
+    // A region paints each of them where it stands, but not a row.
+    let region = "(paint (material) :region (box :size 9)";
+    assert_eq!(count(&format!("{region} (union (box) (sphere)))")), 2);
+    let row = format!("{region} (array :count 5 :axis [2 0 0] (sphere)))");
+    let row = body(&row).unwrap();
+    assert!(row.objects.iter().all(|object| object.rows.is_empty()));
     // An array is one object with a row.
     let row = body("(array :count 5 :axis [2 0 0] (sphere))").unwrap();
     assert_eq!(row.objects.len(), 1);
@@ -1474,6 +1533,54 @@ fn scatter_spreads_copies_evenly_over_a_surface() {
     let solids = encode("(defn myshape [] (scatter :count 5000 (sphere :r 0.1) (box)))");
     assert!(solids.unwrap_err().contains("from 1 to 4096"));
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn saved_parameters_are_the_new_defaults_and_nothing_else_changes() {
+    let source = "\u{feff}; (defn myshape [(r 9)] é)\r\n(defn other [(r 7)] (sphere :r r))\r\n\
+        (defn myshape [(r 0.5) ; not (r 1)\r\n  (name \"a ) \\\" b\") (size [1 (+ 1 1) 3]),\r\n  \
+        (wide (* 2 (+ 1 1))) (far 3)]\r\n  (union (other :r r) (translate [far 0 0] (box :size wide))))\r\n";
+    let mut program = encode(source).unwrap();
+    assert_eq!(program.with_defaults(source).unwrap(), source);
+    for (name, value) in [("r", 0.25), ("wide", -1.5), ("far", 12.0)] {
+        let p = program.params.iter_mut().find(|p| p.name == name);
+        p.unwrap().value = value;
+    }
+    // A box cannot be that wide, but this does not build it.
+    let saved = program.with_defaults(source).unwrap();
+    let expected = source
+        .replace("(r 0.5)", "(r 0.25)")
+        .replace("(wide (* 2 (+ 1 1)))", "(wide -1.5)")
+        .replace("(far 3)", "(far 12)");
+    assert_eq!(saved, expected);
+    assert!(!program.settle("(box)", saved.clone()));
+    assert!(program.settle(source, saved.clone()));
+    assert!(program.params.iter().all(|p| p.value == p.default));
+    assert_eq!(program.with_defaults(&saved).unwrap(), saved);
+
+    program.params[0].value = 1.0;
+    let error = program
+        .with_defaults("(defn myshape [] (box))")
+        .unwrap_err();
+    assert!(error.contains("no default for r"), "{error}");
+}
+
+#[test]
+fn scattered_copies_are_next_to_their_neighbours_in_the_program() {
+    let scatter = "(scatter :count 400 (sphere :r 0.1) (box :size [20 0.1 20]))";
+    let program = encode(&format!("(defn myshape [] {scatter})")).unwrap();
+    let moves = program.ops.iter().filter(|op| op[0] == TRANSLATE);
+    let at: Vec<_> = moves
+        .map(|op| [1, 2, 3].map(|i| f32::from_bits(op[i])))
+        .collect();
+    assert_eq!(at.len(), 400);
+    let far = |pair: &[[f32; 3]]| {
+        let way = [0, 1, 2].map(|i| pair[1][i] - pair[0][i]);
+        curve::dot(way, way).sqrt()
+    };
+    // Two random places on this square are about 10 apart.
+    let apart = at.windows(2).map(far).sum::<f32>() / 399.0;
+    assert!(apart < 2.5, "{apart}");
 }
 
 #[test]
@@ -1644,4 +1751,134 @@ fn displace_reads_its_image_where_the_shape_is_sampled() {
         assert!(error.contains(why), "{error}");
     }
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+fn boxes_of(source: &str, names: &str) -> Result<Vec<String>> {
+    let text = super::boxes(source, "myshape", &[], Path::new(""), names)?;
+    // One space between columns.
+    let line = |line: &str| line.split_whitespace().collect::<Vec<_>>().join(" ");
+    Ok(text.lines().map(line).collect())
+}
+
+#[test]
+fn boxes_tell_equal_calls_apart() {
+    let source = "(defn lamp [] (box :size 2))
+        (defn at [x s] (translate [x 0 0] s))
+        (defn bakery [] (union (lamp)
+          (at 10 (lamp))))
+        (defn myshape [] (union (bakery) (translate [0 20 0] (rotate [0 0 (/ pi 2)] (bakery)))))";
+    let all = [
+        "part line x y z",
+        "myshape 5 -1 to 11 -1 to 31 -1 to 1",
+        "bakery#1 5 -1 to 11 -1 to 1 -1 to 1",
+        "bakery#1/lamp#1 3 -1 to 1 -1 to 1 -1 to 1",
+        "bakery#1/lamp#2 4 9 to 11 -1 to 1 -1 to 1",
+        "bakery#2 5 -1 to 1 19 to 31 -1 to 1",
+        "bakery#2/lamp#1 3 -1 to 1 19 to 21 -1 to 1",
+        "bakery#2/lamp#2 4 -1 to 1 29 to 31 -1 to 1",
+    ];
+    assert_eq!(boxes_of(source, "").unwrap(), all);
+    // Seen from the bakery, there is one, where it was built.
+    let text = super::boxes(source, "bakery", &[], Path::new(""), "lamp").unwrap();
+    let last = text.lines().last().unwrap();
+    assert_eq!(last.split_whitespace().last(), Some("8"), "{text}");
+    // A function that is given a shape is a part when it is asked for.
+    assert_eq!(
+        boxes_of(source, "at").unwrap()[1],
+        "at#1 4 9 to 11 -1 to 1 -1 to 1"
+    );
+    // Only lamps in a bakery, whose own box is not asked for.
+    assert_eq!(boxes_of(source, "bakery/lamp").unwrap()[1], all[3]);
+}
+
+#[test]
+fn boxes_say_how_parts_lie() {
+    let source = "(defn a [] (box :size 2))
+        (defn b [] (translate [1.5 0 0] (box :size 2)))
+        (defn c [] (translate [-2 0 0] (box :size 2)))
+        (defn d [] (translate [4 5 0] (box :size 2)))
+        (defn hole [] (sphere :r 0.5))
+        (defn unused [] (box))
+        (defn flat [] (circle))
+        (defn myshape [] (union (difference (a) (hole)) (b) (c) (d) (extrude 1 (flat))))";
+    let found = boxes_of(source, "a,b,c,d").unwrap();
+    assert_eq!(
+        found[5..],
+        [
+            "",
+            "a b overlap 0.5 x 2 x 2",
+            "a c touch",
+            "a d apart 3.606",
+            "b c apart 1.5",
+            "b d apart 3.041",
+            "c d apart 5",
+        ]
+    );
+    let hole = "hole 8 -0.5 to 0.5 -0.5 to 0.5 -0.5 to 0.5 cuts";
+    assert_eq!(boxes_of(source, "hole").unwrap()[1], hole);
+    for (names, why) in [
+        ("oven", "no function oven"),
+        ("unused", "no part unused"),
+        ("flat", "no part flat"),
+        ("a/b", "no part a/b"),
+        ("a,,b", "missing"),
+    ] {
+        let error = boxes_of(source, names).unwrap_err();
+        assert!(error.contains(why), "{error}");
+    }
+}
+
+#[test]
+fn boxes_hold_lists_loops_and_copies() {
+    let body = |body: &str| {
+        let source = format!(
+            "(defn post [] (box :size 1))
+            (defn pair [] [(post) (translate [4 0 0] (post))])
+            (defn myshape [] {body})"
+        );
+        move |names: &str| boxes_of(&source, names).unwrap()[1..].to_vec()
+    };
+    // A list is one part, also when there are two of it.
+    let lists = body("(union (pair) (translate [0 9 0] (pair)))");
+    let pairs = lists("pair");
+    assert_eq!(pairs[0], "pair#1 3 -0.5 to 4.5 -0.5 to 0.5 -0.5 to 0.5");
+    assert_eq!(pairs[1], "pair#2 3 -0.5 to 4.5 8.5 to 9.5 -0.5 to 0.5");
+    let loops = body("(for [i (range 3)] (translate [(* 2 i) 0 0] (post)))");
+    assert_eq!(
+        loops("post")[2],
+        "post#3 3 3.5 to 4.5 -0.5 to 0.5 -0.5 to 0.5"
+    );
+    let array = body("(translate [1 0 0] (array :count 5 :axis [2 0 0] (post)))");
+    let row = "post 3 0.5 to 9.5 -0.5 to 0.5 -0.5 to 0.5 5 copies";
+    assert_eq!(array("post"), [row]);
+    let ring = body("(ring 4 (translate [3 0 0] (post)))");
+    let round = "post 3 -3.5 to 3.5 -0.5 to 0.5 -3.5 to 3.5 4 copies";
+    assert_eq!(ring("post"), [round]);
+    let mirror = body("(mirror [1 0 0] (translate [3 0 0] (post)))");
+    assert_eq!(
+        mirror("post")[1],
+        "post#2 3 -3.5 to -2.5 -0.5 to 0.5 -0.5 to 0.5"
+    );
+    let long = body("(elongate [2 0 0] (post))");
+    let [min, max] = encode("(defn myshape [] (elongate [2 0 0] (box :size 1)))")
+        .unwrap()
+        .span;
+    let x = format!("post 3 {} to {} ", min[0], max[0]);
+    assert!(long("post")[0].starts_with(&x), "{:?} {x}", long("post"));
+}
+
+#[test]
+fn tags_do_not_change_the_program() {
+    let source = "(defn post [] (cylinder :r 0.2 :h 2))
+        (defn fence [n] (for [i (range n)] (translate [i 0 0] (post))))
+        (defn myshape [] (union (fence 20) (rotate [0 1 0] (fence 20)) (ring 6 (translate [30 0 0] (post)))))";
+    let forms = syntax::parse(source).unwrap();
+    let all = boxes::Wanted::new("").unwrap();
+    let build = |wanted| {
+        let model = eval::construct(&forms, "myshape", &[], Path::new(""), wanted).unwrap();
+        (model.0.tagged, model.0.program().unwrap())
+    };
+    let (plain, tagged) = (build(None), build(Some(&all)));
+    assert_eq!((plain.0, tagged.0), (false, true));
+    assert_eq!(plain.1, tagged.1);
 }

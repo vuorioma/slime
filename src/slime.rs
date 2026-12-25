@@ -1,5 +1,6 @@
 //! Construction produces typed shape trees. Emission visits them in sample order.
 mod bounds;
+mod boxes;
 mod cards;
 mod curve;
 mod dump;
@@ -17,6 +18,7 @@ mod tests;
 use crate::heights::{self, HeightMap};
 use crate::texture::Image;
 use bounds::{Aabb, Placement};
+pub use boxes::boxes;
 pub use cards::Card;
 pub use params::Frame;
 pub use params::Parameter;
@@ -31,15 +33,15 @@ pub type Instruction = [u32; 4];
 /// interpreter keeps the four that weigh most at each point of the surface.
 pub const MAX_MATERIALS: usize = 256;
 
-// The instructions of the interpreter: 42 in total.
+// The instructions of the interpreter: 44 in total.
 //   Solids:           BOX, SPHERE, CYLINDER, CONE, TORUS
 //   Profiles:         CIRCLE, RECTANGLE, POLYGON, STROKE
-//   Profile to solid: SLAB, EXTRUDE, REVOLVE, REVOLVED, SWEEP
+//   Profile to solid: SLAB, EXTRUDE, REVOLVE, REVOLVED, SWEEP, TAPERED
 //   Move the sample:  ROTATE, TRANSLATE, SCALE, ELONGATE, REFLECT, MIRROR
 //   Repeat:           ARRAY, RING, RING_FLAT
 //   Combine:          UNION, INTERSECTION, DIFFERENCE, SMOOTH
 //   Change distance:  OFFSET, SHELL, SCALE_DISTANCE, DISPLACE, CALM
-//   Material:         PAINT
+//   Material:         PAINT, REGION
 //   Stack:            PUSH_POSITION, POP_POSITION, SEED
 //   Culling:          SKIP
 //   Data for others:  VERTEX, STEP, SIDE, CENTRE, HALF_SIZE
@@ -62,13 +64,13 @@ const RECTANGLE: u32 = 16;
 const POLYGON: u32 = 17; // VERTEX count, 1 with arcs
 const VERTEX: u32 = 18;
 const SLAB: u32 = 19; // height; with a taper also the width gained per unit of z, and at z = 0
-const EXTRUDE: u32 = 20; // joins SLAB or SWEEP and profile; for a taper, a safety factor and SLAB's widths
+const EXTRUDE: u32 = 20; // joins SLAB or SWEEP and profile; for a taper, a safety factor and SLAB's widths, or 0 and -1 after a TAPERED
 const REVOLVE: u32 = 21;
 const SKIP: u32 = 22;
 const CENTRE: u32 = 23;
 const HALF_SIZE: u32 = 24;
 const REVOLVED: u32 = 25; // ends a REVOLVE profile, finishes its texture coordinates
-const PAINT: u32 = 26; // gives a material the weight no paint inside has claimed
+const PAINT: u32 = 26; // gives a material the weight no paint inside has claimed; after a REGION, how far it fades and 1
 const ARRAY: u32 = 27; // count, 0 nearest or 1 second nearest copy, middle in steps; then a STEP
 const STEP: u32 = 28; // vector from one ARRAY copy to the next
 const SEED: u32 = 29; // pushes the top distance again, can grow it slightly
@@ -85,6 +87,8 @@ const REFLECT: u32 = 39; // reflects the sample in the plane through the origin 
 const MIRROR: u32 = 40; // REFLECT, but only for a sample behind the plane
 const DISPLACE: u32 = 41; // which height map, the height of white, how many units wide the image is
 const CALM: u32 = 42; // makes a distance safe that RAW ones went into: how high they reach, their smallest scale
+const REGION: u32 = 45; // how many records measure a region, PAINT included; how far its paint fades
+const TAPERED: u32 = 44; // SWEEP that narrows: path record count, width gained per unit of the path, profile's extent
 /// Which image, height. Only in the tree: cards leave it before emission.
 const CARD: u32 = 43;
 /// Added to the height map's number in a DISPLACE whose distance goes into a
@@ -138,10 +142,11 @@ pub static CULL: AtomicBool = AtomicBool::new(true);
 /// The distance that the interpreter starts with takes one place.
 const STACK_SIZE: usize = 16;
 const MAX_NESTING: usize = 96;
-/// The most records of a program: 256 MiB of them. That is as large as wgpu's
-/// default limits let a buffer be, and twice what they let a shader read, so
-/// the GPU is asked for more. One that cannot do that takes shorter programs.
-pub const MAX_WORDS: usize = 1 << 24;
+/// The most records of a program: 2 GiB of them. That is eight times as large as
+/// wgpu's default limits let a buffer be, and sixteen times what they let a shader
+/// read, so the GPU is asked for more. One that cannot do that takes shorter programs.
+/// Twice as many would not fit the 32 bits that wgpu has for the size.
+pub const MAX_WORDS: usize = 1 << 27;
 /// How many boxes the Box view starts with at most.
 const FEW_BOXES: usize = 5000;
 
@@ -182,6 +187,17 @@ pub struct Program {
     source: String,
     /// Where the paths of textures start: the folder of the source file.
     folder: PathBuf,
+}
+
+impl Program {
+    /// Whether it has a TAPERED.
+    pub fn tapered(&self) -> bool {
+        self.ops.iter().any(|op| op[0] == TAPERED)
+    }
+    /// Whether it has a PAINT that fades at the edge of its region.
+    pub fn fades(&self) -> bool {
+        self.ops.iter().any(|op| op[0] == PAINT && op[2] != 0)
+    }
 }
 
 /// A part of the model that stands by itself: an operand of the model's
@@ -266,6 +282,18 @@ fn split(shape: &Shape, whole: bool) -> Result<Vec<Part>> {
         Kind::Modifier(op, child) if op[0] == PAINT => {
             rewrap(split(child, whole)?, &|s| Kind::Modifier(*op, s))
         }
+        // The region paints each part where that stands. In a row it would
+        // paint every copy like the first, so a row stays whole.
+        Kind::Region(op, region, child) => {
+            let parts = split(child, whole)?;
+            if parts.iter().any(|part| !part.rows.is_empty()) {
+                return Ok(vec![Part {
+                    shape: shape.clone(),
+                    rows: Vec::new(),
+                }]);
+            }
+            rewrap(parts, &|s| Kind::Region(*op, region.clone(), s))
+        }
         Kind::Copies(fold, child) if shape.dim == 3 && fold[0][0] == ARRAY => {
             let mut parts = split(child, whole)?;
             for part in &mut parts {
@@ -333,9 +361,47 @@ impl Program {
         *self = build(&self.source, &self.entry, &self.params, &self.folder)?;
         Ok(())
     }
+
+    /// The source with the parameters' current values as their defaults.
+    /// Only the defaults that differ are written, and nothing else changes.
+    pub fn with_defaults(&self, source: &str) -> Result<String> {
+        let places = syntax::defaults(source, &self.entry);
+        let mut changes = Vec::new();
+        for p in self.params.iter().filter(|p| p.value != p.default) {
+            let place = places.iter().find(|(name, _)| *name == p.name);
+            let Some((_, place)) = place else {
+                return Err(format!(
+                    "the file has no default for {} in {}",
+                    p.name, self.entry
+                ));
+            };
+            changes.push((place.clone(), p.value));
+        }
+        // From the end, so that the places before stay right.
+        changes.sort_by_key(|(place, _)| std::cmp::Reverse(place.start));
+        let mut saved = source.to_owned();
+        for (place, value) in changes {
+            saved.replace_range(place, &value.to_string());
+        }
+        Ok(saved)
+    }
+
+    /// Takes over what `with_defaults` made of `source`, if that is what
+    /// this program was built from.
+    pub fn settle(&mut self, source: &str, saved: String) -> bool {
+        if self.source != source {
+            return false;
+        }
+        self.source = saved;
+        for p in &mut self.params {
+            p.default = p.value;
+        }
+        true
+    }
 }
 
 type Shape = Rc<Node>;
+#[derive(Clone)]
 struct Node {
     dim: u8,
     /// Reach from the local origin, the bound of last resort.
@@ -355,9 +421,16 @@ struct Node {
     displaced: bool,
     /// Whether there is a card in it.
     carded: bool,
+    /// Whether there is nothing but cards in it.
+    only_cards: bool,
+    /// The call that made it, and whether it or a shape in it has one. Only
+    /// --boxes asks for tags.
+    tag: Option<Rc<boxes::Tag>>,
+    tagged: bool,
     kind: Kind,
 }
 
+#[derive(Clone)]
 enum Kind {
     Leaf(Instruction),
     /// A POLYGON or STROKE and its VERTEX records.
@@ -365,12 +438,15 @@ enum Kind {
     Transform(Instruction, Shape),
     Modifier(Instruction, Shape),
     Extrude(Instruction, Shape),
-    /// The SWEEP, the records of its path, and the profile.
+    /// The SWEEP or TAPERED, the records of its path, and the profile.
     Sweep(Instruction, Vec<Instruction>, Shape),
     /// Equal copies: the records that fold space onto the nearest one, an
     /// ARRAY and its STEP or a RING, and the shape.
     Copies(Vec<Instruction>, Shape),
     Fold(Instruction, Vec<Shape>),
+    /// A PAINT for the part of the shape that is in a region: the region, and
+    /// the shape.
+    Region(Instruction, Shape, Shape),
 }
 
 fn simple(code: u32) -> Instruction {
@@ -394,6 +470,10 @@ impl Node {
             }
             Kind::Sweep(_, path, s) => (s.depth + 1, s.records + path.len() + 2),
             Kind::Copies(_, s) => (s.depth + 1, 2 * s.records),
+            Kind::Region(_, region, s) => (
+                1 + s.depth.max(region.depth),
+                s.records + region.records + 2,
+            ),
             Kind::Fold(_, ss) => (
                 1 + ss.iter().map(|s| s.depth).max().unwrap_or(0),
                 ss.iter().map(|s| s.records + 1).sum(),
@@ -409,11 +489,21 @@ impl Node {
             Kind::Leaf(_) | Kind::Points(..) => false,
             Kind::Modifier(op, s) => op[0] == DISPLACE || s.displaced,
             Kind::Transform(_, s) | Kind::Extrude(_, s) | Kind::Sweep(_, _, s) => s.displaced,
-            Kind::Copies(_, s) => s.displaced,
+            Kind::Copies(_, s) | Kind::Region(_, _, s) => s.displaced,
             Kind::Fold(_, shapes) => shapes.iter().any(|s| s.displaced),
         };
+        let tagged = match &kind {
+            Kind::Leaf(_) | Kind::Points(..) => false,
+            Kind::Transform(_, s) | Kind::Modifier(_, s) | Kind::Copies(_, s) => s.tagged,
+            Kind::Region(_, _, s) => s.tagged,
+            Kind::Extrude(..) | Kind::Sweep(..) => false,
+            Kind::Fold(_, shapes) => shapes.iter().any(|s| s.tagged),
+        };
         Ok(Rc::new(Node {
+            tag: None,
+            tagged,
             carded: cards::within(&kind)?,
+            only_cards: cards::only(&kind),
             displaced,
             dim,
             bound: bounds::of(dim, radius, &kind, true),
@@ -449,7 +539,9 @@ impl Node {
                 }
             }
             // The boxes of the first copy.
-            Kind::Modifier(_, s) | Kind::Copies(_, s) => s.outline(at, level, out),
+            Kind::Modifier(_, s) | Kind::Copies(_, s) | Kind::Region(_, _, s) => {
+                s.outline(at, level, out)
+            }
             // Profiles are flat and their boxes have no depth to draw.
             Kind::Leaf(_) | Kind::Points(..) | Kind::Extrude(..) | Kind::Sweep(..) => {}
         }
@@ -469,9 +561,11 @@ fn stack_depths(ops: &[Instruction]) -> Result<(usize, usize)> {
             PUSH_POSITION => p += 1,
             POP_POSITION if p > 0 => p -= 1,
             BOX | SPHERE | CIRCLE | RECTANGLE | POLYGON | SLAB => d += 1,
-            CYLINDER | CONE | TORUS | STROKE | SWEEP => d += 1,
+            CYLINDER | CONE | TORUS | STROKE | SWEEP | TAPERED => d += 1,
             SEED if d > 0 => d += 1,
             UNION | INTERSECTION | DIFFERENCE | SMOOTH | EXTRUDE if d >= 2 => d -= 1,
+            REGION if d > 0 => d += 1,
+            PAINT if op[3] != 0 && d >= 2 => d -= 1,
             OFFSET | SHELL | SCALE_DISTANCE | REVOLVED | PAINT | DISPLACE | CALM if d > 0 => {}
             ROTATE | TRANSLATE | SCALE | REVOLVE | VERTEX | CENTRE | HALF_SIZE | ARRAY | STEP => {}
             SIDE | RING | RING_FLAT | REFLECT | MIRROR | ELONGATE => {}
@@ -515,7 +609,7 @@ fn build(source: &str, entry: &str, chosen: &[Parameter], folder: &Path) -> Resu
     let forms = syntax::parse(source)?;
     // What construction has read stays in memory until it is read again below.
     let (whole, params, materials, maps, pictures, _read) =
-        eval::construct(&forms, entry, chosen, folder)?;
+        eval::construct(&forms, entry, chosen, folder, None)?;
     let image = |material: &Material| match &material.color {
         Color::Texture(path) => crate::texture::shared(&folder.join(path)).map(Some),
         Color::Rgb(_) => Ok(None),
@@ -545,7 +639,7 @@ fn build(source: &str, entry: &str, chosen: &[Parameter], folder: &Path) -> Resu
     let aspects: Vec<f32> = card_images.iter().map(aspect).collect();
     let mut cards = Vec::new();
     cards::collect(&whole, Placement::WORLD, &aspects, &mut cards)?;
-    let [solid, _] = cards::part(&whole)?;
+    let solid = cards::solids(&whole)?;
     let shape = solid.map_or_else(cards::nothing, Ok)?;
     let ops = shape.program()?;
     let (positions, distances) = stack_depths(&ops)?;

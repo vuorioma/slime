@@ -2,8 +2,12 @@ use super::*;
 
 #[test]
 fn validate_shader() {
-    let shader = shader(false);
-    assert!(!shader.contains("displaced("));
+    let plain = Extras::default();
+    let kinds = [(false, false), (true, false), (false, true), (true, true)];
+    let [_, displaced, tapered, both] =
+        kinds.map(|(displaced, tapered)| Extras { displaced, tapered });
+    let shader = shader(plain);
+    assert!(!shader.contains("displaced(") && !shader.contains("swept_taper("));
     // Only surface_within carries the places that texture coordinates come from.
     let measuring = &shader[shader.find("fn distance_within").unwrap()..];
     let measuring = &measuring[..measuring.find("fn surface_within").unwrap()];
@@ -15,16 +19,20 @@ fn validate_shader() {
         with(field::SAMPLE),
         with(field::PROBE),
         with(field::OPEN),
-        super::shader(true).to_owned(),
-        tracer(false, true, false).to_owned(),
-        tracer(true, true, false).to_owned(),
-        tracer(false, false, true).to_owned(),
-        tracer(true, true, true).to_owned(),
+        super::shader(displaced).to_owned(),
+        super::shader(tapered).to_owned(),
+        super::shader(both).to_owned(),
+        tracer(both, true, true).to_owned(),
+        tracer(plain, true, false).to_owned(),
+        tracer(displaced, true, false).to_owned(),
+        tracer(plain, false, true).to_owned(),
+        tracer(both, true, true).to_owned(),
         with(cards::CARDS),
         with(boxes::BOXES),
         mesh_shader(),
-        shadow::shader(false),
-        shadow::shader(true),
+        shadow::shader(plain),
+        shadow::shader(displaced),
+        shadow::shader(tapered),
         sky::shiny_shader(),
         sky::matte_shader(),
     ] {
@@ -60,7 +68,7 @@ fn dx12_distances() {
     "#;
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: None,
-        source: wgpu::ShaderSource::Wgsl(format!("{}\n{probe}", shader(false)).into()),
+        source: wgpu::ShaderSource::Wgsl(format!("{}\n{probe}", shader(Extras::default())).into()),
     });
     let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         module: &module,
@@ -272,6 +280,7 @@ fn texture_coordinates_follow_the_primitives() {
         ),
         // Around a tapered wire the outline is as long as it is there.
         ("(extrude 2 :taper 0.5 (circle :r 1))", [0.0, 0.75, 0.0], [0.0, quarter * 0.75]),
+        ("(sweep :taper 0.5 [[0 0 -1] [0 0 1]] (circle :r 1))", [0.0, 0.75, 0.0], [1.0, quarter * 0.75]),
         // A wire: u along it, v around it.
         ("(extrude 2 (circle :r 0.5))", [0.5, 0.0, 0.3], [0.3, 0.0]),
         ("(extrude 2 (circle :r 0.5))", [0.0, 0.5, -0.7], [-0.7, quarter * 0.5]),
@@ -549,7 +558,7 @@ fn a_turned_box_has_its_vertices_on_its_faces() {
         })
         .collect();
     let about = field.surfaces(&device, &queue, &program, &middles).unwrap();
-    crate::simplify::finish(&field.progress, &mut mesh, &about, grid.cell).unwrap();
+    crate::simplify::finish(&field.progress, &mut mesh, &about, grid.cell, false).unwrap();
     let (off_after, cut_after, vertices, triangles) = count(&mesh);
     println!("finished: {off_after} of {vertices} vertices off the faces, {cut_after} of {triangles} triangles cut a corner");
     assert!(
@@ -658,6 +667,8 @@ fn the_cpu_measures_what_the_shader_does() {
         "(revolve (translate [1.5 0] (rectangle :size [0.5 1])))",
         "(sweep [[-2 0 0] [0 1 0] [1 1 2]] (rectangle :size [0.6 0.3]))",
         "(sweep [[-2 0 -2] [2 0 -2] [0 1 2] [-2 0 -2]] (circle :r 0.3))",
+        "(sweep :taper 0.2 [[-2 0 0] [0 1 0] [1 1 2]] (rectangle :size [0.6 0.3]))",
+        "(sweep :taper 0.1 (path [-2 0 0] (bezier [0 3 0] [2 0 2] [0 0 -1])) (circle :r 0.5))",
         "(array :count 4 :axis [1.5 0 0] (translate [-2 0.2 0] (sphere :r 0.6)))",
         "(ring 7 (translate [2 0 0.3] (box :size [1 0.4 0.5])))",
         "(extrude 1 (ring 5 (translate [2 0] (circle :r 0.5))))",
@@ -918,13 +929,100 @@ fn a_tapered_extrusion_is_safe_to_trace() {
     }
 }
 
+// A tapered sweep is where a cone is, also around a corner, and stays whole
+// where a thick part curls past a thin one.
+#[test]
+#[ignore = "requires a GPU"]
+fn a_tapered_sweep_is_whole_and_safe_to_trace() {
+    let mut probe = Probe::new(4.0);
+    for (taper, top) in [("0.4", "0.6"), ("0", "0.0015"), ("2", "3")] {
+        let straight = "[[0 -1 0] [0 -0.3 0] [0 0.2 0] [0 1 0]]";
+        let sweep = probe.measure(&format!(
+            "(sweep :taper {taper} {straight} (circle :r 1.5))"
+        ));
+        let cone = probe.measure(&format!("(cone :r 1.5 :top {top} :h 2)"));
+        for ((a, b), p) in sweep.iter().zip(&cone).zip(&probe.points) {
+            let same = (*a < 0.0) == (*b < 0.0) || b.abs() < 1e-3;
+            assert!(same, "at {p:?}: {a}, not {b}");
+            // Inside, a sweep does not see how near its flat ends are.
+            assert!(*a < 0.0 || *a <= b + 1e-3, "at {p:?}: {a}, longer than {b}");
+        }
+    }
+    // Along a fine curve it is the union of balls as wide as it is there.
+    let curl = |i: usize| {
+        let (t, turn) = (i as f32 / 400.0, i as f32 / 400.0 * 9.0);
+        let r = 1.9 - 1.6 * t;
+        ([r * turn.cos(), 0.6 * t, r * turn.sin()], t)
+    };
+    let points: Vec<_> = (0..=400).map(curl).collect();
+    let mut walked = vec![0.0f32];
+    for ends in points.windows(2) {
+        let step = [0, 1, 2].map(|i| ends[1].0[i] - ends[0].0[i]);
+        walked.push(walked.last().unwrap() + step.iter().map(|x| x * x).sum::<f32>().sqrt());
+    }
+    let total = walked[400];
+    let list: Vec<_> = points
+        .iter()
+        .map(|(p, _)| format!("[{} {} {}]", p[0], p[1], p[2]))
+        .collect();
+    let body = format!("(sweep :taper 0.1 [{}] (circle :r 0.6))", list.join(" "));
+    let spread = probe.points.clone();
+    probe.points = spread.iter().map(|p| p.map(|x| 0.6 * x)).collect();
+    let found = probe.measure(&body);
+    let mut inside = 0;
+    for (d, p) in found.iter().zip(&probe.points) {
+        let ball = |(i, (at, _)): (usize, &([f32; 3], f32))| {
+            let away = [0, 1, 2].map(|k| p[k] - at[k]);
+            away.iter().map(|x| x * x).sum::<f32>().sqrt() - 0.6 * (1.0 - 0.9 * walked[i] / total)
+        };
+        let balls = points.iter().enumerate().map(ball).fold(f32::MAX, f32::min);
+        // The ends are flat, not round, so keep to where they are not nearest.
+        let end = |at: [f32; 3]| (0..3).map(|k| (p[k] - at[k]).powi(2)).sum::<f32>().sqrt() < 0.8;
+        if balls > 0.2 || end(points[0].0) || end(points[400].0) {
+            continue;
+        }
+        assert!(
+            (*d < 0.0) == (balls < 0.0) || balls.abs() < 0.02,
+            "at {p:?}: {d}, not {balls}"
+        );
+        assert!(
+            *d <= balls.max(0.0) + 0.02,
+            "at {p:?}: {d}, longer than {balls}"
+        );
+        inside += (balls < -0.02) as u32;
+    }
+    assert!(inside > 50, "{inside}");
+    probe.points = spread;
+    // Around sharp corners no two samples differ by more than they are apart.
+    for body in [
+        "(sweep :taper 0.2 [[-2 0 -1] [1.5 0 -1] [1.5 0 2]] (rectangle :size [0.8 0.5]))",
+        "(sweep :taper 3 [[-2 0 -1] [1.5 0 -1] [1.5 1 2]] (circle :r 0.3))",
+    ] {
+        let here = probe.measure(body);
+        for step in [[0.01, 0.0, 0.0], [0.0, 0.0, 0.01], [0.005, 0.005, -0.00707]] {
+            let points = probe.points.clone();
+            for p in &mut probe.points {
+                *p = [0, 1, 2].map(|i| p[i] + step[i]);
+            }
+            let there = probe.measure(body);
+            for ((a, b), p) in here.iter().zip(&there).zip(&points) {
+                // Only near the surface: far from it the nearest piece changes.
+                if a.abs() < 0.1 {
+                    assert!((a - b).abs() < 0.0101 + 2e-5, "{body} at {p:?}: {a} {b}");
+                }
+            }
+            probe.points = points;
+        }
+    }
+}
+
 // Skipping changes nothing that surface_at finds: a program without its SKIP
 // records gives the same distances, places and paint.
 #[test]
 #[ignore = "requires a GPU"]
 fn skipping_changes_nothing() {
     let probe = Probe::new(6.0);
-    let source = "(def red (material :color [1 0 0]))
+    let hard = "(def red (material :color [1 0 0]))
         (def blue (material :color [0 0 1]))
         (defn thing [i]
           (let [at (- (* 10 (randf [i 1])) 5)
@@ -943,21 +1041,43 @@ fn skipping_changes_nothing() {
             (smooth-union 0.4 (box :size 1) (for [i (range 90 110)] (thing i)))
             (mirror [1 0 0] (translate [6 0 0] (scale 0.4 (union (for [i (range 110 120)] (thing i))))))
             (array 3 [0 2 0] (translate [0 -4 0] (sphere :r 0.5)))))";
-    let culled = crate::slime::encode(source).unwrap();
-    let mut plain = crate::slime::encode(source).unwrap();
-    plain.ops.retain(|op| !(22..=24).contains(&op[0]));
-    assert!(plain.ops.len() + 300 < culled.ops.len());
-    let find = |program: &Program| {
-        let found = probe
-            .field
-            .surfaces(&probe.device, &probe.queue, program, &probe.points);
-        found.unwrap()
-    };
-    let (culled, plain) = (find(&culled), find(&plain));
-    for ((a, b), p) in culled.iter().zip(&plain).zip(&probe.points) {
-        // The last digit of a blended weight can differ.
-        let same = a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-5);
-        assert!(same, "at {p:?}: {a:?}, not {b:?}");
+    // A region has boxes to skip as well.
+    let region =
+        "(union (for [i (range 12)] (translate [(- i 6) 0 0] (rotate [i 0 0] (box :size 0.8)))))";
+    let soft = hard.replace(
+        "(paint red",
+        &format!("(paint red :region {region} :blend 0.9"),
+    );
+    let soft = soft.replace(
+        "(paint blue (union",
+        &format!("(paint blue :region {region} (union"),
+    );
+    for source in [hard, &soft] {
+        let culled = crate::slime::encode(source).unwrap();
+        let mut plain = crate::slime::encode(source).unwrap();
+        plain.ops.retain(|op| !(22..=24).contains(&op[0]));
+        assert!(plain.ops.len() + 300 < culled.ops.len());
+        let find = |program: &Program| {
+            let found = probe
+                .field
+                .surfaces(&probe.device, &probe.queue, program, &probe.points);
+            found.unwrap()
+        };
+        let (culled, plain) = (find(&culled), find(&plain));
+        for ((a, b), p) in culled.iter().zip(&plain).zip(&probe.points) {
+            // The last digit of a blended weight can differ, and which of the
+            // four places a material has.
+            let weight = |of: &[f32; 12], material: f32| -> f32 {
+                (0..4)
+                    .filter(|i| of[4 + i] == material)
+                    .map(|i| of[8 + i])
+                    .sum()
+            };
+            let near = |a: f32, b: f32| (a - b).abs() < 1e-5;
+            let same = (0..4).all(|i| near(a[i], b[i]))
+                && (0..4).all(|m| near(weight(a, m as f32), weight(b, m as f32)));
+            assert!(same, "at {p:?}: {a:?}, not {b:?}");
+        }
     }
 }
 
@@ -1005,6 +1125,8 @@ fn paint_gives_material_slots_their_weights() {
     let field = field::Field::new(&device);
     let left = "(translate [-1 0 0] (box :size 1))";
     let right = "(translate [1 0 0] (box :size 1))";
+    let long = "(box :size [2 1 1])";
+    let beyond = "(translate [5 0 0] (box :size 10))";
     let on_left = [-1.0, 0.5, 0.0];
     let on_right = [1.0, 0.5, 0.0];
     let between = [0.0, 0.1, 0.2];
@@ -1057,6 +1179,52 @@ fn paint_gives_material_slots_their_weights() {
             format!("(paint {green} (smooth-union 0.5 (paint {red} {left}) {right}))"),
             between,
             [0.0, 0.5, 0.5, 0.0],
+        ),
+        // Paint in a region: all inside, nothing outside, and the paint
+        // around it gets the rest. The region here is everything with x > 0.
+        (
+            format!("(paint {green} (paint {red} :region {beyond} {long}))"),
+            [0.01, 0.5, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+        ),
+        (
+            format!("(paint {green} (paint {red} :region {beyond} {long}))"),
+            [-0.01, 0.5, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+        ),
+        // With a :blend it is half on the edge, and fades as far either way.
+        (
+            format!("(paint {green} (paint {red} :region {beyond} :blend 0.4 {long}))"),
+            [0.0, 0.5, 0.0],
+            [0.0, 0.5, 0.5, 0.0],
+        ),
+        (
+            format!("(paint {green} (paint {red} :region {beyond} :blend 0.4 {long}))"),
+            [-0.2, 0.5, 0.0],
+            [0.0, 0.15625, 0.84375, 0.0],
+        ),
+        (
+            format!("(paint {green} (paint {red} :region {beyond} :blend 0.4 {long}))"),
+            [-0.41, 0.5, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+        ),
+        // The region is scaled and turned with the paint, and so is the fade.
+        (
+            format!("(rotate [0 pi 0] (scale 0.5 (paint {green} (paint {red} :region {beyond} :blend 0.4 {long}))))"),
+            [0.1, 0.25, 0.0],
+            [0.0, 0.15625, 0.84375, 0.0],
+        ),
+        // One region over another: the inner takes its share first.
+        (
+            format!("(paint {green} :region {beyond} :blend 0.4 (paint {red} :region {beyond} :blend 0.4 {long}))"),
+            [0.0, 0.5, 0.0],
+            [0.25, 0.5, 0.25, 0.0],
+        ),
+        // Of several shapes, copies and all, and next to one without paint.
+        (
+            format!("(union (translate [0 3 0] (box)) (paint {red} :region {beyond} :blend 0.4 (union {long} (for [i (range 1 9)] (translate [0 0 (* 3 i)] {long})))))"),
+            [0.2, 0.5, 3.0],
+            [0.15625, 0.84375, 0.0, 0.0],
         ),
         // Paint goes through transforms and modifiers.
         (

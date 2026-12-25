@@ -3,10 +3,10 @@
 //! as quads.
 use super::*;
 
-/// The most cards that a model can have: 96 MiB of them on the GPU. Twice as
-/// many would not fit the 128 MiB that wgpu's default limits let a storage
-/// buffer be.
-pub const MAX_CARDS: usize = 1 << 21;
+/// The most cards that a model can have: 384 MiB of them on the GPU, which is
+/// asked for more than wgpu's default limits. One that cannot do that takes
+/// fewer. While a model is built, its cards take several times as much memory.
+pub const MAX_CARDS: usize = 1 << 23;
 
 /// A card where it stands in the world.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -36,6 +36,7 @@ pub fn part(shape: &Shape) -> Result<[Option<Shape>; 2]> {
     match &shape.kind {
         Kind::Transform(op, child) => under(child, &|s| Kind::Transform(*op, s)),
         Kind::Modifier(op, child) => under(child, &|s| Kind::Modifier(*op, s)),
+        Kind::Region(op, region, child) => under(child, &|s| Kind::Region(*op, region.clone(), s)),
         Kind::Fold(op, shapes) => {
             let mut parts = [Vec::new(), Vec::new()];
             for shape in shapes {
@@ -52,6 +53,37 @@ pub fn part(shape: &Shape) -> Result<[Option<Shape>; 2]> {
         }
         _ => Ok([None, Some(shape.clone())]),
     }
+}
+
+/// What the interpreter draws of a solid: the same as the first half of
+/// `part`, without making the other one.
+pub fn solids(shape: &Shape) -> Result<Option<Shape>> {
+    if !shape.carded {
+        return Ok(Some(shape.clone()));
+    }
+    if shape.only_cards {
+        return Ok(None);
+    }
+    let kind = match &shape.kind {
+        Kind::Transform(op, child) => solids(child)?.map(|s| Kind::Transform(*op, s)),
+        Kind::Modifier(op, child) => solids(child)?.map(|s| Kind::Modifier(*op, s)),
+        Kind::Region(op, region, child) => {
+            solids(child)?.map(|s| Kind::Region(*op, region.clone(), s))
+        }
+        Kind::Fold(op, shapes) => {
+            let mut left = Vec::new();
+            for shape in shapes {
+                left.extend(solids(shape)?);
+            }
+            if left.len() < 2 {
+                return Ok(left.pop());
+            }
+            Some(Kind::Fold(*op, left))
+        }
+        _ => unreachable!("Node::new lets no other shape hold a card"),
+    };
+    kind.map(|kind| Node::new(shape.dim, shape.radius, kind))
+        .transpose()
 }
 
 /// Adds every card in the shape, placed in the world. `aspects` has the
@@ -81,7 +113,7 @@ pub fn collect(shape: &Shape, at: Placement, aspects: &[f32], out: &mut Vec<Card
             }
             collect(child, at.child(op), aspects, out)
         }
-        Kind::Modifier(_, child) => collect(child, at, aspects, out),
+        Kind::Modifier(_, child) | Kind::Region(_, _, child) => collect(child, at, aspects, out),
         Kind::Fold(_, shapes) => {
             let mut shapes = shapes.iter();
             shapes.try_for_each(|shape| collect(shape, at, aspects, out))
@@ -117,7 +149,18 @@ pub fn within(kind: &Kind) -> Result<bool> {
             _ => Ok(true),
         },
         Kind::Copies(_, s) if s.carded => refuse("a fold"),
+        Kind::Region(_, _, s) => Ok(s.carded),
         _ => Ok(false),
+    }
+}
+
+/// Whether a shape of this kind is nothing but cards.
+pub fn only(kind: &Kind) -> bool {
+    match kind {
+        Kind::Leaf(op) => op[0] == CARD,
+        Kind::Transform(_, s) | Kind::Modifier(_, s) | Kind::Region(_, _, s) => s.only_cards,
+        Kind::Fold(_, shapes) => shapes.iter().all(|s| s.only_cards),
+        _ => false,
     }
 }
 

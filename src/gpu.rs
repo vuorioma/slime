@@ -16,6 +16,41 @@ use winit::{dpi::PhysicalSize, window::Window};
 const TRACE: &str = include_str!("trace.wgsl");
 const INTERPRETER: &str = include_str!("interpreter.wgsl");
 const DISPLACE: &str = include_str!("displace.wgsl");
+const TAPER: &str = include_str!("taper.wgsl");
+
+/// What a model needs of the interpreter beyond the plain one. The code for
+/// it would slow down every other model.
+#[derive(Clone, Copy, Default)]
+pub struct Extras {
+    /// It has a DISPLACE.
+    displaced: bool,
+    /// It has a TAPERED.
+    tapered: bool,
+}
+
+impl Extras {
+    /// How many there are of them.
+    const KINDS: usize = 4;
+
+    fn of(program: &Program) -> Self {
+        Self {
+            displaced: !program.heights.is_empty(),
+            tapered: program.tapered(),
+        }
+    }
+    fn index(self) -> usize {
+        self.displaced as usize + 2 * self.tapered as usize
+    }
+    /// The mark of the lines that a shader has to leave out: those for a
+    /// model with a DISPLACE, or those for one without.
+    fn unused(self) -> &'static str {
+        if self.displaced {
+            "// plain"
+        } else {
+            "// displace"
+        }
+    }
+}
 
 /// A shader without the lines that end in one of these marks.
 fn without(shader: &str, marks: &[&str]) -> String {
@@ -26,23 +61,22 @@ fn without(shader: &str, marks: &[&str]) -> String {
 
 /// What draws the mesh: the tracer and SOLID.
 fn mesh_shader() -> String {
-    format!("{}\n{SOLID}", tracer(false, false, true))
+    format!("{}\n{SOLID}", tracer(Extras::default(), false, true))
 }
 
 /// The tracer and both forms of the interpreter: distance_at, which only
 /// measures, and surface_at, which also finds the texture coordinates.
-/// `displaced` is for a model with a DISPLACE. The code for that would slow
-/// down every other model.
-pub fn shader(displaced: bool) -> &'static str {
-    tracer(displaced, false, false)
+pub fn shader(extras: Extras) -> &'static str {
+    tracer(extras, false, false)
 }
 
 /// The same for a model that also has cards, if `carded` says so, or a
 /// material with a triplanar image. Only the tracer's own fs differs, and
 /// material_at, which the mesh uses too.
-fn tracer(displaced: bool, carded: bool, triplanar: bool) -> &'static str {
-    static SHADERS: [std::sync::OnceLock<String>; 8] = [const { std::sync::OnceLock::new() }; 8];
-    SHADERS[displaced as usize + 2 * carded as usize + 4 * triplanar as usize].get_or_init(|| {
+fn tracer(extras: Extras, carded: bool, triplanar: bool) -> &'static str {
+    static SHADERS: [std::sync::OnceLock<String>; TRACERS] =
+        [const { std::sync::OnceLock::new() }; TRACERS];
+    SHADERS[which_tracer(extras, carded, triplanar)].get_or_init(|| {
         let trace = if carded {
             TRACE.to_owned()
         } else {
@@ -53,18 +87,29 @@ fn tracer(displaced: bool, carded: bool, triplanar: bool) -> &'static str {
         } else {
             without(&trace, &["// triplanar"])
         };
-        if displaced {
-            let trace = without(&trace, &["// plain"]);
-            let measures = without(INTERPRETER, &["// uv"]);
-            let places = without(INTERPRETER, &["// distance"]);
-            return format!("{trace}\n{}\n{DISPLACE}\n{measures}\n{places}", sky::SKY);
-        }
-        let trace = without(&trace, &["// displace"]);
-        let measures = without(INTERPRETER, &["// uv", "// displace"]);
-        let places = without(INTERPRETER, &["// distance", "// displace"]);
+        let trace = without(&trace, &[extras.unused()]);
+        let (interpreter, taper) = if extras.tapered {
+            (INTERPRETER.to_owned(), TAPER)
+        } else {
+            (without(INTERPRETER, &["// taper", "// taper uv"]), "")
+        };
+        let (interpreter, displace) = if extras.displaced {
+            (interpreter, DISPLACE)
+        } else {
+            let plain = without(&interpreter, &["// displace"]);
+            (plain, "const MOST_STEPS = 256;")
+        };
+        let measures = without(&interpreter, &["// uv", "// taper uv"]);
+        let places = without(&interpreter, &["// distance"]);
         let sky = sky::SKY;
-        format!("{trace}\n{sky}\nconst MOST_STEPS = 256;\n{measures}\n{places}")
+        format!("{trace}\n{sky}\n{displace}\n{taper}\n{measures}\n{places}")
     })
+}
+
+/// How many forms the tracer has, and the place of one among them.
+const TRACERS: usize = 4 * Extras::KINDS;
+fn which_tracer(extras: Extras, carded: bool, triplanar: bool) -> usize {
+    extras.index() + Extras::KINDS * (carded as usize + 2 * triplanar as usize)
 }
 
 /// Appended to the interpreter for its frame data and camera. Draws the
@@ -795,7 +840,7 @@ fn mesh(
     progress.step("looking up materials", 0.4, 0.45)?;
     let about = field.surfaces(device, queue, program, &middles)?;
     progress.step("merging triangles", 0.45, 0.95)?;
-    crate::simplify::finish(progress, &mut mesh, &about, cell)?;
+    crate::simplify::finish(progress, &mut mesh, &about, cell, program.fades())?;
     // A vertex on a border is asked about a little way into its side.
     progress.step("looking up textures", 0.95, 1.0)?;
     let found = field.surfaces(device, queue, program, &mesh.probes)?;
@@ -1734,6 +1779,11 @@ async fn device(
         max_storage_buffer_binding_size: able
             .min(longest)
             .max(usual.max_storage_buffer_binding_size),
+        max_buffer_size: adapter
+            .limits()
+            .max_buffer_size
+            .min(longest as u64)
+            .max(usual.max_buffer_size),
         ..usual
     };
     let wanted = wgpu::DeviceDescriptor {
@@ -1743,7 +1793,7 @@ async fn device(
     adapter.request_device(&wanted, None).await
 }
 
-/// An error if the program is too long for this GPU.
+/// An error if the program is too long for this GPU, or has too many cards.
 fn fits(device: &wgpu::Device, program: &Program) -> Result<(), String> {
     let most = device.limits().max_storage_buffer_binding_size as usize;
     let most = most / std::mem::size_of_val(&program.ops[0]);
@@ -1753,29 +1803,35 @@ fn fits(device: &wgpu::Device, program: &Program) -> Result<(), String> {
             program.ops.len()
         ));
     }
+    let most = device.limits().max_storage_buffer_binding_size as usize / cards::CARD_SIZE;
+    if program.cards.len() > most {
+        return Err(format!(
+            "the program has {} cards, and this GPU takes {most}",
+            program.cards.len()
+        ));
+    }
     Ok(())
 }
 
-/// The sphere tracer in its eight forms: with or without what a DISPLACE
-/// needs, cards, and triplanar images. All but the plain one are made when the
+/// The sphere tracer in all its forms: with or without what a DISPLACE or a
+/// TAPERED needs, cards, and triplanar images. All but the plain one are made when the
 /// first model comes that needs them.
 struct Tracers {
     format: wgpu::TextureFormat,
-    made: [Option<wgpu::RenderPipeline>; 8],
+    made: [Option<wgpu::RenderPipeline>; TRACERS],
 }
 
 impl Tracers {
     fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
-        let plain = fullscreen(device, format, shader(false), "Sphere tracing");
-        Self {
-            format,
-            made: [Some(plain), None, None, None, None, None, None, None],
-        }
+        let plain = fullscreen(device, format, shader(Extras::default()), "Sphere tracing");
+        let mut made = [const { None }; TRACERS];
+        made[0] = Some(plain);
+        Self { format, made }
     }
 
     /// The one that this program needs.
     fn of(&mut self, device: &wgpu::Device, program: &Program) -> wgpu::RenderPipeline {
-        let displaced = !program.heights.is_empty();
+        let extras = Extras::of(program);
         let carded = !program.cards.is_empty();
         let triplanar = program.materials.iter().any(|m| m.triplanar);
         let make = || {
@@ -1783,11 +1839,11 @@ impl Tracers {
             fullscreen(
                 device,
                 self.format,
-                tracer(displaced, carded, triplanar),
+                tracer(extras, carded, triplanar),
                 label,
             )
         };
-        self.made[displaced as usize + 2 * carded as usize + 4 * triplanar as usize]
+        self.made[which_tracer(extras, carded, triplanar)]
             .get_or_insert_with(make)
             .clone()
     }

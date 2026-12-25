@@ -30,7 +30,7 @@ struct Known {
 }
 
 /// The most places that are kept, in all.
-const MOST_KEPT: usize = 4_000_000;
+const MOST_KEPT: usize = cards::MAX_CARDS;
 
 /// The same places as `Measure::scatter` finds, where the surface is tilted
 /// from `above` by an angle with at least this cosine. They are kept for the
@@ -242,6 +242,61 @@ fn swept(p: Point, path: &[Instruction], closed: bool) -> ([f32; 2], f32) {
     out
 }
 
+/// Where the sample is across the path of a TAPERED, how far beyond its ends,
+/// and how wide the profile is there.
+fn swept_taper(p: Point, path: &[Instruction], gained: f32, extent: f32) -> ([f32; 2], f32, f32) {
+    let last = path.len() / 2 - 1;
+    let point = |i: usize| args(&path[2 * i]);
+    let way = |i: usize| {
+        let way = along(point(i + 1), point(i), -1.0);
+        let size = length(way);
+        (way.map(|x| x / size), size)
+    };
+    let (mut closest, mut walked) = (1e30f32, 0.0);
+    let slant = 1.0 / (gained * extent).hypot(1.0);
+    let mut out = ([0.0; 2], 0.0, 1.0);
+    let mut before = way(0).0;
+    let (mut here, mut size) = way(0);
+    for i in 0..=last {
+        let (next, next_size) = if i < last { way(i + 1) } else { (here, 1.0) };
+        let offset = along(p, point(i), -1.0);
+        let left = along(point(i + 1), p, -1.0);
+        let (low, high) = (along(before, here, 1.0), along(here, next, 1.0));
+        let lean = [dot(here, low), dot(here, high)];
+        let within = [dot(offset, low) / lean[0], dot(left, high) / lean[1]];
+        let part = within.map(|x| x.max(0.0));
+        let wide = 1.0 + gained * (walked + size * part[0] / (part[0] + part[1]).max(1e-3 * size));
+        let out_of = [0, 1].map(|k| -within[k] * (0.5 * lean[k]).sqrt());
+        let beyond = out_of[0].max(out_of[1]);
+        let line = length(along(offset, here, -dot(offset, here)));
+        let away = corner(beyond, (line - extent * wide) * slant);
+        if away < closest {
+            closest = away;
+            let mut end = -1e10f32;
+            if i == 0 {
+                end = out_of[0];
+            }
+            if i == last {
+                end = end.max(out_of[1]);
+            }
+            if beyond > 0.0 {
+                end = beyond;
+            }
+            let side = args(&path[2 * i + 1]);
+            let up = [
+                here[1] * side[2] - here[2] * side[1],
+                here[2] * side[0] - here[0] * side[2],
+                here[0] * side[1] - here[1] * side[0],
+            ];
+            out = ([dot(offset, side), dot(offset, up)], end, wide);
+        }
+        walked += size;
+        before = here;
+        (here, size) = (next, next_size);
+    }
+    out
+}
+
 /// One height map under a sample. See displace.wgsl for how it works.
 struct Relief<'a> {
     words: &'a [u32],
@@ -449,12 +504,20 @@ impl Measure {
                     p = [x, y, 0.0];
                     pc += op[1] as usize;
                 }
+                TAPERED => {
+                    let ([x, y], beyond, wide) = swept_taper(p, own(op[1]), a[1], a[2]);
+                    push(beyond);
+                    p = [x / wide, y / wide, wide];
+                    pc += op[1] as usize;
+                }
                 EXTRUDE => {
                     sd -= 1;
                     let beyond = distances[sd - 1];
                     if a[2] > 0.0 {
                         let half = (p[2].abs() - beyond).max(0.0);
                         distances[sd] *= (a[2] + a[1] * p[2].clamp(-half, half)) * a[0];
+                    } else if a[2] < 0.0 {
+                        distances[sd] *= p[2] * a[0];
                     }
                     distances[sd - 1] = corner(beyond, distances[sd]);
                 }
@@ -488,6 +551,7 @@ impl Measure {
                         pc += op[1] as usize;
                     }
                 }
+                REGION => pc += op[1] as usize,
                 ARRAY => {
                     let step = args(&self.ops[pc + 1]);
                     pc += 1;

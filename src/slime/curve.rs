@@ -587,6 +587,32 @@ pub fn places(points: &[Point], many: Many) -> Result<Vec<(Point, Point)>> {
     Ok(out)
 }
 
+/// How fast the distance to a tapered sweep grows at most, where 1 is right.
+/// `gained` is how much wider the profile gets for each unit of the path and
+/// `extent` its reach. The inside of a bend is shorter than the path, so the
+/// width changes faster there.
+pub fn slant(points: &[Point], gained: f32, extent: f32) -> f32 {
+    let ways: Vec<Point> = points.windows(2).map(|p| sub(p[1], p[0])).collect();
+    // How far the mitre between two pieces leans, as a tangent.
+    let lean = |a: Point, b: Point| {
+        let cosine = dot(a, b) / (length(a) * length(b));
+        ((1.0 - cosine).max(0.0) / (1.0 + cosine).max(1e-4)).sqrt()
+    };
+    let (mut walked, mut most) = (0.0, 1.0f32);
+    for (i, way) in ways.iter().enumerate() {
+        let size = length(*way);
+        let before = if i > 0 { lean(ways[i - 1], *way) } else { 0.0 };
+        let after = ways.get(i + 1).map_or(0.0, |next| lean(*way, *next));
+        let wide = extent * (1.0 + gained * walked).max(1.0 + gained * (walked + size));
+        // A bend tighter than the profile is wide has no inside to speak of.
+        let inside = (size - wide * (before + after)).max(0.25 * size);
+        let steep = extent * gained.abs() * size / inside;
+        most = most.max(steep.hypot(1.0 + steep * before.max(after)));
+        walked += size;
+    }
+    most
+}
+
 /// The y axis of a copy whose x follows `way`: as near to `up` as it can be.
 /// Where the way runs along `up`, it is as near as it can be to the y axis
 /// of the copy before.

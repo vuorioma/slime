@@ -1,6 +1,6 @@
 //! Runs the interpreter in a compute pass: to fill a grid with distances,
 //! and to find the texture coordinates at a list of points.
-use super::{shader, Heights};
+use super::{shader, Extras, Heights};
 use crate::mesh::Grid;
 use crate::progress::Progress;
 use crate::slime::Program;
@@ -267,10 +267,10 @@ fn read<T: bytemuck::Pod>(
 }
 
 impl Passes {
-    fn new(device: &wgpu::Device, displaced: bool) -> Self {
+    fn new(device: &wgpu::Device, extras: Extras) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Slime interpreter, sampling a grid"),
-            source: wgpu::ShaderSource::Wgsl(format!("{}\n{SAMPLE}", shader(displaced)).into()),
+            source: wgpu::ShaderSource::Wgsl(format!("{}\n{SAMPLE}", shader(extras)).into()),
         });
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("Sample distances"),
@@ -282,7 +282,7 @@ impl Passes {
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Slime interpreter, looking up points"),
-            source: wgpu::ShaderSource::Wgsl(format!("{}\n{PROBE}", shader(displaced)).into()),
+            source: wgpu::ShaderSource::Wgsl(format!("{}\n{PROBE}", shader(extras)).into()),
         });
         let probe = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("Find texture coordinates"),
@@ -294,7 +294,7 @@ impl Passes {
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Slime interpreter, measuring blocks"),
-            source: wgpu::ShaderSource::Wgsl(format!("{}\n{MEASURE}", shader(displaced)).into()),
+            source: wgpu::ShaderSource::Wgsl(format!("{}\n{MEASURE}", shader(extras)).into()),
         });
         let measure = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("Measure blocks"),
@@ -306,7 +306,7 @@ impl Passes {
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Slime interpreter, crossing edges"),
-            source: wgpu::ShaderSource::Wgsl(format!("{}\n{CROSS}", shader(displaced)).into()),
+            source: wgpu::ShaderSource::Wgsl(format!("{}\n{CROSS}", shader(extras)).into()),
         });
         let cross = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("Cross edges"),
@@ -318,7 +318,7 @@ impl Passes {
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Slime interpreter, looking around points"),
-            source: wgpu::ShaderSource::Wgsl(format!("{}\n{OPEN}", shader(displaced)).into()),
+            source: wgpu::ShaderSource::Wgsl(format!("{}\n{OPEN}", shader(extras)).into()),
         });
         let open = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("Look around points"),
@@ -339,10 +339,10 @@ impl Passes {
 }
 
 pub struct Field {
-    plain: Passes,
-    /// For models with a DISPLACE, made when the first one comes.
-    displaced: OnceCell<Passes>,
-    /// Of the last such model.
+    /// By what a model needs. All but the plain ones are made when the first
+    /// model comes that needs them.
+    passes: [OnceCell<Passes>; Extras::KINDS],
+    /// Of the last model with a DISPLACE.
     heights: RefCell<Option<Heights>>,
     /// Of the work that the field is used for.
     pub progress: Arc<Progress>,
@@ -408,9 +408,10 @@ const MOST: u32 = 1 << 21;
 
 impl Field {
     pub fn new(device: &wgpu::Device) -> Self {
+        let passes = [const { OnceCell::new() }; Extras::KINDS];
+        let _ = passes[0].set(Passes::new(device, Extras::default()));
         Self {
-            plain: Passes::new(device, false),
-            displaced: OnceCell::new(),
+            passes,
             heights: RefCell::new(None),
             progress: Default::default(),
         }
@@ -418,10 +419,8 @@ impl Field {
 
     /// The passes that this program needs.
     fn passes(&self, device: &wgpu::Device, program: &Program) -> &Passes {
-        if program.heights.is_empty() {
-            return &self.plain;
-        }
-        self.displaced.get_or_init(|| Passes::new(device, true))
+        let extras = Extras::of(program);
+        self.passes[extras.index()].get_or_init(|| Passes::new(device, extras))
     }
 
     /// The program for one of its passes: the records and the height maps.

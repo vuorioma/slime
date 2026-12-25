@@ -1,4 +1,5 @@
 use super::Result;
+use std::ops::Range;
 
 pub struct Form {
     pub line: usize,
@@ -121,4 +122,83 @@ pub fn parse(source: &str) -> Result<Vec<Form>> {
         return Err(format!("line {line}: missing '{end}'"));
     }
     Ok(forms)
+}
+
+/// Each word, string and bracket of a source that parses, and where it is.
+fn tokens(source: &str) -> impl Iterator<Item = (Range<usize>, &str)> {
+    let mut at = 0;
+    std::iter::from_fn(move || loop {
+        let rest = &source[at..];
+        let first = rest.chars().next()?;
+        let size = match first {
+            ';' => {
+                at += rest.find('\n').unwrap_or(rest.len());
+                continue;
+            }
+            c if c.is_whitespace() || c == ',' || c == '\u{feff}' => {
+                at += c.len_utf8();
+                continue;
+            }
+            '"' => {
+                let mut escaped = false;
+                let end = rest[1..].find(|c| {
+                    let ends = c == '"' && !escaped;
+                    escaped = c == '\\' && !escaped;
+                    ends
+                });
+                end.map_or(rest.len(), |end| end + 2)
+            }
+            '(' | ')' | '[' | ']' => 1,
+            _ => rest
+                .find(|c: char| c.is_whitespace() || "()[],;\"".contains(c))
+                .unwrap_or(rest.len()),
+        };
+        let place = at..at + size;
+        at = place.end;
+        return Some((place, &rest[..size]));
+    })
+}
+
+/// Where the defaults of a function's parameters are in the source. Forms
+/// keep only their line, since a large file has millions of them.
+pub fn defaults<'a>(source: &'a str, function: &str) -> Vec<(&'a str, Range<usize>)> {
+    let mut tokens = tokens(source);
+    let mut last = [""; 3];
+    let start = ["(", "defn", function];
+    while last != start {
+        let Some((_, token)) = tokens.next() else {
+            return Vec::new();
+        };
+        last = [last[1], last[2], token];
+    }
+    let mut found = Vec::new();
+    // In the list, a parameter with a default is a name and a form in
+    // brackets: the list is at depth 1, and they are at depth 2.
+    let (mut depth, mut name) = (0, None);
+    let mut from = None;
+    for (place, token) in tokens {
+        let closes = matches!(token, ")" | "]");
+        depth -= closes as usize;
+        if depth == 0 && closes {
+            break;
+        }
+        if depth == 1 && closes {
+            name = None;
+        }
+        if depth == 2 {
+            match name {
+                None => name = Some(token),
+                Some(name) => {
+                    let start = from.take().unwrap_or(place.start);
+                    if matches!(token, "(" | "[") {
+                        from = Some(start);
+                    } else {
+                        found.push((name, start..place.end));
+                    }
+                }
+            }
+        }
+        depth += matches!(token, "(" | "[") as usize;
+    }
+    found
 }

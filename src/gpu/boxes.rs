@@ -62,7 +62,9 @@ impl Boxes {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, frame: &wgpu::Buffer) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Boxes"),
-            source: wgpu::ShaderSource::Wgsl(format!("{}\n{BOXES}", shader(false)).into()),
+            source: wgpu::ShaderSource::Wgsl(
+                format!("{}\n{BOXES}", shader(Extras::default())).into(),
+            ),
         });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Boxes"),

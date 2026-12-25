@@ -239,7 +239,8 @@ impl Work {
 /// them. `about` holds what the interpreter finds at the middle of each
 /// triangle: u, v, an unused number, the distance, four materials and the
 /// weight of each. `cell` is the spacing of the grid that the mesh came
-/// from.
+/// from. `fades` says that paint may change along a flat surface, where the
+/// triangles then stay small.
 ///
 /// An edge of the mesh is a border if its two triangles meet at a sharp
 /// angle, are of different materials, or are far apart in the texture.
@@ -256,6 +257,7 @@ pub fn finish(
     mesh: &mut Mesh,
     about: &[[f32; 12]],
     cell: f32,
+    fades: bool,
 ) -> Result<(), String> {
     let cell = cell as f64;
     let at: Vec<V3> = mesh.positions.iter().map(|p| p.map(f64::from)).collect();
@@ -380,6 +382,7 @@ pub fn finish(
             work.merge(u, v, tolerance, true);
         }
     }
+    let mixed = |t: &u32| !(0..4).any(|i| found[*t as usize][8 + i] > 0.99);
     for pass in 0..64 {
         let mut merged = 0;
         for u in 0..work.at.len() as u32 {
@@ -392,6 +395,10 @@ pub fn finish(
             }
             let borders = work.borders[ui].len();
             if work.gone[ui] || work.around[ui].is_empty() || borders == 1 || borders > 2 {
+                continue;
+            }
+            // Fewer triangles could not carry the fade.
+            if fades && work.around[ui].iter().any(mixed) {
                 continue;
             }
             let mut near = near(&work, u);

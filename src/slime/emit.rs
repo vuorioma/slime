@@ -29,7 +29,7 @@ fn guard(ops: &mut Vec<Instruction>, bound: &Aabb, op: &Instruction) -> usize {
     let (sign, margin) = match op[0] {
         DIFFERENCE => (-1.0, 0.0),
         SMOOTH => (1.0, f32::from_bits(op[1])),
-        _ => (1.0_f32, 0.0_f32),
+        _ => (1.0_f32, 0.0),
     };
     ops.push([SKIP, 0, sign.to_bits(), margin.to_bits()]);
     let [x, y, z] = bound.centre().map(f32::to_bits);
@@ -83,6 +83,7 @@ fn cut(shapes: &[Shape]) -> usize {
 /// of them with one test. `boxed` says that the box around all of them has
 /// been tested already. `strict` says that the distance goes into a blend or an
 /// offset, where it counts beyond its sign.
+#[allow(clippy::too_many_arguments)]
 fn combine(
     ops: &mut Vec<Instruction>,
     shapes: &[Shape],
@@ -141,6 +142,7 @@ impl Node {
                 Kind::Fold(op, shapes) if op[0] == DIFFERENCE => shapes[0].branches(),
                 Kind::Transform(op, s) => op[0] != REVOLVE && s.branches(),
                 Kind::Modifier(op, s) => op[0] == PAINT && s.branches(),
+                Kind::Region(_, _, s) => s.branches(),
                 _ => false,
             }
     }
@@ -219,6 +221,12 @@ impl Node {
                 ops.push(*op);
                 ops.push(simple(UNION));
             }
+            Kind::Region(op, region, child) if child.branches() => {
+                ops.push(simple(SEED));
+                child.merge(ops, true, boxed, strict)?;
+                region.weigh(ops, preserve, op)?;
+                ops.push(simple(UNION));
+            }
             Kind::Fold(op, shapes) if op[0] == DIFFERENCE && shapes[0].branches() => {
                 ops.push(simple(SEED));
                 shapes[0].merge(ops, true, boxed, strict)?;
@@ -230,6 +238,17 @@ impl Node {
                 ops.push(simple(UNION));
             }
         }
+        Ok(())
+    }
+
+    /// Writes records that measure this region and give the shape on top of the
+    /// stack its `paint`. Beyond where that fades, the distance is not needed.
+    fn weigh(&self, ops: &mut Vec<Instruction>, preserve: bool, paint: &Instruction) -> Result<()> {
+        let start = ops.len();
+        ops.push([REGION, 0, paint[2], 0]);
+        self.merge(ops, preserve, false, true)?;
+        ops.push(*paint);
+        ops[start][1] = (ops.len() - start - 1) as u32;
         Ok(())
     }
 
@@ -268,6 +287,10 @@ impl Node {
             Kind::Copies(fold, child) => self.copies(ops, preserve, fold, strict, |ops| {
                 child.emit(ops, false, strict)
             })?,
+            Kind::Region(op, region, child) => {
+                child.emit(ops, true, strict)?;
+                region.weigh(ops, preserve, op)?;
+            }
             // A taper moves the sample. EXTRUDE needs it where it was.
             Kind::Extrude(slab, child) if slab[3] != 0 => {
                 Self::saved(ops, true, |ops| {
@@ -283,6 +306,22 @@ impl Node {
                 ops.push(*slab);
                 child.emit(ops, preserve, strict)?;
                 ops.push(simple(EXTRUDE));
+            }
+            // This leaves the width in z, which the profile may change.
+            Kind::Sweep(op, points, child) if op[0] == TAPERED => {
+                Self::saved(ops, preserve, |ops| {
+                    ops.push(*op);
+                    ops.extend(points);
+                    Self::saved(ops, true, |ops| child.emit(ops, false, strict))?;
+                    let corners = points.iter().step_by(2);
+                    let corners: Vec<_> = corners
+                        .map(|p| [1, 2, 3].map(|i| f32::from_bits(p[i])))
+                        .collect();
+                    // The slanted walls make the distance grow too fast by this.
+                    let slant = curve::slant(&corners, f32::from_bits(op[2]), child.extent);
+                    ops.push(instruction(EXTRUDE, &[1.0 / slant, 0.0, -1.0]));
+                    Ok(())
+                })?;
             }
             Kind::Sweep(op, points, child) => {
                 Self::saved(ops, preserve, |ops| {
@@ -320,7 +359,7 @@ impl Node {
             }
             Kind::Transform(op, s) if op[0] == SCALE => s.raised().map(|x| x * number(op[1])),
             Kind::Transform(_, s) | Kind::Modifier(_, s) | Kind::Extrude(_, s) => s.raised(),
-            Kind::Sweep(_, _, s) | Kind::Copies(_, s) => s.raised(),
+            Kind::Sweep(_, _, s) | Kind::Copies(_, s) | Kind::Region(_, _, s) => s.raised(),
             Kind::Fold(_, shapes) => shapes
                 .iter()
                 .map(|s| s.raised())

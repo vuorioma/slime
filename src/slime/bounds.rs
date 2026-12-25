@@ -141,6 +141,7 @@ pub fn extent(kind: &Kind) -> f32 {
     let n = number;
     let size = |op: &Instruction| n(op, 1).hypot(n(op, 2));
     match kind {
+        Kind::Leaf(op) if op[0] == CIRCLE => n(op, 1),
         Kind::Leaf(_) | Kind::Points(..) => of(2, 0.0, kind, true).reach(),
         Kind::Transform(op, s) => match op[0] {
             TRANSLATE | ELONGATE => s.extent + size(op),
@@ -156,6 +157,7 @@ pub fn extent(kind: &Kind) -> f32 {
             s.extent + (n(&fold[0], 1) - 1.0) * size(&fold[1])
         }
         Kind::Extrude(_, s) | Kind::Sweep(_, _, s) | Kind::Copies(_, s) => s.extent,
+        Kind::Region(_, _, s) => s.extent,
         Kind::Fold(op, shapes) => {
             let blend = if op[0] == SMOOTH { n(op, 1) } else { 0.0 };
             shapes.iter().map(|s| s.extent).fold(0.0, f32::max) + blend
@@ -253,7 +255,8 @@ pub fn of(dim: u8, radius: f32, kind: &Kind, tight: bool) -> Aabb {
             DISPLACE => Aabb::cube(3, FLAT),
             _ => loose,
         },
-        Kind::Sweep(_, path, s) => {
+        Kind::Region(_, _, s) => bound(s),
+        Kind::Sweep(op, path, s) => {
             // The profile's own reach, and more at a corner: there the two
             // sides meet in a mitre, which sticks out farther.
             let point = |i: usize| [1, 2, 3].map(|k| n(&path[i], k));
@@ -273,8 +276,21 @@ pub fn of(dim: u8, radius: f32, kind: &Kind, tight: bool) -> Aabb {
                     stretch = stretch.max(1.0 / ((1.0 + cosine) / 2.0).max(1e-4).sqrt());
                 }
             }
-            let line = Aabb::around((0..=ends).map(|i| point(2 * i)));
-            line.grow(bound(s).reach() * stretch)
+            let reach = bound(s).reach() * stretch;
+            if op[0] != TAPERED {
+                let line = Aabb::around((0..=ends).map(|i| point(2 * i)));
+                return line.grow(reach);
+            }
+            // Each point has the width that the path has there.
+            let (mut walked, mut last) = (0.0, point(0));
+            let around = (0..=ends).map(|i| {
+                let at = point(2 * i);
+                let step = AXES.map(|k| at[k] - last[k]);
+                walked += step[0].hypot(step[1]).hypot(step[2]);
+                last = at;
+                Aabb { min: at, max: at }.grow(reach * (1.0 + n(op, 2) * walked).max(1e-3))
+            });
+            around.reduce(Aabb::join).unwrap_or(loose)
         }
         Kind::Copies(fold, s) if fold[0][0] != ARRAY => {
             let count = n(&fold[0], 1);
@@ -352,7 +368,7 @@ fn overlap(boxes: impl Iterator<Item = Aabb> + Clone, dim: u8, tight: bool) -> O
 }
 
 /// What turns the first copy of a ring to where copy `k` is.
-fn ring_turn(k: u32, count: f32, flat: bool) -> Instruction {
+pub fn ring_turn(k: u32, count: f32, flat: bool) -> Instruction {
     let angle = std::f32::consts::TAU * k as f32 / count;
     let turn = if flat {
         [0.0, 0.0, angle]
@@ -365,7 +381,7 @@ fn ring_turn(k: u32, count: f32, flat: bool) -> Instruction {
 /// The box, on the world's axes, around a shape that is placed there. It
 /// goes down to the shape's parts, and looks at no more than `budget` of
 /// them. After that it takes the box that a part already has.
-fn placed(s: &Shape, at: &Placement, tight: bool, budget: &mut usize) -> Aabb {
+pub fn placed(s: &Shape, at: &Placement, tight: bool, budget: &mut usize) -> Aabb {
     let n = number;
     let row = |i: usize| [at.m[0][i], at.m[1][i], at.m[2][i]];
     let size = |v: [f32; 3]| v[0].hypot(v[1]).hypot(v[2]);
@@ -461,6 +477,7 @@ fn placed(s: &Shape, at: &Placement, tight: bool, budget: &mut usize) -> Aabb {
                 max: AXES.map(|i| inner.max[i] + more[i]),
             }
         }
+        Kind::Region(_, _, child) => down(child, at),
         Kind::Copies(fold, child) if fold[0][0] == ARRAY => {
             let last = n(&fold[0], 1) - 1.0;
             let step = [1, 2, 3].map(|i| n(&fold[1], i) * last);
@@ -517,6 +534,13 @@ impl Placement {
     };
     pub fn direction(&self, v: [f32; 3]) -> [f32; 3] {
         AXES.map(|row| AXES.iter().map(|col| self.m[*col][row] * v[*col]).sum())
+    }
+    /// How far a box with this half size reaches along the world's axes.
+    pub fn reach(&self, half: [f32; 3]) -> [f32; 3] {
+        AXES.map(|row| {
+            let sides = AXES.iter().map(|col| self.m[*col][row].abs() * half[*col]);
+            sides.sum()
+        })
     }
     /// The placement of what is inside this ROTATE, TRANSLATE or SCALE, or the
     /// mirror image that a REFLECT or MIRROR adds.

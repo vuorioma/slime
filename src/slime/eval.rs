@@ -69,6 +69,14 @@ impl Value {
             Self::Path(path) => key.extend([6, Rc::as_ptr(path) as usize]),
         }
     }
+    /// Whether it is a shape or a list with one in it.
+    fn has_shape(&self) -> bool {
+        match self {
+            Self::Shape(_) => true,
+            Self::List(items) => items.iter().any(Self::has_shape),
+            _ => false,
+        }
+    }
     fn items(&self) -> Result<&[Value]> {
         match self {
             Self::List(v) => Ok(v),
@@ -87,6 +95,43 @@ impl Value {
         }
         v.iter().map(Value::scalar).collect()
     }
+}
+
+/// The value with a tag on each of its solids that says which call made it.
+fn tagged(name: &str, line: usize, value: Value) -> Value {
+    fn solids(value: &Value) -> usize {
+        match value {
+            Value::Shape(s) => (s.dim == 3) as usize,
+            Value::List(items) => items.iter().map(solids).sum(),
+            _ => 0,
+        }
+    }
+    fn tag(value: Value, call: &Rc<boxes::Call>, piece: &mut (usize, usize)) -> Value {
+        match value {
+            Value::Shape(s) if s.dim == 3 => {
+                let mut node = (*s).clone();
+                node.tag = Some(Rc::new(boxes::Tag {
+                    call: call.clone(),
+                    piece: *piece,
+                    inner: node.tag.take(),
+                }));
+                node.tagged = true;
+                piece.0 += 1;
+                Value::Shape(Rc::new(node))
+            }
+            Value::List(items) => {
+                let items = items.iter().cloned();
+                Value::list(items.map(|item| tag(item, call, piece)).collect())
+            }
+            other => other,
+        }
+    }
+    let count = solids(&value);
+    if count == 0 {
+        return value;
+    }
+    let name = name.to_owned();
+    tag(value, &Rc::new(boxes::Call { name, line }), &mut (0, count))
 }
 
 #[derive(Default)]
@@ -346,6 +391,39 @@ fn placed(mut shape: Shape, angles: [f32; 3], at: [f32; 3]) -> Result<Shape> {
     Ok(shape)
 }
 
+/// Orders equal copies so that those near each other are next to each other.
+/// The boxes that let the interpreter pass over many shapes at once are made
+/// around runs of a union, and are of no use around copies from all over.
+fn gather(copies: &mut [Shape]) {
+    // Cards never get to the interpreter.
+    if copies.len() < 3 || copies[0].only_cards {
+        return;
+    }
+    let mut span = [[f32::INFINITY; 3], [f32::NEG_INFINITY; 3]];
+    for copy in &*copies {
+        let centre = copy.bound.centre();
+        span[0] = [0, 1, 2].map(|i| span[0][i].min(centre[i]));
+        span[1] = [0, 1, 2].map(|i| span[1][i].max(centre[i]));
+    }
+    let long = |i: &usize| span[1][*i] - span[0][*i];
+    let axis = (0..3).max_by(|a, b| long(a).total_cmp(&long(b)));
+    let axis = axis.unwrap_or(0);
+    let along = |s: &Shape| s.bound.centre()[axis];
+    copies.sort_by(|a, b| along(a).total_cmp(&along(b)));
+    let (left, right) = copies.split_at_mut(copies.len() / 2);
+    gather(left);
+    gather(right);
+}
+
+/// The shape this many times as large.
+fn sized(s: Shape, factor: f32) -> Result<Shape> {
+    if factor == 1.0 {
+        return Ok(s);
+    }
+    let op = instruction(SCALE, &[factor]);
+    Node::new(s.dim, s.radius * factor, Kind::Transform(op, s))
+}
+
 /// Puts an upright shape, one along y, between two points.
 fn upright(shape: Shape, between: Option<[[f32; 3]; 2]>) -> Result<Shape> {
     let Some([a, b]) = between else {
@@ -369,6 +447,19 @@ fn line(value: &Value, dim: usize) -> Result<Vec<[f32; 3]>> {
         return Err("a line needs 2 to 1024 different points".into());
     }
     Ok(points)
+}
+
+/// The size at the end of a path, where it is 1 at the start.
+fn tapering(a: &mut Args) -> Result<f32> {
+    let Some(taper) = a.option("taper") else {
+        return Ok(1.0);
+    };
+    let taper = taper.scalar()?;
+    if taper < 0.0 {
+        return Err("a taper cannot be negative. 0 ends in a point".into());
+    }
+    // Even a point keeps some width, to divide by.
+    Ok(taper.max(1e-3))
 }
 
 /// The records of a sweep's path: each point, and between two points the
@@ -487,6 +578,8 @@ struct Eval<'a> {
     /// same arguments always gives the same result, and a scene repeats a
     /// good part of its calls.
     known: Quickly<Vec<usize>, Known<'a>>,
+    /// The parts that --boxes looks for. None builds without tags.
+    wanted: Option<&'a boxes::Wanted>,
     depth: usize,
     work: usize,
 }
@@ -516,14 +609,17 @@ type Model = (
 /// Builds the shape that the function named `entry` returns. A parameter
 /// takes its value from `chosen` when one there has its name, and otherwise
 /// its default.
+/// With `wanted` the shapes of those functions get tags.
 pub fn construct(
     forms: &[Form],
     entry: &str,
     chosen: &[Parameter],
     folder: &std::path::Path,
+    wanted: Option<&boxes::Wanted>,
 ) -> Result<Model> {
     let mut vm = Eval {
         folder: folder.to_owned(),
+        wanted,
         ..Default::default()
     };
     // Slot 0 is what nothing painted.
@@ -533,6 +629,11 @@ pub fn construct(
     }
     for form in forms {
         located(form.line, vm.define(form))?
+    }
+    for name in wanted.iter().flat_map(|wanted| wanted.names()) {
+        if !vm.funcs.contains_key(name.as_str()) {
+            return Err(format!("--boxes: the file has no function {name}"));
+        }
     }
     let f = vm.funcs.get(entry).ok_or_else(|| {
         let mut names: Vec<_> = vm.funcs.keys().copied().collect();
@@ -570,7 +671,12 @@ pub fn construct(
         env.insert(name, Value::Num(value));
     }
     let shape = vm.eval(body, &env)?;
-    let shape = vm.solid(shape)?;
+    let mut shape = vm.solid(shape)?;
+    if wanted.is_some_and(|wanted| wanted.tags(entry, false)) {
+        if let Value::Shape(tagged) = tagged(entry, body.line, Value::Shape(shape.clone())) {
+            shape = tagged;
+        }
+    }
     Ok((
         shape,
         vm.params,
@@ -620,7 +726,7 @@ impl<'a> Eval<'a> {
     }
     fn tick(&mut self, n: usize) -> Result<()> {
         self.work += n;
-        if self.work > 50_000_000 {
+        if self.work > 1_000_000_000 {
             return Err("construction expansion limit exceeded".into());
         }
         Ok(())
@@ -725,6 +831,16 @@ impl<'a> Eval<'a> {
                 locals.insert(key, v);
             }
             args.finish()?;
+            let tags = self.wanted.is_some_and(|wanted| {
+                wanted.tags(name, locals.0.iter().any(|(_, v)| v.has_shape()))
+            });
+            let named = |result: Value| {
+                if tags {
+                    tagged(name, form.line, result)
+                } else {
+                    result
+                }
+            };
             let mut key = vec![std::ptr::from_ref(body) as usize];
             // One value for each parameter, in order.
             locals.0.iter().for_each(|(_, v)| v.identify(&mut key));
@@ -733,7 +849,7 @@ impl<'a> Eval<'a> {
                 // The shape is as large as if it had been made again, so it
                 // counts towards the limit in the same way.
                 self.tick(work)?;
-                return Ok(result);
+                return Ok(named(result));
             }
             let before = self.work;
             let result = self.eval(body, &locals)?;
@@ -743,7 +859,7 @@ impl<'a> Eval<'a> {
                 _arguments: locals,
             };
             self.known.insert(key, known);
-            return Ok(result);
+            return Ok(named(result));
         }
         let value = match name {
             "+" | "-" | "*" | "/" | "min" | "max" | "sqrt" | "abs" | "sin" | "cos" | "dot"
@@ -995,6 +1111,7 @@ impl<'a> Eval<'a> {
             _ => return Err("populate needs either :count or :spacing".into()),
         };
         let up = a.option("up");
+        let taper = tapering(a)?;
         let mut number = |key: &str| a.option(key).map(|x| x.scalar()).transpose();
         let radius = number("radius")?.unwrap_or(0.0);
         let turn = number("turn")?;
@@ -1015,6 +1132,13 @@ impl<'a> Eval<'a> {
             None => [0.0, 1.0, 0.0],
         };
         let places = curve::places(&points, many)?;
+        // The part of the path that a copy has behind it sets its size.
+        let closed = points.len() > 2 && points[0] == points[points.len() - 1];
+        let gaps = if closed {
+            places.len()
+        } else {
+            places.len().max(2) - 1
+        };
         let mut before = None;
         let mut turned = Vec::new();
         for (k, (at, way)) in places.into_iter().enumerate() {
@@ -1035,14 +1159,15 @@ impl<'a> Eval<'a> {
                 };
                 (y, curve::angles(way, y))
             };
+            let size = 1.0 + (taper - 1.0) * k as f32 / gaps as f32;
             let at = if radius == 0.0 {
                 at
             } else {
-                [0, 1, 2].map(|i| at[i] + radius * y[i])
+                [0, 1, 2].map(|i| at[i] + radius * size * y[i])
             };
-            turned.push((at, angles));
+            turned.push((at, angles, size));
         }
-        let alike = turn.is_none() && spread.is_none();
+        let alike = turn.is_none() && spread.is_none() && taper == 1.0;
         let gap = (points.len() == 2 && turned.len() > 2 && alike).then(|| {
             let gaps = (turned.len() - 1) as f32;
             [0, 1, 2].map(|i| (points[1][i] - points[0][i]) / gaps)
@@ -1063,10 +1188,10 @@ impl<'a> Eval<'a> {
         if s.dim != 3 || on.dim != 3 {
             return Err("scatter needs a solid or a card, and a solid to put it on".into());
         }
-        let most = if cards::part(&s)?[0].is_some() {
-            curve::MAX_COPIES
-        } else {
+        let most = if s.only_cards {
             cards::MAX_CARDS
+        } else {
+            curve::MAX_COPIES
         };
         if !(1.0..=most as f32).contains(&count) {
             return Err(format!(
@@ -1077,7 +1202,7 @@ impl<'a> Eval<'a> {
         }
         let count = count as usize;
         self.tick(count)?;
-        let on = cards::part(&on)?[0].take();
+        let on = cards::solids(&on)?;
         let on = on.ok_or("scatter needs a solid to put copies on, and a card is flat")?;
         for path in &self.maps[self.heights.len()..] {
             self.heights
@@ -1098,7 +1223,9 @@ impl<'a> Eval<'a> {
             let x = curve::around(curve::upright(y, [1.0, 0.0, 0.0], None), y, angle);
             placed(s.clone(), curve::angles(x, y), *at)
         });
-        fold(UNION, 0.0, copies.collect::<Result<_>>()?)
+        let mut copies = copies.collect::<Result<Vec<_>>>()?;
+        gather(&mut copies);
+        fold(UNION, 0.0, copies)
     }
 
     /// Does the same to the cards of a shape and to the rest of it. What
@@ -1118,17 +1245,17 @@ impl<'a> Eval<'a> {
         fold(UNION, 0.0, made)
     }
 
-    /// A copy of the shape at each of these places and angles. `step` is
-    /// from one to the next where they stand in a straight row, all alike.
+    /// A copy of the shape at each of these places, angles and sizes. `step`
+    /// is from one to the next where they stand in a straight row, all alike.
     fn stand(
         &mut self,
         s: Shape,
-        turned: &[([f32; 3], [f32; 3])],
+        turned: &[([f32; 3], [f32; 3], f32)],
         step: Option<[f32; 3]>,
     ) -> Result<Shape> {
         // In a straight row that leaves room, two copies do for all.
         if let Some(step) = step.filter(|_| !s.carded) {
-            let (first, angles) = turned[0];
+            let (first, angles, _) = turned[0];
             let one = placed(s.clone(), angles, [0.0; 3])?;
             let row = Row::new(turned.len() as f32, step, &one);
             if !row.overlaps() {
@@ -1138,7 +1265,7 @@ impl<'a> Eval<'a> {
         self.tick(turned.len())?;
         let copies = turned
             .iter()
-            .map(|(at, angles)| placed(s.clone(), *angles, *at));
+            .map(|(at, angles, size)| placed(sized(s.clone(), *size)?, *angles, *at));
         fold(UNION, 0.0, copies.collect::<Result<_>>()?)
     }
 
@@ -1246,13 +1373,7 @@ impl<'a> Eval<'a> {
     fn extrude(&mut self, a: &mut Args) -> Result<Shape> {
         let between = a.between()?;
         let axis = a.option("axis");
-        let taper = match a.option("taper") {
-            Some(x) => x.scalar()?,
-            None => 1.0,
-        };
-        if taper < 0.0 {
-            return Err("a taper cannot be negative. 0 ends in a point".into());
-        }
+        let taper = tapering(a)?;
         let (height, angles, at, way) = match between {
             Some(_) if axis.is_some() => {
                 return Err("extrude takes :axis or :from and :to, not both".into())
@@ -1287,8 +1408,6 @@ impl<'a> Eval<'a> {
             instruction(SLAB, &[height])
         } else {
             // The far end is where the solid goes, whichever way its z lies.
-            // Even a point keeps some width, to divide by.
-            let taper = taper.max(1e-3);
             let far = curve::dot(bounds::rotated([0.0, 0.0, 1.0], angles), way);
             let gained = (taper - 1.0) / height * far.signum();
             instruction(SLAB, &[height, gained, (1.0 + taper) / 2.0])
@@ -1361,6 +1480,7 @@ impl<'a> Eval<'a> {
                 self.outline(op, &points, width * 0.5)
             }
             "sweep" => {
+                let taper = tapering(a)?;
                 let points = line(&a.need("points|path")?, 3)?;
                 let s = self.shape(a, "profile|shape")?;
                 if s.dim != 2 {
@@ -1369,10 +1489,24 @@ impl<'a> Eval<'a> {
                 let closed = points[0] == *points.last().unwrap();
                 let path = path(&points)?;
                 self.tick(path.len())?;
-                let op = [SWEEP, path.len() as u32, closed as u32, 0];
+                let op = if taper == 1.0 {
+                    [SWEEP, path.len() as u32, closed as u32, 0]
+                } else if closed {
+                    return Err("a closed path cannot taper: its ends would not meet".into());
+                } else {
+                    let total: f32 = points.windows(2).map(|p| distance(p[0], p[1])).sum();
+                    let gained = (taper - 1.0) / total;
+                    [
+                        TAPERED,
+                        path.len() as u32,
+                        gained.to_bits(),
+                        s.extent.to_bits(),
+                    ]
+                };
                 // A corner sticks out by at most ten times the profile.
                 let far = |p: &[f32; 3]| distance(*p, [0.0; 3]);
-                let radius = points.iter().map(far).fold(0.0, f32::max) + 10.0 * s.radius;
+                let radius =
+                    points.iter().map(far).fold(0.0, f32::max) + 10.0 * s.radius * taper.max(1.0);
                 Node::new(3, radius, Kind::Sweep(op, path, s))
             }
             "ring" => {
@@ -1597,6 +1731,32 @@ impl<'a> Eval<'a> {
                             .into())
                     }
                 };
+                let region = a.option("region").map(|region| self.solid(region));
+                let region = region.transpose()?;
+                let blend = a.option("blend").map(|blend| blend.scalar()).transpose()?;
+                if blend.is_some() && region.is_none() {
+                    return Err(
+                        "the :blend of a paint is how far the edge of its :region fades. \
+                         Write (paint :region r :blend 0.5 material shape)"
+                            .into(),
+                    );
+                }
+                let blend = blend.unwrap_or(0.0);
+                if !(blend.is_finite() && blend >= 0.0) {
+                    return Err("the :blend of a paint cannot be negative".into());
+                }
+                let region = match region {
+                    Some(region) if region.dim != 3 => {
+                        return Err(
+                            "the :region of a paint is a solid. Use extrude or revolve".into()
+                        )
+                    }
+                    Some(region) => Some(
+                        cards::solids(&region)?
+                            .ok_or("the :region of a paint is a solid, and a card is flat")?,
+                    ),
+                    None => None,
+                };
                 let s = self.shape(a, "shape")?;
                 if s.dim != 3 {
                     return Err(
@@ -1619,8 +1779,14 @@ impl<'a> Eval<'a> {
                         self.materials.len() - 1
                     }
                 };
-                let paint = instruction(PAINT, &[slot as f32]);
-                Node::new(3, s.radius, Kind::Modifier(paint, s))
+                let kind = match region {
+                    Some(region) => {
+                        let paint = instruction(PAINT, &[slot as f32, blend, 1.0]);
+                        Kind::Region(paint, region, s.clone())
+                    }
+                    None => Kind::Modifier(instruction(PAINT, &[slot as f32]), s.clone()),
+                };
+                Node::new(3, s.radius, kind)
             }
             "array" => {
                 // A count from a slider has a fraction, which is dropped.

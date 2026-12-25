@@ -13,6 +13,9 @@ const LAYER: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 const SIDE: u32 = 512;
 const SMALLEST: u32 = 8;
 
+/// The bytes that a card takes on the GPU.
+pub const CARD_SIZE: usize = std::mem::size_of::<[[f32; 4]; 3]>();
+
 /// What a card shows: its colours as they are lit, or its shape.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Shows {
@@ -208,7 +211,7 @@ impl Layer {
 fn pipeline(device: &wgpu::Device, shows: Shows) -> wgpu::RenderPipeline {
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Cards"),
-        source: wgpu::ShaderSource::Wgsl(format!("{}\n{CARDS}", shader(false)).into()),
+        source: wgpu::ShaderSource::Wgsl(format!("{}\n{CARDS}", shader(Extras::default())).into()),
     });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("Cards"),

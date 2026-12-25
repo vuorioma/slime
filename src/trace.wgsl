@@ -516,6 +516,19 @@ fn painted(paint: mat2x4f, material: f32) -> mat2x4f {
     return weigh(paint, material, max(1.0 - painted_share(paint), 0.0));
 }
 
+// The same for a paint that has only this share of the weight.
+fn painted_part(paint: mat2x4f, material: f32, share: f32) -> mat2x4f {
+    return weigh(paint, material, share * max(1.0 - painted_share(paint), 0.0));
+}
+
+// How much of its paint a region gives to a place this far from it: half on
+// its edge, all of it `fade` inside and nothing `fade` outside.
+fn region_share(away: f32, fade: f32) -> f32 {
+    if fade <= 0.0 { return select(0.0, 1.0, away < 0.0); }
+    let inside = clamp(0.5 - 0.5 * away / fade, 0.0, 1.0);
+    return inside * inside * (3.0 - 2.0 * inside);
+}
+
 // What surface_at finds: the texture coordinates in place.xy, the distance,
 // and up to four materials with their weights. The weights add up to 1.
 struct Surface {
