@@ -14,7 +14,7 @@
             (translate [(* 0.19 side) 0.7 (* 0.03 side)] (rotate [0 (* 0.4 side) 0] (box :size [0.14 3 0.05])))))
         (paint plastic
           (extrude 0.17
-            (smooth-union 0.08
+            (union :smooth 0.08
               (stroke :width 0.17 (path [0 -0.2] (bezier [0 -0.5] [(* 0.12 side) -0.5] [(* 0.24 side) -0.68])))
               (translate [(* 0.36 side) -1.05]
                 (shell 0.13 (elongate [0 (if (> side 0) 0.3 0)] (circle :r 0.27)))))))))))

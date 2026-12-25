@@ -59,7 +59,7 @@ fn combine(
     boxed: bool,
     strict: bool,
 ) -> Result<()> {
-    let strict = strict || op[0] == SMOOTH;
+    let strict = strict || blends(op);
     let bounds = shapes.iter().map(|s| s.boxed(!strict));
     let Some(bound) = bounds.reduce(Aabb::join) else {
         return Ok(());
@@ -295,10 +295,16 @@ impl Node {
                 region.weigh(ops, preserve, op)?;
                 ops.step(&simple(UNION), &[]);
             }
-            Kind::Fold(op, shapes) if op[0] == DIFFERENCE && shapes[0].branches() => {
+            // With a DISPLACE in a blend, only emit makes the distance safe.
+            Kind::Fold(op, shapes)
+                if op[0] == DIFFERENCE
+                    && shapes[0].branches()
+                    && !(blends(op) && self.displaced) =>
+            {
+                let inner = strict || blends(op);
                 ops.step(&simple(SEED), &[]);
-                shapes[0].merge(ops, true, boxed, strict)?;
-                combine(ops, &shapes[1..], op, preserve, false, strict)?;
+                shapes[0].merge(ops, true, boxed, inner)?;
+                combine(ops, &shapes[1..], op, preserve, false, inner)?;
                 ops.step(&simple(UNION), &[]);
             }
             _ => {
@@ -403,7 +409,7 @@ impl Node {
                 ops.step(&simple(EXTRUDE), &[]);
             }
             Kind::Fold(op, shapes) => {
-                let inner = strict || op[0] == SMOOTH;
+                let inner = strict || blends(op);
                 shapes[0].emit(ops, preserve || shapes.len() > 1, inner)?;
                 combine(ops, &shapes[1..], op, preserve, false, inner)?;
                 if inner && !strict && self.displaced {

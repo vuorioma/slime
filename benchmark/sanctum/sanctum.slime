@@ -133,7 +133,7 @@
     (translate [0 0.025 0] (box :size [0.28 0.05 0.25]))
     (translate [0 0.33 0.01] (cone :r 0.108 :top 0.056 :h 0.62))
     (cone :r 0.026 :top 0.012 :from [0 0.04 -0.092] :to [0 0.58 -0.05])
-    (smooth-union 0.04 (translate [0 0.66 0] (cylinder :r 0.052 :h 0.2)) (capsule :r 0.042 :from [-0.06 0.75 0] :to [0.06 0.75 0]))
+    (union :smooth 0.04 (translate [0 0.66 0] (cylinder :r 0.052 :h 0.2)) (capsule :r 0.042 :from [-0.06 0.75 0] :to [0.06 0.75 0]))
     (translate [0 0.892 -0.012] (sphere :r 0.047))
     (cone :r 0.013 :top 0.005 :from [0 0.876 -0.06] :to [0 0.912 -0.052])
     (translate [0 0.908 0.01] (sphere :r 0.056))))
@@ -197,7 +197,7 @@
 ; Gargoyle: a winged beast leaning out along +x from a wall at x = 0, about 1.8 long. Painted.
 (defn figures-gargoyle []
   (paint m-stone-dark (union
-    (smooth-union 0.12
+    (union :smooth 0.12
       (cone :r 0.27 :top 0.17 :from [-0.3 0 0] :to [0.8 0.14 0])
       (capsule :r 0.13 :from [0.8 0.14 0] :to [1.36 0.42 0]))
     (cone :r 0.14 :top 0.07 :from [1.38 0.46 0] :to [1.8 0.42 0])

@@ -5,7 +5,7 @@
 (def glow (material :color [0.6 0.25 0] :emission [1 0.6 0.12]))
 
 (defn ribbed [ribs r]
-  (smooth-union 0.06
+  (union :smooth 0.06
     (for [i (range ribs)]
       (rotate [0 (* i (/ tau ribs)) 0]
         (translate [(* 0.6 r) 0 0] (elongate [0 (* 0.5 r) 0] (sphere :r (* 0.62 r))))))))

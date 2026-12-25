@@ -37,7 +37,7 @@ pub const OFFSET: u32 = 24; // distance, 1 for a shell
 pub const SCALE_DISTANCE: u32 = 25;
 pub const DISPLACE: u32 = 26; // which height map, the height of white, how many units wide the image is
 pub const CALM: u32 = 27; // makes a distance safe that RAW ones went into: how high they reach, their smallest scale
-pub const SMOOTH: u32 = 28;
+pub const SMOOTH: u32 = 28; // width, 1 or -1 for each operand; in the tree only a union, with its width
 pub const SEED: u32 = 29; // pushes the top distance again, can grow it slightly
 pub const REGION: u32 = 30; // how many records measure a region, its NOTHING included; how far its paint fades
 pub const SKIP_ADD: u32 = 31;
@@ -49,8 +49,8 @@ pub const NOTHING: u32 = 33; // only its bits; at the end of a REGION how far th
 pub const TRANSLATE: u32 = 64;
 pub const ROTATE: u32 = 65;
 pub const UNION: u32 = 66;
-pub const INTERSECTION: u32 = 67;
-pub const DIFFERENCE: u32 = 68;
+pub const INTERSECTION: u32 = 67; // width of the blend, 0 for a hard one
+pub const DIFFERENCE: u32 = 68; // the same
 pub const PAINT: u32 = 69; // which material; for a region also how far it fades, and 1
 pub const SHELL: u32 = 70; // thickness
 pub const VERTEX: u32 = 71;
@@ -204,6 +204,11 @@ pub fn stack_depths(ops: &[Instruction]) -> Result<(usize, usize)> {
     Ok((positions, distances))
 }
 
+/// Whether this step of the tree combines shapes with a blend between them.
+pub fn blends(op: &Instruction) -> bool {
+    matches!(op[0], SMOOTH | INTERSECTION | DIFFERENCE) && f32::from_bits(op[1]) > 0.0
+}
+
 /// Where a shape's own space is in the one around it: turned about the
 /// origin, and then moved.
 #[derive(Clone, Copy)]
@@ -287,6 +292,15 @@ impl Writer {
     /// Writes one step. The records of a shape or a path come with it.
     pub fn step(&mut self, op: &Instruction, data: &[Instruction]) {
         match op[0] {
+            _ if blends(op) => {
+                // One smooth minimum does all three: max(a, b) = -min(-a, -b).
+                let [a, b] = match op[0] {
+                    INTERSECTION => [-1f32, -1.0],
+                    DIFFERENCE => [-1.0, 1.0],
+                    _ => [1.0, 1.0],
+                };
+                self.start([SMOOTH, op[1], a.to_bits(), b.to_bits()]);
+            }
             UNION | INTERSECTION | DIFFERENCE => {
                 let combine = (op[0] - UNION + 1) << 18;
                 self.tail(COMBINE, combine);
@@ -349,9 +363,10 @@ impl Writer {
         self.flush();
         // What is farther than the top of the stack loses to it in a hard
         // union. In a smooth one it does so beyond the width of the blend. A
-        // cutter only counts where it reaches deeper than the surface is away.
+        // cutter only counts where it reaches deeper than the surface is away,
+        // or almost as deep when it is smooth.
         let (skip, margin) = match op[0] {
-            DIFFERENCE => (SKIP_CUT, 0),
+            DIFFERENCE => (SKIP_CUT, op[1]),
             SMOOTH => (SKIP_ADD, op[1]),
             _ => (SKIP_ADD, 0),
         };

@@ -145,7 +145,7 @@ pub fn within(kind: &Kind) -> Result<bool> {
         Kind::Fold(op, shapes) if shapes.iter().any(|s| s.carded) => match op[0] {
             INTERSECTION => refuse("intersection"),
             DIFFERENCE => refuse("difference"),
-            SMOOTH => refuse("smooth-union"),
+            SMOOTH => refuse("a smooth union"),
             _ => Ok(true),
         },
         Kind::Copies(_, s) if s.carded => refuse("a fold"),

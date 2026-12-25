@@ -146,12 +146,14 @@ A `rotate` by the angles (a, b, c) turns about x, then y, then z, so `q = qz(c) 
 | 26 | `DISPLACE` | u32 height map; bit 31 set if raw | height of white | width of the image | 1 | 0 |
 | 27 | `CALM` | height the raw maps reach | their smallest scale | - | 1 | 0 |
 | | **The rest** | | | | | |
-| 28 | `SMOOTH` | width of the blend | - | - | 1 | -1 |
+| 28 | `SMOOTH` | width of the blend | 1, or -1 to turn the lower operand and the result inside out | 1, or -1 to turn the upper operand inside out | 1 | -1 |
 | 29 | `SEED` | part to grow by | - | - | 1 | +1 |
 | 30 | `REGION` | u32 jump, section 5 | fade | - | 1 | +1 or 0 |
 | 31 | `SKIP_ADD` | margin | centre x | centre y | 2 | 0 |
 | 32 | `SKIP_CUT` | margin | centre x | centre y | 2 | 0 |
 | 33 | `NOTHING` | fade, if it ends a region | u32 1 if it ends a region, else 0 | - | 1 | 0, or -1 |
+
+`SMOOTH` is a smooth union with 1 and 1, an intersection with -1 and -1, and a difference with -1 and 1. A hard one is a combine instead.
 
 The table shows only the first record of each instruction. `SKIP_ADD` and `SKIP_CUT` both have a second one, with centre z, half x, half y and half z: section 5.
 
@@ -193,7 +195,7 @@ The interpreter measures `away`, the distance from the sample to the box, and co
 | | Jumps when | Used for |
 | --- | --- | --- |
 | `SKIP_ADD` | `away > d + margin` | The operands of a union, or of a smooth one, with its width as the margin |
-| `SKIP_CUT` | `away > margin - d` | The cutters of a difference, with margin 0 |
+| `SKIP_CUT` | `away > margin - d` | The cutters of a difference, with margin 0, or of a smooth one, with its width as the margin |
 
 The **jump** counts records from the one after the second record. With the `SKIP` at `i`, it goes to `i + 2 + jump`. The most is 2^26 - 1 = 67,108,863. A `SKIP` that would need more is left out.
 

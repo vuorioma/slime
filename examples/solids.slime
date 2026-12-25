@@ -11,7 +11,7 @@
 (defn solids [(wall 0.11) (blend 0.12)]
   (rotate [0 rotation 0]
     (scale 0.9
-      (smooth-union blend
+      (union :smooth blend
         (body wall)
         (for [x [-0.46 0.46] z [-0.46 0.46]]
           (translate [x 0.74 z] (sphere :radius 0.15)))))))

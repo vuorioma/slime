@@ -1,4 +1,4 @@
-; Soft shapes with smooth-union, and a shell coiled from ever smaller balls.
+; Soft shapes with smooth unions, and a shell coiled from ever smaller balls.
 (def body (material :color [0.62 0.5 0.36] :roughness 0.35))
 (def shell-light (material :color [0.8 0.55 0.26] :roughness 0.25))
 (def shell-dark (material :color [0.36 0.17 0.07] :roughness 0.25))
@@ -22,7 +22,7 @@
   (translate [-0.1 -0.6 0]
     (union
       (paint body
-        (smooth-union 0.18
+        (union :smooth 0.18
           (cone :r 0.26 :top 0.04 :from [0.2 0.12 0] :to [-1.4 0.03 0])
           (capsule :r 0.22 :from [-0.2 0.16 0] :to [0.8 0.14 0])
           (capsule :r 0.2 :from [0.8 0.18 0] :to [1.05 0.4 0])))

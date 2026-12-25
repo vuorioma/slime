@@ -82,7 +82,14 @@ fn named(op: &Instruction) -> String {
             return format!("DISPLACE by map {map}, {b} high and {c} wide{raw}");
         }
         CALM => ("CALM", 2),
-        SMOOTH => ("SMOOTH", 1),
+        SMOOTH => {
+            let what = match (b < 0.0, c < 0.0) {
+                (false, _) => "union",
+                (true, true) => "intersection",
+                (true, false) => "difference",
+            };
+            return format!("SMOOTH {what}, {a} wide");
+        }
         SEED => ("SEED", 1),
         REGION => return format!("REGION in the next {} records, fades over {b}", op[1]),
         SKIP_ADD => {
@@ -95,7 +102,12 @@ fn named(op: &Instruction) -> String {
             return format!("SKIP_ADD {} records unless box is {when}", word.jump());
         }
         SKIP_CUT => {
-            let when = "deeper than the surface is away";
+            let less = if a > 0.0 {
+                format!(" less {a}")
+            } else {
+                String::new()
+            };
+            let when = format!("deeper than the surface is away{less}");
             return format!("SKIP_CUT {} records unless box is {when}", word.jump());
         }
         NOTHING if ends_region(op) => return format!("NOTHING, region fades over {a}"),

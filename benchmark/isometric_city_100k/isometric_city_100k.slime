@@ -6884,7 +6884,7 @@
 ; ---- The helicopter, nose to -x, about 2.7 long ----
 (defn p8-helicopter [] (union
   (paint red (difference
-    (smooth-union 0.12
+    (union :smooth 0.12
       (translate [-0.1 0.52 0] (elongate [0.45 0 0] (sphere :r 0.33)))
       (translate [0.1 0.82 0] (elongate [0.4 0 0] (sphere :r 0.13)))
       (cone :r 0.17 :top 0.06 :from [0.35 0.62 0] :to [1.6 0.78 0]))

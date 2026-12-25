@@ -23,7 +23,7 @@
       (paint icing
         (intersection
           (torus :r 1 :tube 0.6)
-          (smooth-union 0.1
+          (union :smooth 0.1
             (translate [0 1.08 0] (box :size [4 2 4]))
             (for [i (range drips)]
               (rotate [0 (* i (/ tau drips)) 0]

@@ -382,6 +382,39 @@ fn nested_and_wide_unions() {
 }
 
 #[test]
+fn every_boolean_can_be_smooth() {
+    for (name, a, b) in [
+        ("union", 1f32, 1f32),
+        ("intersection", -1.0, -1.0),
+        ("difference", -1.0, 1.0),
+    ] {
+        let hard = body(&format!("({name} (box) (sphere))")).unwrap();
+        let smooth = |p: &Program| -> Vec<Instruction> {
+            let all = instructions(&p.ops).filter(|(_, op)| Word(op[0]).number() == SMOOTH);
+            all.map(|(_, op)| [0, op[1], op[2], op[3]]).collect()
+        };
+        assert!(smooth(&hard).is_empty());
+        // A width of 0 is a hard edge.
+        for zero in ["0", "-0.0"] {
+            let p = body(&format!("({name} :smooth {zero} (box) (sphere))")).unwrap();
+            assert_eq!(p.ops, hard.ops);
+        }
+        let p = body(&format!("({name} (box) (sphere) (box) :smooth 0.5)")).unwrap();
+        let step = [0, 0.5f32.to_bits(), a.to_bits(), b.to_bits()];
+        assert_eq!(smooth(&p), [step; 2]);
+        assert!(p
+            .listing()
+            .to_string()
+            .contains(&format!("SMOOTH {name}, 0.5 wide")));
+        for wrong in ["-0.1", "[1 2]", "(box)"] {
+            let source = format!("({name} :smooth {wrong} (box) (sphere))");
+            assert!(body(&source).is_err(), "{source}");
+        }
+    }
+    assert!(body("(smooth-union 0.1 (box) (sphere))").is_err());
+}
+
+#[test]
 fn stack_limits() {
     assert!(include_str!("../trace.wgsl").contains(&format!("const STACK_SIZE = {STACK_SIZE};")));
     let mut positions = "(box)".to_owned();
@@ -389,7 +422,7 @@ fn stack_limits() {
     // The innermost shape is moved without saving the position.
     for _ in 0..=STACK_SIZE {
         positions = format!("(union (translate [1 0 0] {positions}) (box))");
-        distances = format!("(smooth-union 0.1 (box) {distances})");
+        distances = format!("(union :smooth 0.1 (box) {distances})");
     }
     assert_eq!(body(&positions).unwrap().positions, STACK_SIZE);
     assert!(body(&format!("(union (rotate [a 0 0] {positions}) (box))")).is_err());
@@ -563,10 +596,15 @@ fn long_unions_and_cutters_are_tested_in_groups() {
     assert!(skips(&p)
         .iter()
         .all(|at| Word(p.ops[*at][0]).number() == SKIP_CUT));
-    let p = source(&format!("(smooth-union 0.25 (box :size 9) {row})"));
+    let p = source(&format!("(union :smooth 0.25 (box :size 9) {row})"));
     assert!(skips(&p)
         .iter()
         .any(|at| p.ops[*at][1] == 0.25f32.to_bits()));
+    let p = source(&format!("(difference :smooth 0.25 (box :size 9) {row})"));
+    assert!(!skips(&p).is_empty());
+    assert!(skips(&p).iter().all(|at| {
+        Word(p.ops[*at][0]).number() == SKIP_CUT && p.ops[*at][1] == 0.25f32.to_bits()
+    }));
     // An operand of an intersection counts however far away it is.
     let p = source(&format!("(intersection (box :size 9) (union {row}) (box))"));
     let first = skips(&p)[0];
@@ -647,7 +685,7 @@ fn boxes_follow_each_operation() {
             [0.5, 1., 1.5],
         ),
         (
-            "(smooth-union 0.4 (box :size [1 1 1]) (translate [2 0 0] (box :size [1 1 1])))",
+            "(union :smooth 0.4 (box :size [1 1 1]) (translate [2 0 0] (box :size [1 1 1])))",
             [1., 0., 0.],
             [1.6, 0.6, 0.6],
         ),
@@ -1762,7 +1800,11 @@ fn cards_leave_the_records_and_stand_where_they_are_placed() {
 
     for (bad, why) in [
         ("(difference (box) X)", "difference needs solids"),
-        ("(smooth-union 0.1 (box) X)", "smooth-union needs solids"),
+        ("(union :smooth 0.1 (box) X)", "a smooth union needs solids"),
+        (
+            "(difference :smooth 0.1 (box) X)",
+            "difference needs solids",
+        ),
         ("(shell 0.1 X)", "shell needs solids"),
         ("(card 3)", "path of a PNG"),
         ("(card \"leaf.png\" :size 0)", "size must be positive"),
@@ -1844,7 +1886,7 @@ fn displace_reads_its_image_where_the_shape_is_sampled() {
 
     // A blend and an offset get a raw distance, made safe once at the end.
     let program = of(&format!(
-        "(scale 2 (offset 0.1 (smooth-union 1 {hill} (sphere))))"
+        "(scale 2 (offset 0.1 (union :smooth 1 {hill} (sphere))))"
     ));
     let program = program.unwrap();
     let made = steps(&program);

@@ -32,7 +32,7 @@
   (translate [-0.1 -0.1 0]
     (union
       (difference
-        (paint china (smooth-union 0.08 (belly) (spout 14)))
+        (paint china (union :smooth 0.08 (belly) (spout 14)))
         (paint tea (cone :r 0.04 :top 0.065 :from [1.24 0.28 0] :to [1.42 0.6 0])))
       (paint blue
         (intersection

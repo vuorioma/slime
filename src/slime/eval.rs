@@ -258,7 +258,6 @@ pub(super) const BUILT_IN: &[&str] = &[
     "union",
     "intersection",
     "difference",
-    "smooth-union",
     "translate",
     "rotate",
     "scale",
@@ -1624,16 +1623,16 @@ impl<'a> Eval<'a> {
                 }
                 self.outline([POLYGON, knots.len() as u32, 0, 0], &knots, 0.0)
             }
-            "union" | "intersection" | "difference" | "smooth-union" => {
-                let (opcode, k) = match name {
-                    "intersection" => (INTERSECTION, zero),
-                    "difference" => (DIFFERENCE, zero),
-                    "smooth-union" => {
-                        let k = a.need("k|radius|r")?.scalar()?;
-                        positive(k, "smooth radius")?;
-                        (SMOOTH, k)
-                    }
-                    _ => (UNION, zero),
+            "union" | "intersection" | "difference" => {
+                let k = a.option("smooth").map_or(Ok(zero), |k| k.scalar())?;
+                if k < 0.0 {
+                    return Err("smooth cannot be negative".into());
+                }
+                let opcode = match name {
+                    "intersection" => INTERSECTION,
+                    "difference" => DIFFERENCE,
+                    _ if k > 0.0 => SMOOTH,
+                    _ => UNION,
                 };
                 let mut operands = std::mem::take(&mut a.pos);
                 // What the rest is cut from is one shape, even as a list.
@@ -1932,8 +1931,8 @@ fn segment(name: &str, a: &mut Args) -> Result<Segment> {
     }
 }
 
-/// Combines shapes of one kind, at least one. `k` is the width of a smooth
-/// union.
+/// Combines shapes of one kind, at least one. `k` is the width of the blend
+/// between them, or 0.
 fn fold(opcode: u32, k: f32, shapes: Vec<Shape>) -> Result<Shape> {
     let dim = shapes[0].dim;
     let mut r = shapes[0].radius;

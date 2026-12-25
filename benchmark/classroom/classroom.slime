@@ -9756,7 +9756,7 @@
 ; 20: a guitar with notes around it.
 (defn line-draw-guitar []
   (union
-    (line-ink 2 m-orange (translate [-18 20] (smooth-union 3 (circle :r 11) (translate [11 5] (circle :r 8)))))
+    (line-ink 2 m-orange (translate [-18 20] (union :smooth 3 (circle :r 11) (translate [11 5] (circle :r 8)))))
     (line-ink 3 m-black (line-oval -11 23 6.6 6.6))
     (line-ink 3 m-brown (translate [-22 18] (rotate 0.42 (rectangle :size [1.8 9]))))
     (line-ink 3 m-brown-dark (union

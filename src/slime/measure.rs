@@ -563,9 +563,9 @@ impl Measure {
                 REVOLVE => p = [p[0].hypot(p[2]), p[1], 0.0],
                 SMOOTH => {
                     sd -= 1;
-                    let (x, y) = (distances[sd - 1], distances[sd]);
+                    let (x, y) = (a[1] * distances[sd - 1], a[2] * distances[sd]);
                     let h = (a[0] - (x - y).abs()).max(0.0);
-                    distances[sd - 1] = x.min(y) - 0.25 * h * (h / a[0]);
+                    distances[sd - 1] = a[1] * (x.min(y) - 0.25 * h * (h / a[0]));
                 }
                 OFFSET => {
                     let d = distances[sd - 1];

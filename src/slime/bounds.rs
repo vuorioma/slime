@@ -159,7 +159,7 @@ pub fn extent(kind: &Kind) -> f32 {
         Kind::Extrude(_, s) | Kind::Sweep(_, _, s) | Kind::Copies(_, s) => s.extent,
         Kind::Region(_, _, s) => s.extent,
         Kind::Fold(op, shapes) => {
-            let blend = if op[0] == SMOOTH { n(op, 1) } else { 0.0 };
+            let blend = if blends(op) { n(op, 1) } else { 0.0 };
             shapes.iter().map(|s| s.extent).fold(0.0, f32::max) + blend
         }
     }

@@ -24,7 +24,7 @@
   (translate [0 -0.75 0]
     (union
       (paint snow
-        (smooth-union 0.1
+        (union :smooth 0.1
           (translate [0 -0.8 0] (cylinder :r 1.5 :h 0.15))
           (translate [0 -0.2 0] (sphere :r 0.75))
           (translate [0 0.75 0] (sphere :r 0.54))))

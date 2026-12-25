@@ -16,7 +16,7 @@
 // A primitive has none: nothing has painted it. Paint gives its material
 // the weight that is still missing, so paint that is already there stays.
 // A hard operation keeps the place and the weights of the operand that gave
-// the distance. A smooth union blends the two. Lengths repeat: a texture one unit wide
+// the distance. A smooth one blends the two. Lengths repeat: a texture one unit wide
 // tiles along u and v, and u jumps where a turn closes.
 //
 // The first distance on the stack is the limit: the caller knows that the
@@ -239,14 +239,16 @@ fn surface_within(world: vec3f, limit: f32) -> Surface { // uv
             }
             case 26u: { distances[sd - 1u] = displaced(p, distances[sd - 1u], inst); } // displace
             case 27u: { distances[sd - 1u] = calmed(distances[sd - 1u], args.x, args.y); } // displace
-            case 28u: { // SMOOTH union: width
+            case 28u: { // SMOOTH: width, and 1 or -1 to turn each operand inside out
+                // As it is a union. With both turned it is an intersection,
+                // and with only the first a difference.
                 sd--;
-                let a = distances[sd - 1u];
-                let b = distances[sd];
+                let a = args.y * distances[sd - 1u];
+                let b = args.z * distances[sd];
                 let h = max(args.x - abs(a - b), 0.0);
                 places[sd - 1u] = blend_uv(places[sd - 1u], places[sd], a < b, h / args.x); // uv
                 paints[sd - 1u] = blend_paint(paints[sd - 1u], paints[sd], a < b, h / args.x); // uv
-                distances[sd - 1u] = min(a,b) - 0.25 * h * (h / args.x);
+                distances[sd - 1u] = args.y * (min(a, b) - 0.25 * h * (h / args.x));
             }
             case 29u: { // SEED: the top of the stack once more, larger by this part of it
                 distances[sd] = distances[sd - 1u] + args.x * abs(distances[sd - 1u]);

@@ -146,8 +146,16 @@ fn dx12_distances() {
             [0.9, -0.1, 0.9, 1.9],
         ),
         (
-            "(smooth-union 0.4 (sphere :radius 1) (sphere :radius 1))",
+            "(union :smooth 0.4 (sphere :radius 1) (sphere :radius 1))",
             [-1.1, -0.1, 0.9, 1.9],
+        ),
+        (
+            "(intersection :smooth 0.4 (sphere :radius 1) (sphere :radius 1))",
+            [-0.9, 0.1, 1.1, 2.1],
+        ),
+        (
+            "(difference :smooth 2 (box :size [4 4 4]) (sphere :radius 1))",
+            [1., 0.125, 0.125, 1.],
         ),
         (
             "(revolve (translate [2 0] (circle :radius 0.5)))",
@@ -296,7 +304,7 @@ fn texture_coordinates_follow_the_primitives() {
         // Where both operands of a smooth union are as near, their places
         // count the same.
         (
-            "(smooth-union 0.5 (translate [-1 0 0] (box :size 1)) (translate [1 0 0] (box :size 1)))",
+            "(union :smooth 0.5 (translate [-1 0 0] (box :size 1)) (translate [1 0 0] (box :size 1)))",
             [0.0, 0.1, 0.2],
             [0.0, 0.1],
         ),
@@ -365,7 +373,7 @@ fn a_point_keeps_its_four_heaviest_materials() {
     // and of six the four heaviest share the whole.
     for balls in [3, 6] {
         let ring = format!(
-            "(smooth-union 1.5 (for [i (range {balls})]
+            "(union :smooth 1.5 (for [i (range {balls})]
                (paint (material :roughness (/ (+ i 1) 20))
                  (translate [(cos (* i (/ tau {balls}))) (sin (* i (/ tau {balls}))) 0]
                    (sphere :r 0.6)))))"
@@ -651,7 +659,9 @@ fn the_cpu_measures_what_the_shader_does() {
     for body in [
         "(translate [1 0.5 0] (rotate [0.3 0.7 1.1] (scale 1.4 (box :size [1 2 0.5]))))",
         "(union (sphere) (translate [2 0 0] (cylinder)) (translate [-2 0 0] (cone :top 0.2)) (torus :r 2.5))",
-        "(smooth-union 0.6 (box) (translate [0.8 0.6 0] (sphere :r 0.7)))",
+        "(union :smooth 0.6 (box) (translate [0.8 0.6 0] (sphere :r 0.7)))",
+        "(intersection :smooth 0.6 (box) (translate [0.8 0.6 0] (sphere :r 0.7)))",
+        "(difference :smooth 0.6 (box) (translate [0.8 0.6 0] (sphere :r 0.7)))",
         "(difference (shell 0.1 (sphere :r 2)) (translate [1 1 0] (offset 0.2 (box))))",
         "(intersection (capsule :r 1 :h 4) (elongate [1 0 2] (sphere :r 1)))",
         "(extrude 2 :taper 0.4 (polygon [[-1 -1] [1 -1] [1.5 0.5] [0 0] [-1 1]]))",
@@ -674,7 +684,8 @@ fn the_cpu_measures_what_the_shader_does() {
     let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
     for body in [
         "(displace \"textures/hills.png\" :height 1.3 :scale 4 (box :size [3.99 0.1 3.99]))",
-        "(smooth-union 0.3 (sphere) (displace \"textures/hills.png\" :height 0.5 :scale 4 (box :size [5 0.5 5])))",
+        "(union :smooth 0.3 (sphere) (displace \"textures/hills.png\" :height 0.5 :scale 4 (box :size [5 0.5 5])))",
+        "(difference :smooth 0.3 (displace \"textures/hills.png\" :height 0.5 :scale 4 (box :size [5 0.5 5])) (sphere))",
     ] {
         let source = format!("(defn myshape [] {body})");
         let program = crate::slime::encode_with(&source, "myshape", &[], &examples);
@@ -906,19 +917,23 @@ fn a_tapered_extrusion_is_safe_to_trace() {
     }
     // Away from the middle, and cut: no two samples differ by more than they
     // are apart.
-    let body = "(extrude 3 :taper 0.2 (smooth-union 0.3 (translate [1.5 0.5] (circle :r 0.6)) \
+    let body = "(extrude 3 :taper 0.2 (union :smooth 0.3 (translate [1.5 0.5] (circle :r 0.6)) \
         (difference (rectangle :size 2) (translate [0.5 1.8] (circle :r 1.2)) (offset 0.1 (rectangle :size 0.5)))))";
-    let here = probe.measure(body);
-    for step in [[0.02, 0.0, 0.0], [0.0, 0.0, 0.02], [0.01, 0.01, -0.014142]] {
-        let points = probe.points.clone();
-        for p in &mut probe.points {
-            *p = [0, 1, 2].map(|i| p[i] + step[i]);
+    let cut = "(extrude 3 :taper 0.2 (difference :smooth 0.5 (rectangle :size 2) (translate [0.5 1.2] (circle :r 1))))";
+    let both = "(extrude 3 :taper 0.2 (intersection :smooth 0.5 (rectangle :size 2) (translate [0.5 0.5] (circle :r 1))))";
+    for body in [body, cut, both] {
+        let here = probe.measure(body);
+        for step in [[0.02, 0.0, 0.0], [0.0, 0.0, 0.02], [0.01, 0.01, -0.014142]] {
+            let points = probe.points.clone();
+            for p in &mut probe.points {
+                *p = [0, 1, 2].map(|i| p[i] + step[i]);
+            }
+            let there = probe.measure(body);
+            for ((a, b), p) in here.iter().zip(&there).zip(&points) {
+                assert!((a - b).abs() < 0.02 * 1.001 + 2e-5, "at {p:?}: {a} {b}");
+            }
+            probe.points = points;
         }
-        let there = probe.measure(body);
-        for ((a, b), p) in here.iter().zip(&there).zip(&points) {
-            assert!((a - b).abs() < 0.02 * 1.001 + 2e-5, "at {p:?}: {a} {b}");
-        }
-        probe.points = points;
     }
 }
 
@@ -1031,7 +1046,11 @@ fn skipping_changes_nothing() {
             (difference
               (union (for [i (range 40 60)] (thing i)) (box :size [3 1 3]))
               (for [i (range 60 90)] (thing i)))
-            (smooth-union 0.4 (box :size 1) (for [i (range 90 110)] (thing i)))
+            (union :smooth 0.4 (box :size 1) (for [i (range 90 110)] (thing i)))
+            (difference :smooth 0.4
+              (union (for [i (range 120 140)] (thing i)) (translate [3 3 0] (box :size 3)))
+              (for [i (range 140 170)] (thing i)))
+            (intersection :smooth 0.4 (translate [-3 3 0] (box :size 3)) (union (for [i (range 170 190)] (thing i))))
             (mirror [1 0 0] (translate [6 0 0] (scale 0.4 (union (for [i (range 110 120)] (thing i))))))
             (array 3 [0 2 0] (translate [0 -4 0] (sphere :r 0.5)))))";
     // A region has boxes to skip as well.
@@ -1163,13 +1182,19 @@ fn paint_gives_material_slots_their_weights() {
         ),
         // Halfway through a smooth union both materials count the same.
         (
-            format!("(smooth-union 0.5 (paint (material) {left}) (paint {red} {right}))"),
+            format!("(union :smooth 0.5 (paint (material) {left}) (paint {red} {right}))"),
             between,
+            [0.5, 0.5, 0.0, 0.0],
+        ),
+        // So do those of a smooth cut, where the cutter meets the surface.
+        (
+            format!("(difference :smooth 0.5 (paint (material) (box :size 2)) (paint {red} (translate [1.5 0 0] (sphere :r 0.5))))"),
+            [1.0, 0.0, 0.0],
             [0.5, 0.5, 0.0, 0.0],
         ),
         // An outer paint fills only the unpainted half of the blend.
         (
-            format!("(paint {green} (smooth-union 0.5 (paint {red} {left}) {right}))"),
+            format!("(paint {green} (union :smooth 0.5 (paint {red} {left}) {right}))"),
             between,
             [0.0, 0.5, 0.5, 0.0],
         ),
@@ -1334,7 +1359,7 @@ fn a_displaced_distance_is_safe_and_ends_on_the_surface() {
     // distances of a blend come about in another way.
     let ground = "(displace \"map.png\" :height 3 :scale 10 \
                   (translate [0 -2 0] (box :size [60 4 60])))";
-    let blend = format!("(smooth-union 0.1 {ground} (translate [0 -2 0] (sphere :r 0.5)))");
+    let blend = format!("(union :smooth 0.1 {ground} (translate [0 -2 0] (sphere :r 0.5)))");
     let programs = [ground, &blend].map(|body| {
         let source = format!("(defn myshape [] {body})");
         crate::slime::encode_with(&source, "myshape", &[], &folder)
