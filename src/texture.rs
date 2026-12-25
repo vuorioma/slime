@@ -122,9 +122,40 @@ pub fn read(path: &Path) -> Result<Image, String> {
     })
 }
 
+/// The different images of a list, and the place in them of each one of it.
+pub fn layers(images: &[Option<Arc<Image>>]) -> (Vec<Arc<Image>>, Vec<Option<usize>>) {
+    let mut layers: Vec<Arc<Image>> = Vec::new();
+    let places = images.iter().map(|image| {
+        let image = image.as_ref()?;
+        let known = layers.iter().position(|layer| Arc::ptr_eq(layer, image));
+        Some(known.unwrap_or_else(|| {
+            layers.push(image.clone());
+            layers.len() - 1
+        }))
+    });
+    let places = places.collect();
+    (layers, places)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn materials_with_one_image_share_its_layer() {
+        let image = |width| {
+            Some(Arc::new(Image {
+                width,
+                height: 1,
+                rgba: vec![0; 4 * width as usize],
+            }))
+        };
+        let (a, b) = (image(1), image(2));
+        let (all, places) = layers(&[None, a.clone(), b.clone(), None, a, b]);
+        assert_eq!(all.iter().map(|i| i.width).collect::<Vec<_>>(), [1, 2]);
+        let expected = [None, Some(0), Some(1), None, Some(0), Some(1)];
+        assert_eq!(places, expected);
+    }
 
     #[test]
     fn an_image_is_kept_while_it_is_used_and_unchanged() {

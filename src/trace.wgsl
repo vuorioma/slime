@@ -26,8 +26,8 @@ struct Frame {
 @group(0) @binding(1) var<uniform> frame: Frame;
 // What one material is made of.
 struct Material {
-    // Red, green and blue. A textured material is white here. w: the layer
-    // of its image in `images`, or -1 without one.
+    // Red, green and blue, and -1. For a textured material, the point of the
+    // image that it starts at, and in w the layer of the image in `images`.
     colour: vec4f,
     // Roughness and metalness, each from 0 to 1, how many units wide and
     // high the image is on the surface, and 1 for a triplanar image.
@@ -35,9 +35,10 @@ struct Material {
     // The red, green and blue light that the surface gives off by itself.
     emission: vec4f,
 }
-// Every material of the model. PAINT names one by its place in this list.
+// Every material of the model. Paint names one by its place in this list.
 @group(0) @binding(4) var<storage, read> materials: array<Material>;
-// The images of the textured materials, all of one size, a layer each.
+// The different images of the textured materials, all of one size, a layer
+// each.
 @group(0) @binding(5) var images: texture_2d_array<f32>;
 @group(0) @binding(6) var tiling: sampler;
 // The sky: as it is, and as surfaces reflect it, a level for each roughness.
@@ -50,9 +51,28 @@ struct Material {
 // are only there for such a model.
 @group(1) @binding(0) var card_layer: texture_2d<f32>; // cards
 const STACK_SIZE = 16;
+// Of the first word of an instruction.
+const SKIP_ADD = 31u;
+const SKIP_CUT = 32u;
+const MOVE = 16u;
+const PUSH = 0x100000u;
+const POP = 0x200000u;
+const POSITION = 0x400000u;
+const ROTATION = 0x800000u;
 
 fn operands(op: vec4u) -> vec3f {
     return bitcast<vec3f>(op.yzw);
+}
+
+// The first three numbers of a record of data, which has none in front.
+fn data(record: vec4u) -> vec3f {
+    return bitcast<vec3f>(record.xyz);
+}
+
+// A corner of an outline without arcs. There are two in each record.
+fn corner_of(start: u32, i: u32) -> vec2f {
+    let two = bitcast<vec4f>(code[start + i / 2u]);
+    return select(two.xy, two.zw, (i & 1u) == 1u);
 }
 
 fn corner(q: vec2f) -> f32 {
@@ -61,11 +81,11 @@ fn corner(q: vec2f) -> f32 {
 
 // Nearest point on any edge, signed by the even-odd crossing rule.
 fn polygon(p: vec2f, start: u32, count: u32) -> f32 {
-    var a = operands(code[start + count - 1u]).xy;
+    var a = corner_of(start, count - 1u);
     var closest = dot(p - a, p - a);
     var inside = false;
     for (var i = 0u; i < count; i++) {
-        let b = operands(code[start + i]).xy;
+        let b = corner_of(start, i);
         let edge = b - a;
         let rel = p - a;
         let size2 = dot(edge, edge);
@@ -129,11 +149,11 @@ fn bent_walk(b: Bent) -> vec2f {
 // The same as polygon, stroke and polygon_walk for an outline with arcs. They
 // are apart because lines draw much slower beside the code for arcs.
 fn polygon_bent(p: vec2f, start: u32, count: u32) -> f32 {
-    var a = operands(code[start + count - 1u]).xy;
+    var a = data(code[start + count - 1u]).xy;
     var closest = dot(p - a, p - a);
     var inside = false;
     for (var i = 0u; i < count; i++) {
-        let corner = operands(code[start + i]);
+        let corner = data(code[start + i]);
         let b = corner.xy;
         let edge = b - a;
         let rel = p - a;
@@ -161,12 +181,12 @@ fn polygon_bent(p: vec2f, start: u32, count: u32) -> f32 {
 }
 
 fn stroke_bent(p: vec2f, start: u32, count: u32) -> vec2f {
-    var a = operands(code[start]).xy;
+    var a = data(code[start]).xy;
     var closest = 1e30;
     var walked = 0.0;
     var at = 0.0;
     for (var i = 1u; i < count; i++) {
-        let corner = operands(code[start + i]);
+        let corner = data(code[start + i]);
         let b = corner.xy;
         let edge = b - a;
         if corner.z != 0.0 {
@@ -195,12 +215,12 @@ fn stroke_bent(p: vec2f, start: u32, count: u32) -> vec2f {
 }
 
 fn polygon_walk_bent(p: vec2f, start: u32, count: u32) -> f32 {
-    var a = operands(code[start + count - 1u]).xy;
+    var a = data(code[start + count - 1u]).xy;
     var closest = 1e30;
     var walked = 0.0;
     var at = 0.0;
     for (var i = 0u; i < count; i++) {
-        let corner = operands(code[start + i]);
+        let corner = data(code[start + i]);
         let b = corner.xy;
         let edge = b - a;
         let size2 = dot(edge, edge);
@@ -268,12 +288,12 @@ fn cone(p: vec3f, size: vec3f) -> f32 {
 
 // Distance to a line of points, and in y how far along it the nearest point is.
 fn stroke(p: vec2f, start: u32, count: u32) -> vec2f {
-    var a = operands(code[start]).xy;
+    var a = corner_of(start, 0u);
     var closest = 1e30;
     var walked = 0.0;
     var at = 0.0;
     for (var i = 1u; i < count; i++) {
-        let b = operands(code[start + i]).xy;
+        let b = corner_of(start, i);
         let edge = b - a;
         let size = length(edge);
         let along = clamp(dot(p - a, edge) / (size * size), 0.0, 1.0);
@@ -294,14 +314,14 @@ fn stroke(p: vec2f, start: u32, count: u32) -> vec2f {
 // corner. There the one counts on whose side of the corner the sample is, so
 // that their surfaces meet in a mitre.
 fn swept(p: vec3f, start: u32, count: u32, closed: bool) -> vec4f {
-    var a = operands(code[start]);
+    var a = data(code[start]);
     var closest = 1e30;
     var past = 1e30;
     var walked = 0.0;
     var out = vec4f(0.0);
     for (var i = 1u; i < count; i += 2u) {
-        let side = operands(code[start + i]);
-        let b = operands(code[start + i + 1u]);
+        let side = data(code[start + i]);
+        let b = data(code[start + i + 1u]);
         let size = length(b - a);
         let way = (b - a) / size;
         let offset = p - a;
@@ -324,12 +344,18 @@ fn swept(p: vec3f, start: u32, count: u32, closed: bool) -> vec4f {
     return out;
 }
 
-// Undoes an object rotation, in reverse order.
+// Undoes the rotation of the whole model, in reverse order.
 fn unrotate(p: vec3f, angles: vec3f) -> vec3f {
     let xy = turn(p.xy, -angles.z);
     let zx = turn(vec2f(p.z, xy.x), -angles.y);
     let yz = turn(vec2f(xy.y, zx.x), -angles.x);
     return vec3f(zx.y, yz);
+}
+
+// Undoes a rotation record, a quaternion.
+fn unturned(p: vec3f, turned: vec4f) -> vec3f {
+    let t = 2.0 * cross(p, turned.xyz);
+    return p + turned.w * t + cross(t, turned.xyz);
 }
 
 // Signed distance to a box. q is the offset from its centre, less its half size.
@@ -415,12 +441,12 @@ fn rectangle_walk(p: vec2f, half: vec2f) -> f32 {
 // How far the nearest point of a polygon's outline is along a walk that
 // starts at the last vertex and visits the vertices in their order.
 fn polygon_walk(p: vec2f, start: u32, count: u32) -> f32 {
-    var a = operands(code[start + count - 1u]).xy;
+    var a = corner_of(start, count - 1u);
     var closest = 1e30;
     var walked = 0.0;
     var at = 0.0;
     for (var i = 0u; i < count; i++) {
-        let b = operands(code[start + i]).xy;
+        let b = corner_of(start, i);
         let edge = b - a;
         let size2 = dot(edge, edge);
         if size2 > 0.0 {
@@ -540,20 +566,21 @@ struct Surface {
 // An image laid through the world along each axis and mixed by how much the
 // surface faces that way, so that no shape can bend it. On a face of a box at
 // the origin it lies as box_uv has it. `planes` in skin.rs is the same.
-fn triplanar(layer: i32, p: vec3f, normal: vec3f) -> vec4f {
+fn triplanar(layer: i32, p: vec3f, start: vec2f, normal: vec3f) -> vec4f {
     let toward = pow(abs(normal), vec3f(4.0));
     let weights = toward / max(toward.x + toward.y + toward.z, 0.000001);
     let way = sign(normal);
     var colour = vec4f(0.0);
-    if weights.x > 0.001 { colour += weights.x * textureSampleLevel(images, tiling, vec2f(way.x * p.z, -p.y), layer, 0.0); }
-    if weights.y > 0.001 { colour += weights.y * textureSampleLevel(images, tiling, vec2f(p.x, -way.y * p.z), layer, 0.0); }
-    if weights.z > 0.001 { colour += weights.z * textureSampleLevel(images, tiling, vec2f(-way.z * p.x, -p.y), layer, 0.0); }
+    if weights.x > 0.001 { colour += weights.x * textureSampleLevel(images, tiling, start + vec2f(way.x * p.z, -p.y), layer, 0.0); }
+    if weights.y > 0.001 { colour += weights.y * textureSampleLevel(images, tiling, start + vec2f(p.x, -way.y * p.z), layer, 0.0); }
+    if weights.z > 0.001 { colour += weights.z * textureSampleLevel(images, tiling, start + vec2f(-way.z * p.x, -p.y), layer, 0.0); }
     return colour;
 }
 
 // What the surface is made of there: its materials, mixed by their weights.
 // An image is as many units wide and high as its material's scale says,
-// tiles, and has its top up where v grows. p is where that is in the world.
+// tiles, and has its top up where v grows. Its offset is the point of it that
+// is where u and v are 0. p is where that is in the world.
 // Lines marked triplanar are only there for a model with such a material: the
 // tracer takes a third longer with them, even where nothing uses them.
 fn material_at(surface: Surface, p: vec3f, normal: vec3f) -> Material {
@@ -568,10 +595,10 @@ fn material_at(surface: Surface, p: vec3f, normal: vec3f) -> Material {
         let material = materials[u32(ids[i])];
         var own = vec4f(material.colour.rgb, 1.0);
         if material.colour.w >= 0.0 && material.finish.w > 0.5 { // triplanar
-            own *= triplanar(i32(material.colour.w), p / material.finish.z, normal); // triplanar
+            own = triplanar(i32(material.colour.w), p / material.finish.z, material.colour.xy, normal); // triplanar
         } else // triplanar
         if material.colour.w >= 0.0 {
-            own *= textureSampleLevel(images, tiling, at / material.finish.z, i32(material.colour.w), 0.0);
+            own = textureSampleLevel(images, tiling, at / material.finish.z + material.colour.xy, i32(material.colour.w), 0.0);
         }
         colour += weights[i] * own;
         finish += weights[i] * material.finish;

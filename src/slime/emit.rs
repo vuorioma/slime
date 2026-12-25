@@ -8,8 +8,6 @@
 //! box farther away than that.
 use super::*;
 
-/// A run of records shorter than this is cheaper to execute than to test.
-const MIN_SKIPPED: usize = 8;
 /// A shape with fewer records than this is measured by itself and then
 /// merged. A larger one starts from a copy of the best distance so far.
 const MIN_SEEDED: usize = 16;
@@ -19,37 +17,6 @@ const LOOSE: f32 = 1.5;
 /// By what part of itself the best distance grows on its way into a scaled
 /// shape, so that rounding never makes the copy win against the original.
 const SEED_SLACK: f32 = 1e-5;
-
-/// Starts a SKIP for the records that follow and returns where they begin.
-/// They will be combined with the top of the stack by `op`.
-fn guard(ops: &mut Vec<Instruction>, bound: &Aabb, op: &Instruction) -> usize {
-    // What is farther than the top of the stack loses to it in a hard union.
-    // In a smooth one it does so beyond the width of the blend. A cutter
-    // only counts where it reaches deeper than the surface is away.
-    let (sign, margin) = match op[0] {
-        DIFFERENCE => (-1.0, 0.0),
-        SMOOTH => (1.0, f32::from_bits(op[1])),
-        _ => (1.0_f32, 0.0),
-    };
-    ops.push([SKIP, 0, sign.to_bits(), margin.to_bits()]);
-    let [x, y, z] = bound.centre().map(f32::to_bits);
-    ops.push([CENTRE, x, y, z]);
-    // Padded so rounding never skips a shape that touches its box.
-    let [x, y, z] = bound.half().map(|h| (h * 1.0001 + 1e-5).to_bits());
-    ops.push([HALF_SIZE, x, y, z]);
-    ops.len()
-}
-
-/// Finishes the SKIP that `guard` started, or removes it when the run it
-/// would jump over turned out too short to be worth a test.
-fn close(ops: &mut Vec<Instruction>, start: usize) {
-    let run = ops.len() - start;
-    if run < MIN_SKIPPED {
-        ops.drain(start - 3..start);
-    } else {
-        ops[start - 3][1] = run as u32;
-    }
-}
 
 /// Where to cut a run of shapes in two so that the two boxes are tight. The
 /// order stays, since the first of two equal distances gives the paint.
@@ -85,7 +52,7 @@ fn cut(shapes: &[Shape]) -> usize {
 /// offset, where it counts beyond its sign.
 #[allow(clippy::too_many_arguments)]
 fn combine(
-    ops: &mut Vec<Instruction>,
+    ops: &mut Writer,
     shapes: &[Shape],
     op: &Instruction,
     preserve: bool,
@@ -99,12 +66,12 @@ fn combine(
     };
     // Every operand of an intersection counts, however far away it is.
     let cull = !boxed && op[0] != INTERSECTION && CULL.load(Ordering::Relaxed);
-    let start = cull.then(|| guard(ops, &bound, op));
+    let start = cull.then(|| ops.guard(&bound, op));
     match shapes {
         [shape] if op[0] == UNION => shape.merge(ops, preserve, true, strict)?,
         [shape] => {
             shape.emit(ops, preserve, strict)?;
-            ops.push(*op);
+            ops.step(op, &[]);
         }
         _ => {
             let (left, right) = shapes.split_at(cut(shapes));
@@ -113,20 +80,53 @@ fn combine(
         }
     }
     if let Some(start) = start {
-        close(ops, start);
+        ops.close(start);
     }
     Ok(())
+}
+
+/// A primitive that is only moved, turned, scaled, painted or offset. It
+/// takes one instruction, which leaves the sample where it is.
+struct Single<'a> {
+    op: Instruction,
+    points: Vec<Instruction>,
+    place: Place,
+    /// What is done to its distance, the last first.
+    after: Vec<&'a Instruction>,
+    /// How large each of those is drawn.
+    sizes: Vec<f64>,
+}
+
+/// An instruction with these of its numbers so many times as large.
+fn larger(op: &Instruction, which: &[usize], size: f64) -> Instruction {
+    let mut op = *op;
+    for i in which {
+        op[*i] = ((f32::from_bits(op[*i]) as f64 * size) as f32).to_bits();
+    }
+    op
+}
+
+impl Single<'_> {
+    fn write(self, ops: &mut Writer) {
+        ops.shape(&self.op, &self.points, &self.place);
+        for (op, size) in self.after.iter().zip(&self.sizes).rev() {
+            match op[0] {
+                PAINT => ops.step(op, &[]),
+                _ => ops.step(&larger(op, &[1], *size), &[]),
+            }
+        }
+    }
 }
 
 impl Node {
     /// The records of a whole model.
     pub(super) fn program(&self) -> Result<Vec<Instruction>> {
-        let mut ops = Vec::new();
+        let mut ops = Writer::default();
         self.merge(&mut ops, false, true, false)?;
-        Ok(ops)
+        Ok(ops.finish())
     }
 
-    fn room(ops: &[Instruction]) -> Result<()> {
+    fn room(ops: &Writer) -> Result<()> {
         if ops.len() >= MAX_WORDS {
             return Err(format!("expanded program exceeds {MAX_WORDS} records"));
         }
@@ -147,54 +147,122 @@ impl Node {
             }
     }
 
+    /// This shape as one instruction, if it can be.
+    fn single(&self) -> Option<Single<'_>> {
+        let (mut place, mut size) = (Place::HERE, 1.0);
+        let (mut after, mut sizes) = (Vec::new(), Vec::new());
+        let mut kind = &self.kind;
+        let (op, points) = loop {
+            match kind {
+                Kind::Transform(op, child) => {
+                    match (op[0], &child.kind) {
+                        (TRANSLATE | ROTATE, _) => place.then(op, size),
+                        (SCALE, _) => size *= f32::from_bits(op[1]) as f64,
+                        // A capsule: a ball whose texture goes on up the wall.
+                        (ELONGATE, Kind::Leaf(ball)) if ball[0] == SPHERE && ball[2] != 0 => {
+                            break ([SPHERE, ball[1], op[2], 0], Vec::new());
+                        }
+                        _ => return None,
+                    }
+                    kind = &child.kind;
+                }
+                Kind::Modifier(op, child) if matches!(op[0], OFFSET | SHELL | PAINT) => {
+                    after.push(op);
+                    sizes.push(size);
+                    kind = &child.kind;
+                }
+                Kind::Leaf(op) => break (*op, Vec::new()),
+                Kind::Points(op, points) => {
+                    let points = points.iter().map(|p| larger(p, &[1, 2], size));
+                    break (*op, points.collect());
+                }
+                _ => return None,
+            }
+        };
+        let lengths: &[usize] = match op[0] {
+            // Its first number is a count, and the third may be a flag.
+            POLYGON => &[],
+            STROKE => &[2],
+            _ => &[1, 2, 3],
+        };
+        Some(Single {
+            op: larger(&op, lengths, size),
+            points,
+            place,
+            after,
+            sizes,
+        })
+    }
+
     /// Runs `write` between the records that save and restore the position.
     fn saved(
-        ops: &mut Vec<Instruction>,
+        ops: &mut Writer,
         preserve: bool,
-        write: impl FnOnce(&mut Vec<Instruction>) -> Result<()>,
+        write: impl FnOnce(&mut Writer) -> Result<()>,
     ) -> Result<()> {
         if preserve {
-            ops.push(simple(PUSH_POSITION));
+            ops.push();
         }
         write(ops)?;
         if preserve {
-            ops.push(simple(POP_POSITION));
+            ops.pop();
         }
         Ok(())
+    }
+
+    /// The moves and turns around this shape as one, and the shape in them.
+    /// With `boxes`, stops early at a turned shape that needs its own, and says so: a
+    /// box around it is mostly empty when it is long. Past the turn it is back
+    /// on its own axes, where its box fits.
+    fn placed(&self, boxes: bool) -> (Place, &Node, bool) {
+        let mut place = Place::HERE;
+        let mut shape = self;
+        while let Kind::Transform(op, child) = &shape.kind {
+            if !matches!(op[0], TRANSLATE | ROTATE) {
+                break;
+            }
+            place.then(op, 1.0);
+            let tight = boxes
+                && op[0] == ROTATE
+                && shape.bound.size(shape.dim) > LOOSE * child.bound.size(child.dim);
+            shape = child;
+            if tight {
+                return (place, shape, true);
+            }
+        }
+        (place, shape, false)
     }
 
     /// Writes records that merge this shape into the top of the stack, as a
     /// hard union does. `preserve` restores the position afterwards, and
     /// `boxed` says that a SKIP has just tested the box of this shape.
-    fn merge(
-        &self,
-        ops: &mut Vec<Instruction>,
-        preserve: bool,
-        boxed: bool,
-        strict: bool,
-    ) -> Result<()> {
+    fn merge(&self, ops: &mut Writer, preserve: bool, boxed: bool, strict: bool) -> Result<()> {
         Self::room(ops)?;
+        if let Some(single) = self.single() {
+            single.write(ops);
+            ops.step(&simple(UNION), &[]);
+            return Ok(());
+        }
         match &self.kind {
             Kind::Fold(op, shapes) if op[0] == UNION => {
                 combine(ops, shapes, op, preserve, boxed, strict)?
             }
             // Moving, turning, mirroring or elongating leaves distances as
             // they are, so the top of the stack still holds for the child.
-            Kind::Transform(op, child)
-                if matches!(op[0], TRANSLATE | ROTATE | REFLECT | MIRROR | ELONGATE) =>
-            {
-                // A box around a turned shape is mostly empty when the shape
-                // is long. Past the ROTATE the shape is back on its own axes,
-                // where its box fits.
-                let tight = CULL.load(Ordering::Relaxed)
-                    && op[0] == ROTATE
-                    && self.bound.size(self.dim) > LOOSE * child.bound.size(child.dim);
+            Kind::Transform(op, child) if matches!(op[0], REFLECT | MIRROR | ELONGATE) => {
                 Self::saved(ops, preserve, |ops| {
-                    ops.push(*op);
-                    let start = tight.then(|| guard(ops, &child.boxed(!strict), &simple(UNION)));
-                    child.merge(ops, false, tight || boxed && op[0] != MIRROR, strict)?;
+                    ops.step(op, &[]);
+                    child.merge(ops, false, boxed && op[0] != MIRROR, strict)
+                })?;
+            }
+            Kind::Transform(op, _) if matches!(op[0], TRANSLATE | ROTATE) => {
+                Self::saved(ops, preserve, |ops| {
+                    let (place, child, tight) = self.placed(CULL.load(Ordering::Relaxed));
+                    ops.moved(&place);
+                    let start = tight.then(|| ops.guard(&child.boxed(!strict), &simple(UNION)));
+                    child.merge(ops, false, tight || boxed, strict)?;
                     if let Some(start) = start {
-                        close(ops, start);
+                        ops.close(start);
                     }
                     Ok(())
                 })?;
@@ -206,36 +274,36 @@ impl Node {
             // the original if nothing in the shape is nearer.
             Kind::Transform(op, child) if op[0] == SCALE && child.branches() => {
                 let factor = f32::from_bits(op[1]);
-                ops.push(instruction(SEED, &[SEED_SLACK]));
+                ops.step(&instruction(SEED, &[SEED_SLACK]), &[]);
                 Self::saved(ops, preserve, |ops| {
-                    ops.push(*op);
-                    ops.push(instruction(SCALE_DISTANCE, &[1.0 / factor]));
+                    ops.step(op, &[]);
+                    ops.step(&instruction(SCALE_DISTANCE, &[1.0 / factor]), &[]);
                     child.merge(ops, false, boxed, strict)
                 })?;
-                ops.push(instruction(SCALE_DISTANCE, &[factor]));
-                ops.push(simple(UNION));
+                ops.step(&instruction(SCALE_DISTANCE, &[factor]), &[]);
+                ops.step(&simple(UNION), &[]);
             }
             Kind::Modifier(op, child) if op[0] == PAINT && child.branches() => {
-                ops.push(simple(SEED));
+                ops.step(&simple(SEED), &[]);
                 child.merge(ops, preserve, boxed, strict)?;
-                ops.push(*op);
-                ops.push(simple(UNION));
+                ops.step(op, &[]);
+                ops.step(&simple(UNION), &[]);
             }
             Kind::Region(op, region, child) if child.branches() => {
-                ops.push(simple(SEED));
+                ops.step(&simple(SEED), &[]);
                 child.merge(ops, true, boxed, strict)?;
                 region.weigh(ops, preserve, op)?;
-                ops.push(simple(UNION));
+                ops.step(&simple(UNION), &[]);
             }
             Kind::Fold(op, shapes) if op[0] == DIFFERENCE && shapes[0].branches() => {
-                ops.push(simple(SEED));
+                ops.step(&simple(SEED), &[]);
                 shapes[0].merge(ops, true, boxed, strict)?;
                 combine(ops, &shapes[1..], op, preserve, false, strict)?;
-                ops.push(simple(UNION));
+                ops.step(&simple(UNION), &[]);
             }
             _ => {
                 self.emit(ops, preserve, strict)?;
-                ops.push(simple(UNION));
+                ops.step(&simple(UNION), &[]);
             }
         }
         Ok(())
@@ -243,30 +311,35 @@ impl Node {
 
     /// Writes records that measure this region and give the shape on top of the
     /// stack its `paint`. Beyond where that fades, the distance is not needed.
-    fn weigh(&self, ops: &mut Vec<Instruction>, preserve: bool, paint: &Instruction) -> Result<()> {
-        let start = ops.len();
-        ops.push([REGION, 0, paint[2], 0]);
+    fn weigh(&self, ops: &mut Writer, preserve: bool, paint: &Instruction) -> Result<()> {
+        let start = ops.region(paint);
         self.merge(ops, preserve, false, true)?;
-        ops.push(*paint);
-        ops[start][1] = (ops.len() - start - 1) as u32;
+        ops.close_region(start, paint);
         Ok(())
     }
 
     /// Writes records that push this shape's own distance.
-    fn emit(&self, ops: &mut Vec<Instruction>, preserve: bool, strict: bool) -> Result<()> {
+    fn emit(&self, ops: &mut Writer, preserve: bool, strict: bool) -> Result<()> {
         Self::room(ops)?;
+        if let Some(single) = self.single() {
+            single.write(ops);
+            return Ok(());
+        }
         match &self.kind {
-            Kind::Leaf(op) => ops.push(*op),
-            Kind::Points(op, points) => {
-                ops.push(*op);
-                ops.extend(points);
+            Kind::Leaf(_) | Kind::Points(..) => unreachable!("one instruction"),
+            Kind::Transform(op, _) if matches!(op[0], TRANSLATE | ROTATE) => {
+                Self::saved(ops, preserve, |ops| {
+                    let (place, child, _) = self.placed(false);
+                    ops.moved(&place);
+                    child.emit(ops, false, strict)
+                })?;
             }
             Kind::Transform(op, child) => Self::saved(ops, preserve, |ops| {
-                ops.push(*op);
+                ops.step(op, &[]);
                 child.emit(ops, false, strict)?;
                 match op[0] {
-                    SCALE => ops.push([SCALE_DISTANCE, op[1], op[2], op[3]]),
-                    REVOLVE => ops.push(simple(REVOLVED)),
+                    SCALE => ops.step(&[SCALE_DISTANCE, op[1], op[2], op[3]], &[]),
+                    REVOLVE => ops.step(&simple(REVOLVED), &[]),
                     _ => {}
                 }
                 Ok(())
@@ -279,9 +352,9 @@ impl Node {
                 if op[0] == DISPLACE && (strict || child.displaced) {
                     op[1] |= RAW;
                 }
-                ops.push(op);
+                ops.step(&op, &[]);
                 if !strict && op[0] != PAINT && child.displaced {
-                    ops.push(instruction(CALM, &self.raised()));
+                    ops.step(&instruction(CALM, &self.raised()), &[]);
                 }
             }
             Kind::Copies(fold, child) => self.copies(ops, preserve, fold, strict, |ops| {
@@ -294,24 +367,23 @@ impl Node {
             // A taper moves the sample. EXTRUDE needs it where it was.
             Kind::Extrude(slab, child) if slab[3] != 0 => {
                 Self::saved(ops, true, |ops| {
-                    ops.push(*slab);
+                    ops.step(slab, &[]);
                     child.emit(ops, false, strict)
                 })?;
                 // The slanted walls make the distance grow too fast by this.
                 let slant = (f32::from_bits(slab[2]) * child.extent).hypot(1.0);
-                ops.push([EXTRUDE, (1.0 / slant).to_bits(), slab[2], slab[3]]);
+                ops.step(&[EXTRUDE, (1.0 / slant).to_bits(), slab[2], slab[3]], &[]);
             }
             Kind::Extrude(slab, child) => {
                 // Sample Z before any local profile transforms can change the point.
-                ops.push(*slab);
+                ops.step(slab, &[]);
                 child.emit(ops, preserve, strict)?;
-                ops.push(simple(EXTRUDE));
+                ops.step(&simple(EXTRUDE), &[]);
             }
             // This leaves the width in z, which the profile may change.
             Kind::Sweep(op, points, child) if op[0] == TAPERED => {
                 Self::saved(ops, preserve, |ops| {
-                    ops.push(*op);
-                    ops.extend(points);
+                    ops.step(op, points);
                     Self::saved(ops, true, |ops| child.emit(ops, false, strict))?;
                     let corners = points.iter().step_by(2);
                     let corners: Vec<_> = corners
@@ -319,24 +391,23 @@ impl Node {
                         .collect();
                     // The slanted walls make the distance grow too fast by this.
                     let slant = curve::slant(&corners, f32::from_bits(op[2]), child.extent);
-                    ops.push(instruction(EXTRUDE, &[1.0 / slant, 0.0, -1.0]));
+                    ops.step(&instruction(EXTRUDE, &[1.0 / slant, 0.0, -1.0]), &[]);
                     Ok(())
                 })?;
             }
             Kind::Sweep(op, points, child) => {
                 Self::saved(ops, preserve, |ops| {
-                    ops.push(*op);
-                    ops.extend(points);
+                    ops.step(op, points);
                     child.emit(ops, false, strict)
                 })?;
-                ops.push(simple(EXTRUDE));
+                ops.step(&simple(EXTRUDE), &[]);
             }
             Kind::Fold(op, shapes) => {
                 let inner = strict || op[0] == SMOOTH;
                 shapes[0].emit(ops, preserve || shapes.len() > 1, inner)?;
                 combine(ops, &shapes[1..], op, preserve, false, inner)?;
                 if inner && !strict && self.displaced {
-                    ops.push(instruction(CALM, &self.raised()));
+                    ops.step(&instruction(CALM, &self.raised()), &[]);
                 }
             }
         }
@@ -372,23 +443,23 @@ impl Node {
     /// however many copies there are. `first` writes the nearest.
     fn copies(
         &self,
-        ops: &mut Vec<Instruction>,
+        ops: &mut Writer,
         preserve: bool,
         fold: &[Instruction],
         strict: bool,
-        first: impl FnOnce(&mut Vec<Instruction>) -> Result<()>,
+        first: impl FnOnce(&mut Writer) -> Result<()>,
     ) -> Result<()> {
         let Kind::Copies(_, child) = &self.kind else {
             unreachable!("only copies are folded")
         };
         Self::saved(ops, true, |ops| {
-            ops.extend(fold);
+            ops.step(&fold[0], &fold[1..]);
             first(ops)
         })?;
         Self::saved(ops, preserve, |ops| {
-            let start = ops.len();
-            ops.extend(fold);
-            ops[start][2] = 1f32.to_bits();
+            let mut second = fold[0];
+            second[2] = 1f32.to_bits();
+            ops.step(&second, &fold[1..]);
             child.merge(ops, false, false, strict)
         })
     }

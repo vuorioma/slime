@@ -81,9 +81,9 @@ The copies must not reach into each other: a shape that is longer along the axis
     (paint moss (translate [0 0.7 0] (sphere :r 0.5)))))
 ```
 
-`:color` is `[r g b]` with each number from 0 to 1, or a string: the path of a PNG image, from the folder of the `.slime` file, as in `(material :color "textures/bark.png")`. The image tiles. It is one unit wide and high on the surface, or as many units as `:scale` says: `(material :color "bricks.png" :scale 8)`. Images have no smaller copies for distant surfaces, so a fine pattern far away shimmers; a larger scale helps. An image follows the texture coordinates of the shape, unless the material has `:mapping "triplanar"`: then it is laid through the world along the three axes and mixed by the way the surface faces, so it neither swirls nor smears, but a shape that moves slides through it. An export bakes that in; the copies of an array then all look like the first, and with **keep original images** the image follows the texture coordinates after all. `:roughness` goes from 0, a mirror, to 1, matte, and `:metallic` from 0 to 1. `:emission` is the light that a surface gives off by itself, `[r g b]` from 0 to 1, as a lamp or a screen does. It is added to the light that the surface reflects and does not light other shapes. An export carries it. An argument that is left out takes the value of the default material: grey, roughness 0.5, not a metal.
+`:color` is `[r g b]` with each number from 0 to 1, or a string: the path of a PNG image, from the folder of the `.slime` file, as in `(material :color "textures/bark.png")`. The image tiles. It is one unit wide and high on the surface, or as many units as `:scale` says: `(material :color "bricks.png" :scale 8)`. Its upper left corner is where the texture coordinates are 0, such as the middle of a box's face. `:offset [x y]` puts another point of the image there, from 0 to 1 to the right and down, so `[0.5 0.5]` centres it. That also picks one picture from a sheet of many: on a sheet of 4 by 4 labels, `:offset [0.375 0.125]` centres the second one of the top row, and painting it with `:region` hides the others. With `:scale 4` each label is one unit wide. Images have no smaller copies for distant surfaces, so a fine pattern far away shimmers; a larger scale helps. An image follows the texture coordinates of the shape, unless the material has `:mapping "triplanar"`: then it is laid through the world along the three axes and mixed by the way the surface faces, so it neither swirls nor smears, but a shape that moves slides through it. An export bakes that in; the copies of an array then all look like the first, and with **keep original images** the image follows the texture coordinates after all. `:roughness` goes from 0, a mirror, to 1, matte, and `:metallic` from 0 to 1. `:emission` is the light that a surface gives off by itself, `[r g b]` from 0 to 1, as a lamp or a screen does. It is added to the light that the surface reflects and does not light other shapes. An export carries it. An argument that is left out takes the value of the default material: grey, roughness 0.5, not a metal.
 
-Under the hood the interpreter still works with numbers. Each different material gets a number when a `paint` first uses it, and the `PAINT` instruction carries that number. Number 0 is the default material, and a model can use 255 materials besides it. Beside the distance the interpreter keeps up to four materials and a weight for each: the four that weigh most at that point. Where a `smooth-union` blends five or more differently painted shapes at one point, the lightest are left out and their weight goes to the four that stay. A hard `union`, `intersection` or `difference` keeps the weights of the operand that owns the surface, so a painted cutter colours the cut it leaves. A `smooth-union` blends the weights of its operands across the blend, half of each where they meet.
+Under the hood the interpreter still works with numbers. Each different material gets a number when a `paint` first uses it, and the instructions that paint carry that number. Number 0 is the default material, and a model can use 4,094 materials besides it, with 256 different images. Materials with the same image share it. Beside the distance the interpreter keeps up to four materials and a weight for each: the four that weigh most at that point. Where a `smooth-union` blends five or more differently painted shapes at one point, the lightest are left out and their weight goes to the four that stay. A hard `union`, `intersection` or `difference` keeps the weights of the operand that owns the surface, so a painted cutter colours the cut it leaves. A `smooth-union` blends the weights of its operands across the blend, half of each where they meet.
 
 The inner paint wins. `paint` gives its material only the weight that nothing inside has claimed, so `(paint moss (union (paint stone a) b))` leaves `a` stone and makes `b` moss. What no paint reaches gets the default material. `paint` takes a solid, not a profile.
 
@@ -143,7 +143,7 @@ The [compact language reference](web/slime.html) covers syntax, arguments, vecto
 
 | File | What to look for |
 | --- | --- |
-| `target\session\scratchpad.slime` | The startup file, which the viewer writes. A tilted cube that encodes to three instructions. |
+| `target\session\scratchpad.slime` | The startup file, which the viewer writes. A tilted cube that encodes to one instruction. |
 | [boxes.slime](examples/boxes.slime) | Three translated boxes share a parent rotation. |
 | [lantern.slime](examples/lantern.slime) | A revolved polygon forms the lantern roof. A loop places the four posts. |
 | [gear.slime](examples/gear.slime) | The same radial pattern places teeth and cuts holes before extrusion. |
@@ -162,9 +162,10 @@ The [compact language reference](web/slime.html) covers syntax, arguments, vecto
 | [doorway](examples/doorway.slime), [gate](examples/gate.slime) | Parameters that switch a shape or open a door. |
 | [landscape](examples/landscape.slime) | `displace`: snowy hills with pines, from a 16-bit height map. |
 | [grass](examples/grass.slime) | `scatter`: 18,500 grass cards and a few stones stand on uneven ground. Look at it in the SDF view, since the mesh leaves cards out. |
-| [skyhaven.slime](benchmark/skyhaven/skyhaven.slime) | A floating island of about 88,500 records with textured materials, from the `textures` folder beside it. |
-| [sanctum.slime](benchmark/sanctum/sanctum.slime) | A Gothic cathedral of about 109,000 records behind an arcaded forecourt, furnished inside. Its textures are in the `textures` folder beside it. |
-| [classroom.slime](benchmark/classroom/classroom.slime) | A classroom of about 180,000 records and 10,000 lines, built after a photo. |
+| [skyhaven.slime](benchmark/skyhaven/skyhaven.slime) | A floating island of about 52,000 records with textured materials, from the `textures` folder beside it. |
+| [sanctum.slime](benchmark/sanctum/sanctum.slime) | A Gothic cathedral of about 63,000 records behind an arcaded forecourt, furnished inside. Its textures are in the `textures` folder beside it. |
+| [classroom.slime](benchmark/classroom/classroom.slime) | A classroom of about 100,000 records and 10,000 lines, built after a photo. |
+| [isometric_city_100k.slime](benchmark/isometric_city_100k/isometric_city_100k.slime) | A city of about 1.6 million records and 108,000 lines, written by a script. It shows what a very large scene costs. |
 
 ## How it works
 
@@ -175,7 +176,7 @@ Every solid answers a question about a point in space. A negative value means th
 | On load, reload or a parameter change | The [Rust evaluator](src/slime/eval.rs) expands functions and loops and folds constants. The [encoder](src/slime/emit.rs) emits instructions in evaluation order, with boxes to skip by, and checks both stack depths. |
 | At each sample | The [WGSL interpreter](src/interpreter.wgsl) runs the instructions. A position stack saves sampling points across branches. A distance stack holds results until an operation combines them. |
 
-The [viewer](src/main.rs) uses winit for the window and [wgpu](src/gpu.rs) for rendering. It draws with Vulkan and falls back to Direct3D 12 when no Vulkan adapter is available. The gallery currently encodes to 474 records, or 7,584 bytes. It needs two saved positions and four distance slots.
+The [viewer](src/main.rs) uses winit for the window and [wgpu](src/gpu.rs) for rendering. It draws with Vulkan and falls back to Direct3D 12 when no Vulkan adapter is available. The gallery currently encodes to 269 records, or 4,304 bytes. It needs two saved positions and four distance slots.
 
 ### Inspect the instructions
 
@@ -183,7 +184,7 @@ Every load prints a summary: the size of the program, a box around the model on 
 
 ```text
 target\session\scratchpad.slime: ok
-  program    3 records, 48 bytes, stacks 0 position / 2 distance
+  program    2 records, 32 bytes, stacks 0 position / 2 distance
   world box  x -1.035 to 1.035, y -0.882 to 0.882, z -1.095 to 1.095
   clip box   centre 0 0 0, half size 0.651 0.651 0.651, turned 0.5 0.6 0
 ```
@@ -196,13 +197,12 @@ cargo run -q -- --dump examples\gallery.slime > gallery.txt
 ```
 
 ```text
-  PC  OPCODE   ARG0     ARG1     ARG2      DECODED
-0000  00000001 3f000000 3f19999a 00000000  ROTATE 0.5 0.6 0
-0001  00000002 3f266666 3f266666 3f266666  BOX_HALF_EXTENTS 0.65 0.65 0.65
-0002  00000007 00000000 00000000 00000000  UNION
+  PC  WORD0    WORD1    WORD2    WORD3     DECODED
+0000  00840001 3f266666 3f266666 3f266666  BOX 0.65 0.65 0.65, rotation, union
+0001  3e7206ca 3e929a44 bd95bc34 3f6cf692    rotation 0.23635402 0.2863332 -0.073112875 0.92563736
 ```
 
-Each record contains four 32-bit words. Multiply the record index by 16 for its byte offset. The first word selects the instruction. Numeric operands store float bits. A polygon stores an integer count followed by vertex records. The summary and the listing both come from the [disassembler](src/slime/dump.rs).
+Each record contains four 32-bit words. Multiply the record index by 16 for its byte offset. The first word of an instruction has its number and what happens around it: paint, a combine, and saving the position. Data follows in records of its own, such as where a shape stands. [INSTRUCTION.md](INSTRUCTION.md) explains the layout. The summary and the listing both come from the [disassembler](src/slime/dump.rs).
 
 ### Measure the parts
 
@@ -265,13 +265,13 @@ python benchmark/benchmark.py
 
 This compares the pictures that `--benchmark` drew with the photos and gives each scene scores from 0 to 100: 40% of the overall score is normals, 35% depth, 20% edges and 5% colour. The normals and the depth of the picture come from Slime itself, so its light cannot change them. Those of the photo are estimated by two models, which the first run downloads to `target`, 250 MB together. `target/benchmark/name_normals.png` and `name_depth.png` show the photo, the picture, and where they differ. Look at the two pictures side by side as well: a camera that is a little off lowers the scores even where the shape is right.
 
-Helens is a real landscape and Classroom a real room: the `sources.txt` of each says where its photo comes from. Sanctum and Skyhaven were made without a reference, so Slime's own picture stands in for one. After changing such a scene on purpose, copy its new picture from `target/benchmark` over its `reference.png`.
+Helens is a real landscape and Classroom a real room: the `sources.txt` of each says where its photo comes from. Sanctum, Skyhaven and the city were made without a reference, so Slime's own picture stands in for one. After changing such a scene on purpose, copy its new picture from `target/benchmark` over its `reference.png`.
 
 ### Current limits
 
 - Scaling is uniform and positive. Boolean operations preserve the intended surface but can lose exact interior distance. Shells and inward offsets can show seams near overlaps.
 - The ray marcher clips every ray to a bounding box around the whole model, so rays that miss it never run the interpreter. When the whole model is rotated, the box turns with it. Boxes are measured at the current parameter values, so the viewer encodes the program again each time a parameter changes.
-- The interpreter skips distant geometry. Each step of a ray tells how far the surface can be from the next sample. The interpreter starts with that limit on its stack and merges the model into it, so the top of the stack is the nearest surface known so far. Before a run of at least eight records the encoder stores a `SKIP` instruction and a bounding box, as a `CENTRE` and a `HALF_SIZE` record, and the interpreter jumps over the run when the box is farther than that. A long union gets boxes around ever shorter runs of its operands, so one test can pass half of a scene. The operands of a `smooth-union` are skipped beyond the width of the blend, and the cutters of a `difference` where they do not reach the surface. Every operand of an `intersection` is evaluated. A rotated operand whose turned box is much larger than its own gets a second `SKIP` after its `ROTATE`. The result is the same as without skipping. The viewer draws at most 256 boxes.
+- The interpreter skips distant geometry. Each step of a ray tells how far the surface can be from the next sample. The interpreter starts with that limit on its stack and merges the model into it, so the top of the stack is the nearest surface known so far. Before a run of at least five records the encoder stores a `SKIP_ADD` or `SKIP_CUT` instruction with a bounding box, and the interpreter jumps over the run when the box is farther than that. A long union gets boxes around ever shorter runs of its operands, so one test can pass half of a scene. The operands of a `smooth-union` are skipped beyond the width of the blend, and the cutters of a `difference` where they do not reach the surface. Every operand of an `intersection` is evaluated. A rotated operand whose turned box is much larger than its own gets a second one after its turn. The result is the same as without skipping. The viewer draws at most 256 boxes.
 - A `sweep` has the exact surface, but its distance can be too short near a corner. Its corners are mitres, so a sharp one sticks out. With a `:taper` it takes longer to draw, because the interpreter works out the width at every piece of the path.
 - Each stack holds 16 entries. A program can contain 134,217,728 records, or 2 GiB, if the graphics card has room for them, and a ray travels 4,000 units. A polygon can have 1,024 vertices and a range can produce 4,096 elements. Construction also has work and nesting limits.
 

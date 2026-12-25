@@ -105,11 +105,12 @@ fn turn([x, y]: [f32; 2], angle: f32) -> [f32; 2] {
     let (s, c) = angle.sin_cos();
     [c * x - s * y, c * y + s * x]
 }
-fn unrotate(p: Point, angles: Point) -> Point {
-    let [x, y] = turn([p[0], p[1]], -angles[2]);
-    let [z, x] = turn([p[2], x], -angles[1]);
-    let [y, z] = turn([y, z], -angles[0]);
-    [x, y, z]
+/// Undoes a rotation record.
+fn unrotate(p: Point, [x, y, z, w]: [f32; 4]) -> Point {
+    let v = [x, y, z];
+    let t = curve::cross(p, v).map(|a| 2.0 * a);
+    let more = curve::cross(t, v);
+    [0, 1, 2].map(|i| p[i] + w * t[i] + more[i])
 }
 fn corner(x: f32, y: f32) -> f32 {
     x.max(0.0).hypot(y.max(0.0)) + x.max(y).min(0.0)
@@ -119,6 +120,27 @@ fn boxed(q: Point) -> f32 {
 }
 fn args(op: &Instruction) -> Point {
     [1, 2, 3].map(|i| f32::from_bits(op[i]))
+}
+
+/// The first three numbers of a data record.
+fn data(record: &Instruction) -> Point {
+    [0, 1, 2].map(|i| f32::from_bits(record[i]))
+}
+
+/// The corners of a POLYGON or a STROKE: two in a record without arcs.
+struct Corners<'a> {
+    records: &'a [Instruction],
+    count: usize,
+}
+
+impl Corners<'_> {
+    fn at(&self, i: usize) -> Point {
+        if self.records.len() == self.count {
+            return data(&self.records[i]);
+        }
+        let record = self.records[i / 2].map(f32::from_bits);
+        [record[2 * (i % 2)], record[2 * (i % 2) + 1], 0.0]
+    }
 }
 
 fn cone(p: Point, [bottom, top, half]: Point) -> f32 {
@@ -179,11 +201,11 @@ fn piece(p: [f32; 2], a: Point, b: Point, before: Option<bool>) -> (f32, bool) {
     (away, left == (bend > 0.0) && over < 0.0)
 }
 
-fn polygon(p: [f32; 2], corners: &[Instruction]) -> f32 {
-    let mut a = args(&corners[corners.len() - 1]);
+fn polygon(p: [f32; 2], corners: Corners) -> f32 {
+    let mut a = corners.at(corners.count - 1);
     let (mut closest, mut inside) = (f32::MAX, false);
-    for corner in corners {
-        let b = args(corner);
+    for i in 0..corners.count {
+        let b = corners.at(i);
         let before = ((a[1] > p[1]) != (b[1] > p[1]))
             .then(|| p[0] - a[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]));
         let (away, between) = piece(p, a, b, before);
@@ -198,9 +220,9 @@ fn polygon(p: [f32; 2], corners: &[Instruction]) -> f32 {
     }
 }
 
-fn stroke(p: [f32; 2], corners: &[Instruction]) -> f32 {
-    let pieces = corners.windows(2);
-    let away = pieces.map(|ends| piece(p, args(&ends[0]), args(&ends[1]), None).0);
+fn stroke(p: [f32; 2], corners: Corners) -> f32 {
+    let pieces = 1..corners.count;
+    let away = pieces.map(|i| piece(p, corners.at(i - 1), corners.at(i), None).0);
     away.fold(f32::MAX, f32::min).sqrt()
 }
 
@@ -211,7 +233,7 @@ fn swept(p: Point, path: &[Instruction], closed: bool) -> ([f32; 2], f32) {
     let mut out = ([0.0; 2], 0.0);
     let last = path.len() / 2 - 1;
     for i in 0..=last {
-        let [a, side, b] = [0, 1, 2].map(|k| args(&path[2 * i + k]));
+        let [a, side, b] = [0, 1, 2].map(|k| data(&path[2 * i + k]));
         let way = along(b, a, -1.0);
         let size = length(way);
         let way = way.map(|x| x / size);
@@ -246,7 +268,7 @@ fn swept(p: Point, path: &[Instruction], closed: bool) -> ([f32; 2], f32) {
 /// and how wide the profile is there.
 fn swept_taper(p: Point, path: &[Instruction], gained: f32, extent: f32) -> ([f32; 2], f32, f32) {
     let last = path.len() / 2 - 1;
-    let point = |i: usize| args(&path[2 * i]);
+    let point = |i: usize| data(&path[2 * i]);
     let way = |i: usize| {
         let way = along(point(i + 1), point(i), -1.0);
         let size = length(way);
@@ -282,7 +304,7 @@ fn swept_taper(p: Point, path: &[Instruction], gained: f32, extent: f32) -> ([f3
             if beyond > 0.0 {
                 end = beyond;
             }
-            let side = args(&path[2 * i + 1]);
+            let side = data(&path[2 * i + 1]);
             let up = [
                 here[1] * side[2] - here[2] * side[1],
                 here[2] * side[0] - here[0] * side[2],
@@ -457,40 +479,59 @@ impl Measure {
         let mut steep = [[LIMIT, 1.0]; LEVELS];
         while pc < self.ops.len() {
             let op = &self.ops[pc];
+            let word = Word(op[0]);
             let a = args(op);
             // The records after this one that belong to it.
-            let own = |count: u32| &self.ops[pc + 1..][..count as usize];
+            let mut own = &self.ops[pc + 1..pc + code::length(op)];
+            pc += 1 + own.len();
+            if word.skips() {
+                let ([margin, x, y], [z, half @ ..]) = (a, own[0].map(f32::from_bits));
+                let centre = [x, y, z];
+                let away = boxed([0, 1, 2].map(|i| (p[i] - centre[i]).abs() - half[i]));
+                let best = distances[sd - 1];
+                let cut = word.number() == SKIP_CUT;
+                if away > if cut { -best } else { best } + margin {
+                    pc += word.jump();
+                }
+                continue;
+            }
+            if word.pushes() {
+                positions[sp] = p;
+                sp += 1;
+            }
+            // Where a shape sees the sample. A MOVE keeps it there.
+            let mut q = p;
+            if word.number() == MOVE {
+                q = along(q, a, -1.0);
+            }
+            if word.positioned() {
+                q = along(q, data(&own[0]), -1.0);
+                own = &own[1..];
+            }
+            if word.rotated() {
+                q = unrotate(q, own[0].map(f32::from_bits));
+                own = &own[1..];
+            }
+            let corners = Corners {
+                records: own,
+                count: op[1] as usize,
+            };
             let mut push = |d: f32| {
                 distances[sd] = d;
                 sd += 1;
             };
-            match op[0] {
-                ROTATE => p = unrotate(p, a),
-                TRANSLATE => p = along(p, a, -1.0),
+            match word.number() {
+                MOVE => p = q,
                 SCALE => p = p.map(|x| x / a[0]),
-                PUSH_POSITION => {
-                    positions[sp] = p;
-                    sp += 1;
-                }
-                POP_POSITION => {
-                    sp -= 1;
-                    p = positions[sp];
-                }
-                BOX => push(boxed([0, 1, 2].map(|i| p[i].abs() - a[i]))),
-                SPHERE => push(length(p) - a[0]),
-                CYLINDER => push(corner(p[0].hypot(p[2]) - a[0], p[1].abs() - a[1])),
-                CONE => push(cone(p, a)),
-                TORUS => push((p[0].hypot(p[2]) - a[0]).hypot(p[1]) - a[1]),
-                CIRCLE => push(p[0].hypot(p[1]) - a[0]),
-                RECTANGLE => push(corner(p[0].abs() - a[0], p[1].abs() - a[1])),
-                POLYGON => {
-                    push(polygon([p[0], p[1]], own(op[1])));
-                    pc += op[1] as usize;
-                }
-                STROKE => {
-                    push(stroke([p[0], p[1]], own(op[1])) - a[1]);
-                    pc += op[1] as usize;
-                }
+                BOX => push(boxed([0, 1, 2].map(|i| q[i].abs() - a[i]))),
+                SPHERE => push(length([q[0], q[1] - q[1].clamp(-a[1], a[1]), q[2]]) - a[0]),
+                CYLINDER => push(corner(q[0].hypot(q[2]) - a[0], q[1].abs() - a[1])),
+                CONE => push(cone(q, a)),
+                TORUS => push((q[0].hypot(q[2]) - a[0]).hypot(q[1]) - a[1]),
+                CIRCLE => push(q[0].hypot(q[1]) - a[0]),
+                RECTANGLE => push(corner(q[0].abs() - a[0], q[1].abs() - a[1])),
+                POLYGON => push(polygon([q[0], q[1]], corners)),
+                STROKE => push(stroke([q[0], q[1]], corners) - a[1]),
                 SLAB => {
                     push(p[2].abs() - 0.5 * a[0]);
                     if a[2] > 0.0 {
@@ -499,16 +540,14 @@ impl Measure {
                     }
                 }
                 SWEEP => {
-                    let ([x, y], beyond) = swept(p, own(op[1]), op[2] == 1);
+                    let ([x, y], beyond) = swept(p, own, op[2] == 1);
                     push(beyond);
                     p = [x, y, 0.0];
-                    pc += op[1] as usize;
                 }
                 TAPERED => {
-                    let ([x, y], beyond, wide) = swept_taper(p, own(op[1]), a[1], a[2]);
+                    let ([x, y], beyond, wide) = swept_taper(p, own, a[1], a[2]);
                     push(beyond);
                     p = [x / wide, y / wide, wide];
-                    pc += op[1] as usize;
                 }
                 EXTRUDE => {
                     sd -= 1;
@@ -522,39 +561,25 @@ impl Measure {
                     distances[sd - 1] = corner(beyond, distances[sd]);
                 }
                 REVOLVE => p = [p[0].hypot(p[2]), p[1], 0.0],
-                UNION | INTERSECTION | DIFFERENCE | SMOOTH => {
+                SMOOTH => {
                     sd -= 1;
                     let (x, y) = (distances[sd - 1], distances[sd]);
-                    distances[sd - 1] = match op[0] {
-                        UNION => x.min(y),
-                        INTERSECTION => x.max(y),
-                        DIFFERENCE => x.max(-y),
-                        _ => {
-                            let h = (a[0] - (x - y).abs()).max(0.0);
-                            x.min(y) - 0.25 * h * (h / a[0])
-                        }
-                    };
+                    let h = (a[0] - (x - y).abs()).max(0.0);
+                    distances[sd - 1] = x.min(y) - 0.25 * h * (h / a[0]);
                 }
-                OFFSET => distances[sd - 1] -= a[0],
-                SHELL => distances[sd - 1] = distances[sd - 1].abs() - 0.5 * a[0],
+                OFFSET => {
+                    let d = distances[sd - 1];
+                    distances[sd - 1] = if op[2] == 1 { d.abs() } else { d } - a[0];
+                }
                 SCALE_DISTANCE => distances[sd - 1] *= a[0],
                 SEED => {
                     let d = distances[sd - 1];
                     distances[sd] = d + a[0] * d.abs();
                     sd += 1;
                 }
-                SKIP => {
-                    let (centre, half) = (args(&self.ops[pc + 1]), args(&self.ops[pc + 2]));
-                    let away = boxed([0, 1, 2].map(|i| (p[i] - centre[i]).abs() - half[i]));
-                    pc += 2;
-                    if away > a[1] * distances[sd - 1] + a[2] {
-                        pc += op[1] as usize;
-                    }
-                }
                 REGION => pc += op[1] as usize,
                 ARRAY => {
-                    let step = args(&self.ops[pc + 1]);
-                    pc += 1;
+                    let step = data(&own[0]);
                     let t = dot(p, step) / dot(step, step) - a[2];
                     let last = a[0] - 1.0;
                     let mut k = t.round().clamp(0.0, last);
@@ -565,7 +590,7 @@ impl Measure {
                 }
                 RING | RING_FLAT => {
                     let slice = std::f32::consts::TAU / a[0];
-                    let flat = op[0] == RING_FLAT;
+                    let flat = word.number() == RING_FLAT;
                     let from = if flat { [p[0], p[1]] } else { [p[2], p[0]] };
                     let copy = (from[1].atan2(from[0]) - a[2]) / slice;
                     let mut k = copy.round();
@@ -603,10 +628,22 @@ impl Measure {
                     }
                     distances[sd - 1] = if d < 0.0 { -safe } else { safe };
                 }
-                // What is left only matters to a picture.
+                // What is left only matters to a picture, or is in the bits.
                 _ => {}
             }
-            pc += 1;
+            if let Some(how) = word.combines() {
+                sd -= 1;
+                let (x, y) = (distances[sd - 1], distances[sd]);
+                distances[sd - 1] = match how {
+                    UNION => x.min(y),
+                    INTERSECTION => x.max(y),
+                    _ => x.max(-y),
+                };
+            }
+            if word.pops() {
+                sp -= 1;
+                p = positions[sp];
+            }
         }
         distances[0]
     }

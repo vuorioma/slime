@@ -213,6 +213,8 @@ pub struct Look {
     pub metallic: f32,
     /// How many units wide and high the image is.
     pub scale: f32,
+    /// The point of the image that it starts at.
+    pub offset: [f32; 2],
     pub emission: Rgb,
 }
 
@@ -262,7 +264,7 @@ fn planes(p: [f32; 3], normal: [f32; 3]) -> [([f32; 2], f32); 3] {
 /// and metalness, and the emission.
 fn material(
     program: &Program,
-    images: &[Option<Levels>],
+    images: &[Option<&Levels>],
     object: &Object,
     texel: &crate::atlas::Texel,
     size: f32,
@@ -286,13 +288,14 @@ fn material(
             if weight <= 0.0 {
                 continue;
             }
-            let own = match (&material.color, &images[paint[k] as usize]) {
+            let [right, down] = material.offset;
+            let own = match (&material.color, images[paint[k] as usize]) {
                 (Color::Rgb(rgb), _) => *rgb,
                 (_, Some(image)) if material.triplanar => {
                     let mut own = [0.0; 3];
                     for ([u, v], share) in planes(object.position(texel), object.normal(texel)) {
                         if share > 0.001 {
-                            let place = [u / material.scale, -v / material.scale];
+                            let place = [right + u / material.scale, down - v / material.scale];
                             let seen = image.at(place, size / material.scale);
                             own = [0, 1, 2].map(|k| own[k] + seen[k] * share);
                         }
@@ -300,7 +303,10 @@ fn material(
                     own
                 }
                 (_, Some(image)) => {
-                    let place = [uv[0] / material.scale, -uv[1] / material.scale];
+                    let place = [
+                        right + uv[0] / material.scale,
+                        down - uv[1] / material.scale,
+                    ];
                     image.at(place, size / material.scale.abs())
                 }
                 (_, None) => [1.0; 3],
@@ -330,11 +336,10 @@ impl Skin {
         grade: Grade,
     ) -> Result<Self, String> {
         let [width, height] = atlas.size.map(|x| x as usize);
-        let images: Vec<Option<Levels>> = program
-            .images
-            .iter()
-            .map(|image| image.as_deref().map(Levels::new))
-            .collect();
+        let (layers, places) = crate::texture::layers(&program.images);
+        let layers: Vec<Levels> = layers.iter().map(|image| Levels::new(image)).collect();
+        let images: Vec<Option<&Levels>> =
+            places.iter().map(|at| at.map(|at| &layers[at])).collect();
         let mut colour = vec![[0u8; 4]; width * height];
         let mut finish = vec![[0u8; 4]; width * height];
         let emits = program.materials.iter().any(|m| m.emission != [0.0; 3]);
@@ -454,6 +459,7 @@ impl Skin {
                 roughness: material.roughness.clamp(0.0, 1.0),
                 metallic: material.metallic.clamp(0.0, 1.0),
                 scale: material.scale,
+                offset: material.offset,
                 emission: grade.emission(material.emission).map(|x| x.clamp(0.0, 1.0)),
             });
         }

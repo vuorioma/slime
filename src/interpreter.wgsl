@@ -6,13 +6,14 @@
 // gets the functions in displace.wgsl. Those marked taper, or taper uv, are for
 // a model with a TAPERED, and taper.wgsl goes with them.
 // src/slime/measure.rs is distance_within in Rust: change both together.
+// INSTRUCTION.md explains the records.
 //
 // Beside each distance, surface_within keeps a place of three numbers:
 //   solid    u and v, the texture coordinates, in units of length.
 //   profile  the distance walked around the outline.
 //   SLAB     the sample itself, which EXTRUDE puts on a wall or a cap.
 // It also keeps the paint: up to four materials and the weight of each.
-// A primitive has none: nothing has painted it. PAINT gives its material
+// A primitive has none: nothing has painted it. Paint gives its material
 // the weight that is still missing, so paint that is already there stays.
 // A hard operation keeps the place and the weights of the operand that gave
 // the distance. A smooth union blends the two. Lengths repeat: a texture one unit wide
@@ -30,7 +31,6 @@ fn surface_within(world: vec3f, limit: f32) -> Surface { // uv
     var places: array<vec3f, STACK_SIZE>; // uv
     var paints: array<mat2x4f, STACK_SIZE>; // uv
     var around = 0.0; // uv
-    var stretched = 0.0; // uv
     var sp = 0u;
     var sd = 1u;
     distances[0] = limit;
@@ -39,90 +39,111 @@ fn surface_within(world: vec3f, limit: f32) -> Surface { // uv
     for (var pc = 0u; pc < arrayLength(&code); pc++) {
         let inst = code[pc];
         let args = operands(inst);
-        switch inst.x {
-            case 1u: { // ROTATE
-                p = unrotate(p, args);
+        let number = inst.x & 63u;
+        if number == SKIP_ADD || number == SKIP_CUT {
+            // A margin and a box: its centre and half size. The records ahead
+            // combine what is in this box with the distance on top of the
+            // stack, and leave that as it is when the box is farther away.
+            let more = code[pc + 1u];
+            let centre = bitcast<vec3f>(vec3u(inst.zw, more.x));
+            let away = box(abs(p - centre) - bitcast<vec3f>(more.yzw));
+            let best = distances[sd - 1u];
+            pc += 1u;
+            if away > select(best, -best, number == SKIP_CUT) + args.x { pc += inst.x >> 6u; }
+            continue;
+        }
+        if (inst.x & PUSH) != 0u {
+            positions[sp] = p;
+            sp++;
+        }
+        // Where a shape sees the sample. Only a MOVE keeps it there.
+        var q = p;
+        if (inst.x & (POSITION | ROTATION)) != 0u {
+            if number == MOVE { q -= args; }
+            if (inst.x & POSITION) != 0u {
+                pc++;
+                q -= data(code[pc]);
             }
-            case 2u: { // BOX: half extents
-                distances[sd] = box(abs(p) - args);
-                places[sd] = box_uv(p, args); // uv
+            if (inst.x & ROTATION) != 0u {
+                pc++;
+                q = unturned(q, bitcast<vec4f>(code[pc]));
+            }
+        }
+        var share = 1.0; // uv
+        switch number {
+            case 1u: { // BOX: half extents
+                distances[sd] = box(abs(q) - args);
+                places[sd] = box_uv(q, args); // uv
                 paints[sd] = NO_PAINT; // uv
                 sd++;
             }
-            case 3u: { // SPHERE: radius, and 1 in a capsule, whose wall goes on in v
-                distances[sd] = length(p) - args.x;
-                places[sd] = sphere_uv(p, args.x); // uv
-                places[sd].y += args.y * stretched; // uv
+            case 2u: { // SPHERE: radius, and half the length of a capsule's wall, which goes on in v
+                let along = clamp(q.y, -args.y, args.y);
+                q.y -= along;
+                distances[sd] = length(q) - args.x;
+                places[sd] = sphere_uv(q, args.x); // uv
+                places[sd].y += along; // uv
                 paints[sd] = NO_PAINT; // uv
                 sd++;
             }
-            case 4u: { // TRANSLATE
-                p -= args;
-            }
-            case 5u: { // PUSH_POSITION
-                positions[sp] = p;
-                sp++;
-            }
-            case 6u: { // POP_POSITION
-                sp--;
-                p = positions[sp];
-            }
-            case 7u: { // UNION
-                sd--;
-                if distances[sd] < distances[sd - 1u] { places[sd - 1u] = places[sd]; paints[sd - 1u] = paints[sd]; } // uv
-                distances[sd - 1u] = min(distances[sd - 1u], distances[sd]);
-            }
-            case 8u: { // INTERSECTION
-                sd--;
-                if distances[sd] > distances[sd - 1u] { places[sd - 1u] = places[sd]; paints[sd - 1u] = paints[sd]; } // uv
-                distances[sd - 1u] = max(distances[sd - 1u], distances[sd]);
-            }
-            case 9u: { // DIFFERENCE
-                sd--;
-                if -distances[sd] > distances[sd - 1u] { places[sd - 1u] = places[sd]; paints[sd - 1u] = paints[sd]; } // uv
-                distances[sd - 1u] = max(distances[sd - 1u], -distances[sd]);
-            }
-            case 10u: { // SMOOTH UNION
-                sd--;
-                let a = distances[sd - 1u];
-                let b = distances[sd];
-                let h = max(args.x - abs(a - b), 0.0);
-                places[sd - 1u] = blend_uv(places[sd - 1u], places[sd], a < b, h / args.x); // uv
-                paints[sd - 1u] = blend_paint(paints[sd - 1u], paints[sd], a < b, h / args.x); // uv
-                distances[sd - 1u] = min(a,b) - 0.25 * h * (h / args.x);
-            }
-            case 11u: { distances[sd - 1u] -= args.x; } // OFFSET
-            case 12u: { distances[sd - 1u] = abs(distances[sd - 1u]) - 0.5 * args.x; } // SHELL
-            case 13u: { p /= args.x; } // SCALE
-            case 14u: { // SCALE_DISTANCE
-                distances[sd - 1u] *= args.x;
-                places[sd - 1u] *= args.x; // uv
-            }
-            case 15u: { // CIRCLE
-                distances[sd] = length(p.xy) - args.x;
-                places[sd] = vec3f(atan2(p.y, p.x) * args.x, 0.0, 0.0); // uv
+            case 3u: { // CYLINDER: radius, half height
+                distances[sd] = corner(vec2f(length(q.xz) - args.x, abs(q.y) - args.y));
+                places[sd] = cylinder_uv(q, args.x, args.y); // uv
                 paints[sd] = NO_PAINT; // uv
                 sd++;
             }
-            case 16u: { // RECTANGLE
-                distances[sd] = corner(abs(p.xy) - args.xy);
-                places[sd] = vec3f(rectangle_walk(p.xy, args.xy), 0.0, 0.0); // uv
+            case 4u: { // CONE: bottom radius, top radius, half height
+                distances[sd] = cone(q, args);
+                places[sd] = cone_uv(q, args); // uv
                 paints[sd] = NO_PAINT; // uv
                 sd++;
             }
-            case 17u: { // POLYGON: count, 1 with arcs. Then the vertex records (18).
+            case 5u: { // TORUS: radius of the ring and of the tube
+                distances[sd] = length(vec2f(length(q.xz) - args.x, q.y)) - args.y;
+                places[sd] = torus_uv(q, args.x, args.y); // uv
+                paints[sd] = NO_PAINT; // uv
+                sd++;
+            }
+            case 6u: { // CIRCLE
+                distances[sd] = length(q.xy) - args.x;
+                places[sd] = vec3f(atan2(q.y, q.x) * args.x, 0.0, 0.0); // uv
+                paints[sd] = NO_PAINT; // uv
+                sd++;
+            }
+            case 7u: { // RECTANGLE
+                distances[sd] = corner(abs(q.xy) - args.xy);
+                places[sd] = vec3f(rectangle_walk(q.xy, args.xy), 0.0, 0.0); // uv
+                paints[sd] = NO_PAINT; // uv
+                sd++;
+            }
+            case 8u: { // POLYGON: count, 1 with arcs. Then the corners.
                 if inst.z == 1u {
-                    distances[sd] = polygon_bent(p.xy, pc + 1u, inst.y);
-                    places[sd] = vec3f(polygon_walk_bent(p.xy, pc + 1u, inst.y), 0.0, 0.0); // uv
+                    distances[sd] = polygon_bent(q.xy, pc + 1u, inst.y);
+                    places[sd] = vec3f(polygon_walk_bent(q.xy, pc + 1u, inst.y), 0.0, 0.0); // uv
+                    pc += inst.y;
                 } else {
-                    distances[sd] = polygon(p.xy, pc + 1u, inst.y);
-                    places[sd] = vec3f(polygon_walk(p.xy, pc + 1u, inst.y), 0.0, 0.0); // uv
+                    distances[sd] = polygon(q.xy, pc + 1u, inst.y);
+                    places[sd] = vec3f(polygon_walk(q.xy, pc + 1u, inst.y), 0.0, 0.0); // uv
+                    pc += (inst.y + 1u) / 2u;
                 }
                 paints[sd] = NO_PAINT; // uv
                 sd++;
-                pc += inst.y;
             }
-            case 19u: { // SLAB: height. For a taper, the width per unit of z and at z = 0.
+            case 9u: { // STROKE: count, half width, 1 with arcs. Then the corners.
+                var line: vec2f;
+                if inst.w == 1u {
+                    line = stroke_bent(q.xy, pc + 1u, inst.y);
+                    pc += inst.y;
+                } else {
+                    line = stroke(q.xy, pc + 1u, inst.y);
+                    pc += (inst.y + 1u) / 2u;
+                }
+                distances[sd] = line.x - args.y;
+                places[sd] = vec3f(line.y, 0.0, 0.0); // uv
+                paints[sd] = NO_PAINT; // uv
+                sd++;
+            }
+            case 10u: { // SLAB: height. For a taper, the width per unit of z and at z = 0.
                 distances[sd] = abs(p.z) - 0.5 * args.x;
                 places[sd] = p; // uv
                 paints[sd] = NO_PAINT; // uv
@@ -132,7 +153,7 @@ fn surface_within(world: vec3f, limit: f32) -> Surface { // uv
                     p = vec3f(p.xy / wide, p.z);
                 }
             }
-            case 20u: { // EXTRUDE. For a taper, what the slant takes off, then the widths of its SLAB.
+            case 11u: { // EXTRUDE. For a taper, what the slant takes off, then the widths of its SLAB.
                 sd--;
                 if args.z > 0.0 {
                     // The SLAB left how far the sample is beyond half its height.
@@ -147,76 +168,14 @@ fn surface_within(world: vec3f, limit: f32) -> Surface { // uv
                 places[sd - 1u] = extrude_uv(places[sd - 1u], places[sd].x, distances[sd - 1u], distances[sd]); // uv
                 distances[sd - 1u] = corner(vec2f(distances[sd - 1u], distances[sd]));
             }
-            case 21u: { // REVOLVE around Y: the radius that a turn is measured at
+            case 12u: { // REVOLVE around Y: the radius that a turn is measured at
                 around = atan2(p.x, -p.z) * args.x; // uv
                 p = vec3f(length(p.xz), p.y, 0.0);
             }
-            case 22u: { // SKIP: count, sign, margin. Then a box: CENTRE and HALF_SIZE.
-                // The records ahead combine what is inside this box with the
-                // distance on top of the stack, and leave that as it is when
-                // the box is farther away than this.
-                let centre = bitcast<vec3f>(code[pc + 1u].yzw);
-                let half_size = bitcast<vec3f>(code[pc + 2u].yzw);
-                let away = box(abs(p - centre) - half_size);
-                pc += 2u;
-                if away > args.y * distances[sd - 1u] + args.z { pc += inst.y; }
-            }
-            case 25u: { // REVOLVED: the profile under a REVOLVE is finished
+            case 13u: { // REVOLVED: the profile under a REVOLVE is finished
                 places[sd - 1u] = vec3f(around, places[sd - 1u].x, 0.0); // uv
             }
-            case 27u: { // ARRAY: count, which copy, the shape's middle. Then a STEP.
-                // Moves the sample into the first copy's place, as seen
-                // from the copy it is nearest to or from the next nearest.
-                let step = operands(code[pc + 1u]);
-                pc += 1u;
-                let t = dot(p, step) / dot(step, step) - args.z;
-                let last = args.x - 1.0;
-                var k = clamp(round(t), 0.0, last);
-                if args.y > 0.5 { k = clamp(k + select(-1.0, 1.0, t > k), 0.0, last); }
-                p -= step * k;
-            }
-            case 29u: { // SEED: the top of the stack once more, larger by this part of it
-                distances[sd] = distances[sd - 1u] + args.x * abs(distances[sd - 1u]);
-                places[sd] = vec3f(0.0); // uv
-                paints[sd] = NO_PAINT; // uv
-                sd++;
-            }
-            case 30u: { // CYLINDER: radius, half height
-                distances[sd] = corner(vec2f(length(p.xz) - args.x, abs(p.y) - args.y));
-                places[sd] = cylinder_uv(p, args.x, args.y); // uv
-                paints[sd] = NO_PAINT; // uv
-                sd++;
-            }
-            case 31u: { // CONE: bottom radius, top radius, half height
-                distances[sd] = cone(p, args);
-                places[sd] = cone_uv(p, args); // uv
-                paints[sd] = NO_PAINT; // uv
-                sd++;
-            }
-            case 32u: { // TORUS: radius of the ring and of the tube
-                distances[sd] = length(vec2f(length(p.xz) - args.x, p.y)) - args.y;
-                places[sd] = torus_uv(p, args.x, args.y); // uv
-                paints[sd] = NO_PAINT; // uv
-                sd++;
-            }
-            case 33u: { // ELONGATE: half lengths
-                stretched = clamp(p.y, -args.y, args.y); // uv
-                p -= clamp(p, -args, args);
-            }
-            case 34u: { // STROKE: count, half width, 1 with arcs. Then the vertex records.
-                var line: vec2f;
-                if inst.w == 1u {
-                    line = stroke_bent(p.xy, pc + 1u, inst.y);
-                } else {
-                    line = stroke(p.xy, pc + 1u, inst.y);
-                }
-                distances[sd] = line.x - args.y;
-                places[sd] = vec3f(line.y, 0.0, 0.0); // uv
-                paints[sd] = NO_PAINT; // uv
-                sd++;
-                pc += inst.y;
-            }
-            case 35u: { // SWEEP: count, closed. Then the records of the path.
+            case 14u: { // SWEEP: count, closed. Then the records of the path.
                 // As a SLAB does, this leaves the distance beyond the ends
                 // for the EXTRUDE that follows the profile.
                 let at = swept(p, pc + 1u, inst.y, inst.z == 1u);
@@ -227,8 +186,8 @@ fn surface_within(world: vec3f, limit: f32) -> Surface { // uv
                 sd++;
                 pc += inst.y;
             }
-            // 44 is TAPERED: count, width per unit of the path, extent. Then the path.
-            case 44u: { // taper
+            // 15 is TAPERED: count, width per unit of the path, extent. Then the path.
+            case 15u: { // taper
                 let at = swept_taper(p, pc + 1u, inst.y, args.y, args.z); // taper
                 p = vec3f(at.across / at.wide, at.wide); // taper
                 distances[sd] = at.beyond; // taper
@@ -237,10 +196,28 @@ fn surface_within(world: vec3f, limit: f32) -> Surface { // uv
                 sd++; // taper
                 pc += inst.y; // taper
             } // taper
-            case 37u, 38u: { // RING around y, or around z for a profile:
+            case 16u: { // MOVE: where the origin goes
+                p = select(p - args, q, (inst.x & ROTATION) != 0u);
+            }
+            case 17u: { p /= args.x; } // SCALE
+            case 18u: { p -= clamp(p, -args, args); } // ELONGATE: half lengths
+            case 19u: { p -= 2.0 * dot(p, args) * args; } // REFLECT: normal
+            case 20u: { p -= 2.0 * min(dot(p, args), 0.0) * args; } // MIRROR: normal
+            case 21u: { // ARRAY: count, which copy, the shape's middle. Then the step.
+                // Moves the sample into the first copy's place, as seen
+                // from the copy it is nearest to or from the next nearest.
+                let step = data(code[pc + 1u]);
+                pc += 1u;
+                let t = dot(p, step) / dot(step, step) - args.z;
+                let last = args.x - 1.0;
+                var k = clamp(round(t), 0.0, last);
+                if args.y > 0.5 { k = clamp(k + select(-1.0, 1.0, t > k), 0.0, last); }
+                p -= step * k;
+            }
+            case 22u, 23u: { // RING around y, or around z for a profile:
                 // count, which copy, the angle of the shape's middle.
                 let slice = 6.2831853 / args.x;
-                let flat = inst.x == 38u;
+                let flat = number == 23u;
                 let from_middle = select(atan2(p.x, p.z), atan2(p.y, p.x), flat) - args.z;
                 let copy = from_middle / slice;
                 var k = round(copy);
@@ -252,29 +229,67 @@ fn surface_within(world: vec3f, limit: f32) -> Surface { // uv
                     p = vec3f(zx.y, p.y, zx.x);
                 }
             }
-            case 39u: { p -= 2.0 * dot(p, args) * args; } // REFLECT: normal
-            case 40u: { p -= 2.0 * min(dot(p, args), 0.0) * args; } // MIRROR: normal
-            case 41u: { distances[sd - 1u] = displaced(p, distances[sd - 1u], inst); } // displace
-            case 42u: { distances[sd - 1u] = calmed(distances[sd - 1u], args.x, args.y); } // displace
-            case 45u: { // REGION: count, how far the paint fades beyond the region
+            case 24u: { // OFFSET: distance, and 1 for a shell
+                let d = distances[sd - 1u];
+                distances[sd - 1u] = select(d, abs(d), inst.z == 1u) - args.x;
+            }
+            case 25u: { // SCALE_DISTANCE
+                distances[sd - 1u] *= args.x;
+                places[sd - 1u] *= args.x; // uv
+            }
+            case 26u: { distances[sd - 1u] = displaced(p, distances[sd - 1u], inst); } // displace
+            case 27u: { distances[sd - 1u] = calmed(distances[sd - 1u], args.x, args.y); } // displace
+            case 28u: { // SMOOTH union: width
+                sd--;
+                let a = distances[sd - 1u];
+                let b = distances[sd];
+                let h = max(args.x - abs(a - b), 0.0);
+                places[sd - 1u] = blend_uv(places[sd - 1u], places[sd], a < b, h / args.x); // uv
+                paints[sd - 1u] = blend_paint(paints[sd - 1u], paints[sd], a < b, h / args.x); // uv
+                distances[sd - 1u] = min(a,b) - 0.25 * h * (h / args.x);
+            }
+            case 29u: { // SEED: the top of the stack once more, larger by this part of it
+                distances[sd] = distances[sd - 1u] + args.x * abs(distances[sd - 1u]);
+                places[sd] = vec3f(0.0); // uv
+                paints[sd] = NO_PAINT; // uv
+                sd++;
+            }
+            case 30u: { // REGION: count, how far the paint fades beyond the region
                 // The records ahead measure a region where the sample is, and
-                // end in the PAINT that needs to know. The surface does not.
+                // end in the NOTHING that needs to know. The surface does not.
                 pc += inst.y; // distance
                 distances[sd] = args.y; // uv
                 places[sd] = vec3f(0.0); // uv
                 paints[sd] = NO_PAINT; // uv
                 sd++; // uv
             }
-            case 26u: { // PAINT: the number of the material. After a REGION also how far it fades, and 1.
-                var share = 1.0; // uv
-                if args.z > 0.5 { // uv
+            case 33u: { // NOTHING. At the end of a REGION how far its paint fades, and 1.
+                if inst.z == 1u { // uv
                     sd--; // uv
-                    share = region_share(distances[sd], args.y); // uv
+                    share = region_share(distances[sd], args.x); // uv
                 } // uv
-                paints[sd - 1u] = painted_part(paints[sd - 1u], args.x, share); // uv
             }
             default: { return 100.0; } // distance
             default: { return Surface(vec3f(0.0), 100.0, painted(NO_PAINT, 0.0)); } // uv
+        }
+        let material = (inst.x >> 6u) & 4095u; // uv
+        if material != 0u { // uv
+            paints[sd - 1u] = painted_part(paints[sd - 1u], f32(material - 1u), share); // uv
+        } // uv
+        let combine = (inst.x >> 18u) & 3u;
+        if combine != 0u { // 1 union, 2 intersection, 3 difference
+            sd--;
+            let a = distances[sd - 1u];
+            let b = select(distances[sd], -distances[sd], combine == 3u);
+            if select(b > a, b < a, combine == 1u) { // uv
+                places[sd - 1u] = places[sd]; // uv
+                paints[sd - 1u] = paints[sd]; // uv
+            } // uv
+            distances[sd - 1u] = select(max(a, b), min(a, b), combine == 1u);
+        }
+        if (inst.x & POP) != 0u {
+            sp--;
+            p = positions[sp];
         }
     }
     return distances[0]; // distance

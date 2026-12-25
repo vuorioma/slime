@@ -14,8 +14,8 @@ struct Tapered {
 // The width goes from mitre to mitre, so two pieces agree on it all over the
 // one they share.
 fn swept_taper(p: vec3f, start: u32, count: u32, gained: f32, extent: f32) -> Tapered {
-    var a = operands(code[start]);
-    var b = operands(code[start + 2u]);
+    var a = data(code[start]);
+    var b = data(code[start + 2u]);
     var size = length(b - a);
     var way = (b - a) / size;
     var before = way;
@@ -30,7 +30,7 @@ fn swept_taper(p: vec3f, start: u32, count: u32, gained: f32, extent: f32) -> Ta
         var next_size = 1.0;
         var next = way;
         if !last {
-            c = operands(code[start + i + 3u]);
+            c = data(code[start + i + 3u]);
             next_size = length(c - b);
             next = (c - b) / next_size;
         }
@@ -54,7 +54,7 @@ fn swept_taper(p: vec3f, start: u32, count: u32, gained: f32, extent: f32) -> Ta
             if i == 1u { end = out_of.x; }
             if last { end = max(end, out_of.y); }
             if beyond > 0.0 { end = beyond; }
-            let side = operands(code[start + i]);
+            let side = data(code[start + i]);
             let across = vec2f(dot(offset, side), dot(offset, cross(way, side)));
             out = Tapered(across, walked + along, end, wide);
         }

@@ -822,12 +822,17 @@ pub fn scene(pieces: &[Piece], name: &str, skin: Option<&Skin>) -> Result<Vec<u8
                     // The occlusion is the first texture.
                     let image = look.image.map_or(String::new(), |image| {
                         let scale = 1.0 / look.scale;
+                        let offset = match look.offset {
+                            [0.0, 0.0] => String::new(),
+                            [x, y] => format!(r#""offset":[{x},{y}],"#),
+                        };
                         format!(
                             concat!(
                                 r#""baseColorTexture":{{"index":{},"texCoord":0,"extensions":{{"#,
-                                r#""KHR_texture_transform":{{"scale":[{},{}]}}}}}},"#
+                                r#""KHR_texture_transform":{{{}"scale":[{},{}]}}}}}},"#
                             ),
                             image + 1,
+                            offset,
                             scale,
                             scale
                         )
@@ -1005,6 +1010,7 @@ mod tests {
             roughness: 0.5,
             metallic: 0.0,
             scale: 4.0,
+            offset: [0.5, 0.75],
             emission: [0.5, 0.25, 0.0],
         };
         let skin = Skin {
@@ -1027,7 +1033,7 @@ mod tests {
             r#""indices":4,"material":0}"#,
             r#""indices":5,"material":1}"#,
             r#""extensionsUsed":["KHR_texture_transform"]"#,
-            r#""baseColorTexture":{"index":1,"texCoord":0,"extensions":{"KHR_texture_transform":{"scale":[0.25,0.25]}}}"#,
+            r#""baseColorTexture":{"index":1,"texCoord":0,"extensions":{"KHR_texture_transform":{"offset":[0.5,0.75],"scale":[0.25,0.25]}}}"#,
             r#""occlusionTexture":{"index":0,"texCoord":1}"#,
             r#""emissiveFactor":[0.5,0.25,0]"#,
             r#""textures":[{"sampler":0,"source":0},{"sampler":1,"source":1}]"#,

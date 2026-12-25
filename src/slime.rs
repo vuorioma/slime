@@ -2,6 +2,7 @@
 mod bounds;
 mod boxes;
 mod cards;
+mod code;
 mod curve;
 mod dump;
 mod emit;
@@ -20,8 +21,12 @@ use crate::texture::Image;
 use bounds::{Aabb, Placement};
 pub use boxes::boxes;
 pub use cards::Card;
+#[cfg(test)]
+pub use code::without_skips;
+use code::*;
 pub use params::Frame;
 pub use params::Parameter;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -29,73 +34,13 @@ use std::sync::Arc;
 type Result<T> = std::result::Result<T, String>;
 pub type Instruction = [u32; 4];
 
-/// How many materials a model can have, the default one included. The
+/// How many materials a model can have, the default one included: as many as
+/// the 12 bits of an instruction can name beside none. The
 /// interpreter keeps the four that weigh most at each point of the surface.
-pub const MAX_MATERIALS: usize = 256;
-
-// The instructions of the interpreter: 44 in total.
-//   Solids:           BOX, SPHERE, CYLINDER, CONE, TORUS
-//   Profiles:         CIRCLE, RECTANGLE, POLYGON, STROKE
-//   Profile to solid: SLAB, EXTRUDE, REVOLVE, REVOLVED, SWEEP, TAPERED
-//   Move the sample:  ROTATE, TRANSLATE, SCALE, ELONGATE, REFLECT, MIRROR
-//   Repeat:           ARRAY, RING, RING_FLAT
-//   Combine:          UNION, INTERSECTION, DIFFERENCE, SMOOTH
-//   Change distance:  OFFSET, SHELL, SCALE_DISTANCE, DISPLACE, CALM
-//   Material:         PAINT, REGION
-//   Stack:            PUSH_POSITION, POP_POSITION, SEED
-//   Culling:          SKIP
-//   Data for others:  VERTEX, STEP, SIDE, CENTRE, HALF_SIZE
-const ROTATE: u32 = 1;
-const BOX: u32 = 2;
-const SPHERE: u32 = 3;
-const TRANSLATE: u32 = 4;
-const PUSH_POSITION: u32 = 5;
-const POP_POSITION: u32 = 6;
-const UNION: u32 = 7;
-const INTERSECTION: u32 = 8;
-const DIFFERENCE: u32 = 9;
-const SMOOTH: u32 = 10;
-const OFFSET: u32 = 11;
-const SHELL: u32 = 12;
-const SCALE: u32 = 13;
-const SCALE_DISTANCE: u32 = 14;
-const CIRCLE: u32 = 15;
-const RECTANGLE: u32 = 16;
-const POLYGON: u32 = 17; // VERTEX count, 1 with arcs
-const VERTEX: u32 = 18;
-const SLAB: u32 = 19; // height; with a taper also the width gained per unit of z, and at z = 0
-const EXTRUDE: u32 = 20; // joins SLAB or SWEEP and profile; for a taper, a safety factor and SLAB's widths, or 0 and -1 after a TAPERED
-const REVOLVE: u32 = 21;
-const SKIP: u32 = 22;
-const CENTRE: u32 = 23;
-const HALF_SIZE: u32 = 24;
-const REVOLVED: u32 = 25; // ends a REVOLVE profile, finishes its texture coordinates
-const PAINT: u32 = 26; // gives a material the weight no paint inside has claimed; after a REGION, how far it fades and 1
-const ARRAY: u32 = 27; // count, 0 nearest or 1 second nearest copy, middle in steps; then a STEP
-const STEP: u32 = 28; // vector from one ARRAY copy to the next
-const SEED: u32 = 29; // pushes the top distance again, can grow it slightly
-const CYLINDER: u32 = 30; // radius, half height, along y
-const CONE: u32 = 31; // bottom radius, top radius, half height, along y
-const TORUS: u32 = 32; // ring radius around y, tube radius
-const ELONGATE: u32 = 33; // pulls space apart at the origin by these half lengths
-const STROKE: u32 = 34; // VERTEX count, half width, 1 with arcs
-const SWEEP: u32 = 35; // path record count, 1 if closed; then VERTEX records with a SIDE between
-const SIDE: u32 = 36; // direction of the profile's x along one SWEEP piece
-const RING: u32 = 37; // ARRAY around y: count, 0 or 1 as in ARRAY, angle of the shape's middle
-const RING_FLAT: u32 = 38; // RING in the plane of a profile, around the origin
-const REFLECT: u32 = 39; // reflects the sample in the plane through the origin with this normal
-const MIRROR: u32 = 40; // REFLECT, but only for a sample behind the plane
-const DISPLACE: u32 = 41; // which height map, the height of white, how many units wide the image is
-const CALM: u32 = 42; // makes a distance safe that RAW ones went into: how high they reach, their smallest scale
-const REGION: u32 = 45; // how many records measure a region, PAINT included; how far its paint fades
-const TAPERED: u32 = 44; // SWEEP that narrows: path record count, width gained per unit of the path, profile's extent
-/// Which image, height. Only in the tree: cards leave it before emission.
-const CARD: u32 = 43;
-/// Added to the height map's number in a DISPLACE whose distance goes into a
-/// blend, an offset or another DISPLACE. The usual one jumps where the
-/// interpreter knows more or less about the image, which would show there. A
-/// raw one does not, but is too large next to a slope.
-const RAW: u32 = 1 << 31;
+pub const MAX_MATERIALS: usize = 4095;
+/// How many different images they can have: the layers that wgpu's default
+/// limits let an image have. Materials with the same image share it.
+const MAX_IMAGES: usize = 256;
 
 /// What a painted surface is made of.
 #[derive(Debug, Clone, PartialEq)]
@@ -107,6 +52,9 @@ pub struct Material {
     pub metallic: f32,
     /// How many units wide and high the image of a texture is.
     pub scale: f32,
+    /// The point of the image that goes where its upper left corner would be,
+    /// from 0 to 1 to the right and down.
+    pub offset: [f32; 2],
     /// Whether the image is laid through the world along the three axes,
     /// instead of by the texture coordinates of the shape.
     pub triplanar: bool,
@@ -131,6 +79,7 @@ impl Default for Material {
             roughness: 0.5,
             metallic: 0.0,
             scale: 1.0,
+            offset: [0.0; 2],
             triplanar: false,
             emission: [0.0; 3],
         }
@@ -192,11 +141,11 @@ pub struct Program {
 impl Program {
     /// Whether it has a TAPERED.
     pub fn tapered(&self) -> bool {
-        self.ops.iter().any(|op| op[0] == TAPERED)
+        instructions(&self.ops).any(|(_, op)| Word(op[0]).number() == TAPERED)
     }
-    /// Whether it has a PAINT that fades at the edge of its region.
+    /// Whether it has paint that fades at the edge of its region.
     pub fn fades(&self) -> bool {
-        self.ops.iter().any(|op| op[0] == PAINT && op[2] != 0)
+        instructions(&self.ops).any(|(_, op)| ends_region(op) && op[1] != 0)
     }
 }
 
@@ -548,45 +497,6 @@ impl Node {
     }
 }
 
-/// Checks that the stacks balance, and returns how deep each one gets. The
-/// distance that the interpreter starts with is on the stack from the start.
-fn stack_depths(ops: &[Instruction]) -> Result<(usize, usize)> {
-    if ops.len() > MAX_WORDS {
-        return Err(format!("expanded program exceeds {MAX_WORDS} records"));
-    }
-    let (mut p, mut d) = (0usize, 1usize);
-    let (mut positions, mut distances) = (0, 1);
-    for op in ops {
-        match op[0] {
-            PUSH_POSITION => p += 1,
-            POP_POSITION if p > 0 => p -= 1,
-            BOX | SPHERE | CIRCLE | RECTANGLE | POLYGON | SLAB => d += 1,
-            CYLINDER | CONE | TORUS | STROKE | SWEEP | TAPERED => d += 1,
-            SEED if d > 0 => d += 1,
-            UNION | INTERSECTION | DIFFERENCE | SMOOTH | EXTRUDE if d >= 2 => d -= 1,
-            REGION if d > 0 => d += 1,
-            PAINT if op[3] != 0 && d >= 2 => d -= 1,
-            OFFSET | SHELL | SCALE_DISTANCE | REVOLVED | PAINT | DISPLACE | CALM if d > 0 => {}
-            ROTATE | TRANSLATE | SCALE | REVOLVE | VERTEX | CENTRE | HALF_SIZE | ARRAY | STEP => {}
-            SIDE | RING | RING_FLAT | REFLECT | MIRROR | ELONGATE => {}
-            // SKIP reads the distance below it and jumps over a balanced run.
-            SKIP if d > 0 => {}
-            _ => return Err("invalid instruction or stack underflow".into()),
-        }
-        positions = positions.max(p);
-        distances = distances.max(d);
-    }
-    if p != 0 || d != 1 {
-        return Err("unbalanced program stacks".into());
-    }
-    if positions > STACK_SIZE || distances > STACK_SIZE {
-        return Err(format!(
-            "need {positions} positions and {distances} distances, limit {STACK_SIZE} each"
-        ));
-    }
-    Ok((positions, distances))
-}
-
 /// Tests call their entry function `myshape`.
 #[cfg(test)]
 pub fn encode(source: &str) -> Result<Program> {
@@ -610,11 +520,26 @@ fn build(source: &str, entry: &str, chosen: &[Parameter], folder: &Path) -> Resu
     // What construction has read stays in memory until it is read again below.
     let (whole, params, materials, maps, pictures, _read) =
         eval::construct(&forms, entry, chosen, folder, None)?;
-    let image = |material: &Material| match &material.color {
-        Color::Texture(path) => crate::texture::shared(&folder.join(path)).map(Some),
-        Color::Rgb(_) => Ok(None),
-    };
-    let images = materials.iter().map(image).collect::<Result<Vec<_>>>()?;
+    // Each file is looked up once, however many materials show a part of it.
+    let mut known: HashMap<&str, Arc<Image>> = HashMap::new();
+    let mut images = Vec::with_capacity(materials.len());
+    for material in &materials {
+        let Color::Texture(path) = &material.color else {
+            images.push(None);
+            continue;
+        };
+        let image = match known.get(path.as_str()) {
+            Some(image) => image.clone(),
+            None => crate::texture::shared(&folder.join(path))?,
+        };
+        known.insert(path, image.clone());
+        images.push(Some(image));
+    }
+    if crate::texture::layers(&images).0.len() > MAX_IMAGES {
+        return Err(format!(
+            "the materials of a model can use {MAX_IMAGES} different images"
+        ));
+    }
     let maps = maps
         .iter()
         .map(|path| heights::shared(&folder.join(&**path)));

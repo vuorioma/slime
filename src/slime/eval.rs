@@ -1960,8 +1960,8 @@ fn share(value: &Value, what: &str) -> Result<f32> {
     Ok(x)
 }
 
-/// (material :color c :roughness r :metallic m :scale s :mapping w :emission e). What is
-/// left out is as in the default material.
+/// (material :color c :roughness r :metallic m :scale s :offset [x y] :mapping w
+/// :emission e). What is left out is as in the default material.
 fn material(a: &mut Args) -> Result<Material> {
     let mut material = Material::default();
     if let Some(color) = a.option("color") {
@@ -1988,6 +1988,15 @@ fn material(a: &mut Args) -> Result<Material> {
     if let Some(scale) = a.option("scale") {
         material.scale = scale.scalar()?;
         positive(material.scale, "scale")?;
+    }
+    if let Some(offset) = a.option("offset") {
+        let place = offset.vector(2).map_err(|_| {
+            "offset needs [x y], the point of the image to start at, from 0 to 1".to_owned()
+        })?;
+        material.offset = [place[0], place[1]];
+        if matches!(material.color, Color::Rgb(_)) {
+            return Err("offset is for a texture. Give :color the path of an image".into());
+        }
     }
     if let Some(mapping) = a.option("mapping") {
         material.triplanar = match &mapping {

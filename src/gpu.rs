@@ -2362,18 +2362,18 @@ pub async fn render(
     })
 }
 
-/// Each material as the tracer reads it: red, green, blue and the layer of
-/// its image, or -1 without one; then roughness, metalness, the scale of the
+/// Each material as the tracer reads it: red, green, blue and -1, or for an
+/// image its offset, nothing and its layer; then roughness, metalness, the scale of the
 /// image and 1 if it is triplanar; then the emission and another unused one.
-fn material_data(program: &Program) -> Vec<[[f32; 4]; 3]> {
-    let mut layer = -1.0;
+/// `layers` has the layer of each material's image.
+fn material_data(program: &Program, layers: &[Option<usize>]) -> Vec<[[f32; 4]; 3]> {
     let mut data = Vec::new();
-    for (material, image) in program.materials.iter().zip(&program.images) {
+    for (material, layer) in program.materials.iter().zip(layers) {
         // An image gives the colour by itself.
-        let (rgb, layer) = match (&material.color, image) {
-            (Color::Texture(_), Some(_)) => {
-                layer += 1.0;
-                ([1.0; 3], layer)
+        let (rgb, layer) = match (&material.color, layer) {
+            (Color::Texture(_), Some(layer)) => {
+                let [x, y] = material.offset;
+                ([x, y, 0.0], *layer as f32)
             }
             (Color::Rgb(rgb), _) => (*rgb, -1.0),
             (Color::Texture(_), None) => ([1.0; 3], -1.0),
@@ -2503,13 +2503,12 @@ impl Materials {
         program: &Program,
         last: Option<&Self>,
     ) -> Self {
+        let (layers, places) = crate::texture::layers(&program.images);
         let data = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Materials"),
-            contents: bytemuck::cast_slice(&material_data(program)),
+            contents: bytemuck::cast_slice(&material_data(program, &places)),
             usage: wgpu::BufferUsages::STORAGE,
         });
-        // In the order of material_data.
-        let layers: Vec<_> = program.images.iter().flatten().cloned().collect();
         let images = match last.filter(|last| same(&last.layers, &layers)) {
             Some(last) => last.images.clone(),
             None => Self::upload(device, queue, &layers),

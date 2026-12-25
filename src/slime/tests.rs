@@ -1,5 +1,55 @@
 use super::*;
 
+/// What a program does, one step after another, with the numbers of the tree:
+/// a move, a turn, the instruction, its data, its paint and its combine.
+/// Without the SKIPs, and without what saves the position.
+fn steps(p: &Program) -> Vec<Instruction> {
+    let mut steps = Vec::new();
+    for (at, op) in instructions(&p.ops) {
+        let word = Word(op[0]);
+        let mut rest = p.ops[at + 1..at + length(op)].iter().copied();
+        let mut data = |number: u32| {
+            let [x, y, z, _] = rest.next().unwrap();
+            [number, x, y, z]
+        };
+        if word.skips() {
+            continue;
+        }
+        let number = word.number();
+        let [_, x, y, z] = *op;
+        if number == MOVE && [x, y, z] != [0; 3] {
+            steps.push([TRANSLATE, x, y, z]);
+        }
+        if word.positioned() {
+            steps.push(data(TRANSLATE));
+        }
+        if word.rotated() {
+            steps.push(data(ROTATE));
+        }
+        if number != MOVE && number != NOTHING {
+            steps.push([number, x, y, z]);
+        }
+        match number {
+            POLYGON | STROKE if corners(op) < x as usize => {
+                let two = rest.flat_map(|[a, b, c, d]| [[VERTEX, a, b, 0], [VERTEX, c, d, 0]]);
+                steps.extend(two.take(x as usize));
+            }
+            POLYGON | STROKE => (0..x).for_each(|_| steps.push(data(VERTEX))),
+            SWEEP | TAPERED => {
+                (0..x).for_each(|i| steps.push(data(if i % 2 == 0 { VERTEX } else { SIDE })))
+            }
+            ARRAY => steps.push(data(STEP)),
+            _ => {}
+        }
+        steps.extend(word.material().map(|m| [PAINT, m, 0, 0]));
+        steps.extend(word.combines().map(simple));
+    }
+    steps
+}
+fn count(p: &Program, number: u32) -> usize {
+    steps(p).iter().filter(|op| op[0] == number).count()
+}
+
 #[test]
 fn defaults_keep_their_types_and_can_be_overridden() {
     let p = encode(
@@ -12,8 +62,8 @@ fn defaults_keep_their_types_and_can_be_overridden() {
     assert_eq!(p.params.len(), 1);
     assert_eq!(p.params[0].name, "r");
     assert_eq!(p.ops[0][1], 1f32.to_bits());
-    assert_eq!(p.ops[2][1], 3f32.to_bits());
-    assert_eq!(p.ops[4], [SPHERE, 2f32.to_bits(), 0, 0]);
+    assert_eq!(p.ops[1][1], 3f32.to_bits());
+    assert_eq!(steps(&p)[4], [SPHERE, 2f32.to_bits(), 0, 0]);
     let err = encode(r#"(defn myshape [(label "a ; b")] (sphere :radius label))"#).unwrap_err();
     assert!(err.contains("a ; b"));
     assert!(encode(r#"(defn myshape [(label "unfinished)] (box))"#).is_err());
@@ -25,7 +75,7 @@ fn defaults_have_no_parameter_bounds() {
     let mut p = encode("(defn myshape [(x 1)] (translate [x 0 0] (box)))").unwrap();
     p.params[0].value = 200.;
     p.refresh().unwrap();
-    assert_eq!(p.ops[0], [TRANSLATE, 200f32.to_bits(), 0, 0]);
+    assert_eq!(steps(&p)[0], [TRANSLATE, 200f32.to_bits(), 0, 0]);
 }
 
 #[test]
@@ -37,8 +87,8 @@ fn chosen_values_replace_defaults_by_name() {
         default: 0.,
     }];
     let p = encode_with(source, "myshape", &chosen, Path::new("")).unwrap();
-    assert_eq!(p.ops[0], [TRANSLATE, 0, 3f32.to_bits(), 0]);
-    assert_eq!(p.ops[1], [SPHERE, 2f32.to_bits(), 0, 0]);
+    assert_eq!(steps(&p)[0], [TRANSLATE, 0, 3f32.to_bits(), 0]);
+    assert_eq!(steps(&p)[1], [SPHERE, 2f32.to_bits(), 0, 0]);
     // The default stays the file's, so a reset goes back to it.
     assert_eq!((p.params[1].value, p.params[1].default), (3., 1.));
 }
@@ -49,18 +99,18 @@ fn any_function_of_the_file_can_be_built() {
     let mut p = encode_with(source, "ball", &[], Path::new("")).unwrap();
     // The model is merged into the distance that the interpreter starts with.
     let ball = |r: f32| [[SPHERE, r.to_bits(), 0, 0], simple(UNION)];
-    assert_eq!(p.ops, ball(2.));
+    assert_eq!(steps(&p), ball(2.));
     assert_eq!(p.params[0].name, "r");
     // A refresh builds the same function again.
     p.params[0].value = 3.;
     p.refresh().unwrap();
-    assert_eq!(p.ops, ball(3.));
+    assert_eq!(steps(&p), ball(3.));
     assert_eq!(
         encode_with(source, "pair", &[], Path::new(""))
             .unwrap()
             .ops
             .len(),
-        4
+        2
     );
     let err = encode_with(source, "duck", &[], Path::new("")).unwrap_err();
     assert!(
@@ -79,12 +129,12 @@ fn defaults_decide_how_an_argument_is_given() {
         ))
     };
     // Without a default: by position or by name, and never left out.
-    assert_eq!(with("(ball 5)").unwrap().ops[0][1], 5f32.to_bits());
-    assert_eq!(with("(ball :x 5)").unwrap().ops[0][1], 5f32.to_bits());
+    assert_eq!(steps(&with("(ball 5)").unwrap())[0][1], 5f32.to_bits());
+    assert_eq!(steps(&with("(ball :x 5)").unwrap())[0][1], 5f32.to_bits());
     assert!(with("(ball)").unwrap_err().contains("missing x"));
     // With a default: by name or left out, and never by position.
-    assert_eq!(with("(ball 5 :r 3)").unwrap().ops[1][1], 3f32.to_bits());
-    assert_eq!(with("(ball 5)").unwrap().ops[1][1], 2f32.to_bits());
+    assert_eq!(steps(&with("(ball 5 :r 3)").unwrap())[1][1], 3f32.to_bits());
+    assert_eq!(steps(&with("(ball 5)").unwrap())[1][1], 2f32.to_bits());
     assert!(with("(ball 5 3)").unwrap_err().contains("by name"));
     // The primitives follow the same rule.
     assert!(with("(sphere 3)").unwrap_err().contains("by name"));
@@ -132,11 +182,13 @@ fn dump_shows_raw_words_parameters_and_inline_vertices() {
     );
     assert!(!summary.contains("ROTATE"));
     let listing = program.listing().to_string();
-    assert!(listing.contains("0000  00000001 00000000 3f800000 00000000  ROTATE 0 1 0"));
+    assert!(listing.contains("0000  00800010 00000000 00000000 00000000  MOVE 0 0 0, rotation"));
+    assert!(listing.contains("  rotation 0 0.47942555 0 0.87758255"));
     assert!(listing.contains("SLAB 2"));
-    assert!(listing.contains("POLYGON 3 vertices"));
-    assert_eq!(listing.matches("VERTEX").count(), 3);
-    assert!(listing.contains("EXTRUDE") && listing.trim_end().ends_with("UNION"));
+    assert!(listing.contains("POLYGON 3 corners"));
+    // Two in the first record and one in the second.
+    assert!(listing.contains("  corners 0 0 1 0") && listing.contains("  corner 0 1\n"));
+    assert!(listing.trim_end().ends_with("EXTRUDE, union"));
 }
 
 #[test]
@@ -144,7 +196,7 @@ fn wide_union_folds_pairwise() {
     let p =
         body("(union (translate [-3 0 0] (sphere :radius 1)) (sphere :radius 2) (translate [3 0 0] (sphere :radius 1)))")
             .unwrap();
-    assert_eq!(p.ops.iter().filter(|op| op[0] == UNION).count(), 3);
+    assert_eq!(count(&p, UNION), 3);
 }
 
 fn body(expr: &str) -> Result<Program> {
@@ -160,13 +212,13 @@ fn construction_folds_values_and_expands_for() {
             (union (for [i (range 3 -1 -1) j [-1 1]] (bead :r width :x (* j step i))))))",
     )
     .unwrap();
-    let xs: Vec<_> = p
-        .ops
+    let xs: Vec<_> = steps(&p)
         .iter()
         .filter(|op| op[0] == TRANSLATE)
         .map(|op| f32::from_bits(op[1]))
         .collect();
-    assert_eq!(xs, [-3., 3., -2., 2., -1., 1., 0., 0.]);
+    // The two at the origin are not moved.
+    assert_eq!(xs, [-3., 3., -2., 2., -1., 1.]);
     assert_eq!(p.distances, 2);
 }
 
@@ -179,11 +231,11 @@ fn vector_math_and_named_calls() {
     )
     .unwrap();
     assert_eq!(
-        p.ops[0],
+        steps(&p)[0],
         [TRANSLATE, 1f32.to_bits(), 2f32.to_bits(), 7f32.to_bits()]
     );
     assert_eq!(
-        p.ops[1],
+        steps(&p)[1],
         [BOX, 1f32.to_bits(), 2f32.to_bits(), 3f32.to_bits()]
     );
 }
@@ -195,26 +247,26 @@ fn parameter_values_are_written_into_the_records() {
        (rotate [0 (* 2 angle) 0] (union (for [i (range count)] (box :size [(* width factor) 1 1])))))",
     )
     .unwrap();
-    assert_eq!(p.ops[0], [ROTATE, 0, 2f32.to_bits(), 0]);
+    assert_eq!(steps(&p)[0], [ROTATE, 0, 1f32.sin().to_bits(), 0]);
     assert_eq!(
-        p.ops[1],
+        steps(&p)[1],
         [BOX, 0.5f32.to_bits(), 0.5f32.to_bits(), 0.5f32.to_bits()]
     );
-    assert_eq!(p.ops.len(), 5);
+    assert_eq!(count(&p, BOX), 2);
     p.params[0].value = 2.;
     p.params[1].value = 4.;
     // A parameter can also decide how many shapes there are.
     p.params[3].value = 3.;
     p.refresh().unwrap();
-    assert_eq!(p.ops[0], [ROTATE, 0, 4f32.to_bits(), 0]);
-    assert_eq!(p.ops[1][1], 1f32.to_bits());
-    assert_eq!(p.ops.len(), 7);
+    assert_eq!(steps(&p)[0], [ROTATE, 0, 2f32.sin().to_bits(), 0]);
+    assert_eq!(steps(&p)[1][1], 1f32.to_bits());
+    assert_eq!(count(&p, BOX), 3);
     assert_eq!(p.params[1].default, 2.);
 
     // A value that cannot be encoded leaves the program as it was.
     p.params[1].value = -1.;
     assert!(p.refresh().is_err());
-    assert_eq!(p.ops.len(), 7);
+    assert_eq!(count(&p, BOX), 3);
 }
 
 #[test]
@@ -242,34 +294,78 @@ fn errors_are_caught_before_upload() {
 }
 
 #[test]
-fn union_restores_only_before_another_sibling() {
+fn a_moved_shape_takes_one_instruction() {
     let p = body(
         "(rotate [0 a 0] (union (box)
-            (translate [0 0 1] (box)) (translate [0 0 2] (box))))",
+            (translate [0 0 1] (box)) (paint (material) (translate [0 0 2] (box)))))",
     )
     .unwrap();
-    let culling = |op: &&Instruction| matches!(op[0], SKIP | CENTRE | HALF_SIZE);
-    let ops: Vec<_> = p.ops.iter().filter(|op| !culling(op)).collect();
-    let opcodes: Vec<_> = ops.iter().map(|op| op[0]).collect();
+    let plain = without_skips(&p.ops);
+    let words: Vec<_> = instructions(&plain).map(|(_, op)| op[0]).collect();
+    let (union, position, rotation) = (1 << 18, 1 << 22, 1 << 23);
     assert_eq!(
-        opcodes,
+        words,
         [
-            ROTATE,
-            BOX,
-            UNION,
-            PUSH_POSITION,
-            TRANSLATE,
-            BOX,
-            UNION,
-            POP_POSITION,
-            TRANSLATE,
-            BOX,
-            UNION
+            MOVE | rotation,
+            BOX | union,
+            BOX | union | position,
+            BOX | union | position | 1 << 6
         ]
     );
-    assert_eq!(ops[4][3], 1f32.to_bits());
-    assert_eq!(ops[8][3], 2f32.to_bits());
-    assert_eq!((p.positions, p.distances), (1, 2));
+    let moves = steps(&p).into_iter().filter(|op| op[0] == TRANSLATE);
+    let far: Vec<_> = moves.map(|op| f32::from_bits(op[3])).collect();
+    assert_eq!(far, [1.0, 2.0]);
+    // Nothing has to come back from where a shape is.
+    assert_eq!((p.positions, p.distances), (0, 2));
+}
+
+#[test]
+fn moves_and_sizes_of_a_shape_are_worked_out() {
+    let at = |expr: &str| steps(&body(expr).unwrap());
+    // Turned a quarter about z, 3 along x is 3 along y.
+    let p = at("(translate [1 0 0] (rotate [0 0 1.5707964] (translate [3 0 0] (scale 2 (sphere :r 0.5)))))");
+    assert!(near(numbers(&p[0]), [1.0, 3.0, 0.0]));
+    assert!(near(numbers(&p[1]), [0.0, 0.0, 0.5f32.sqrt()]));
+    assert_eq!(p[2], instruction(SPHERE, &[1.0]));
+    // Lengths in the scaled space are scaled, counts and arcs are not.
+    let p = at("(scale 3 (shell 0.2 (offset 0.1 (box :size 1))))");
+    assert_eq!(numbers(&p[1])[0], 0.3);
+    assert_eq!((f32::from_bits(p[2][1]), p[2][2]), (0.3, 1));
+    let p = at("(extrude 1 (scale 2 (stroke :width 0.5 [[0 0] [1 0] [1 1]])))");
+    assert_eq!(p[1], [STROKE, 3, 0.5f32.to_bits(), 0]);
+    assert_eq!(numbers(&p[4]), [2.0, 2.0, 0.0]);
+    // A capsule is a ball with a length.
+    let p = at("(capsule :r 0.5 :h 3)");
+    assert_eq!(p[0], instruction(SPHERE, &[0.5, 1.0]));
+}
+
+#[test]
+fn what_a_jump_passes_over_belongs_to_its_run() {
+    // The parts are long enough for a SKIP. What follows one is outside.
+    let row = "(union (for [i (range 12)] (translate [(* i 2) 0 0] (box :size 1))))";
+    let p = body(&format!(
+        "(union (sphere) (paint (material) :region {row} (translate [0 3 0] {row})) (mirror [0 1 0] (translate [0 9 0] {row})))"
+    ))
+    .unwrap();
+    let plain = Program {
+        ops: without_skips(&p.ops),
+        ..p.clone()
+    };
+    assert!(p.ops.len() > plain.ops.len() + 6);
+    let points: Vec<_> = (0..400)
+        .map(|i| i as f32)
+        .map(|i| {
+            [
+                (i * 0.37) % 26.0 - 1.0,
+                (i * 1.13) % 24.0 - 12.0,
+                (i * 0.71) % 4.0 - 2.0,
+            ]
+        })
+        .collect();
+    assert_eq!(
+        measure::distances(&p, &points),
+        measure::distances(&plain, &points)
+    );
 }
 
 #[test]
@@ -280,7 +376,7 @@ fn nested_and_wide_unions() {
     )
     .unwrap();
     // A union inside a union merges into the same distance.
-    assert_eq!((p.positions, p.distances), (2, 2));
+    assert_eq!((p.positions, p.distances), (1, 2));
     let wide = body(&format!("(union {})", "(box)".repeat(100))).unwrap();
     assert_eq!((wide.positions, wide.distances), (0, 2));
 }
@@ -290,7 +386,8 @@ fn stack_limits() {
     assert!(include_str!("../trace.wgsl").contains(&format!("const STACK_SIZE = {STACK_SIZE};")));
     let mut positions = "(box)".to_owned();
     let mut distances = positions.clone();
-    for _ in 0..STACK_SIZE {
+    // The innermost shape is moved without saving the position.
+    for _ in 0..=STACK_SIZE {
         positions = format!("(union (translate [1 0 0] {positions}) (box))");
         distances = format!("(smooth-union 0.1 (box) {distances})");
     }
@@ -304,29 +401,27 @@ fn sample_matches_gpu_layout() {
     let ops = encode("(defn myshape [(rotation 1)] (rotate [0 rotation 0] (box)))")
         .unwrap()
         .ops;
-    assert_eq!(ops[0], [1, 0, 1f32.to_bits(), 0]);
-    assert_eq!(
-        ops[1],
-        [2, 0.65f32.to_bits(), 0.65f32.to_bits(), 0.65f32.to_bits()]
-    );
-    assert_eq!(ops[2], [7, 0, 0, 0]);
-    assert_eq!(ops.len(), 3);
+    // The first example of INSTRUCTION.md is this one, turned otherwise.
+    let half = 0.65f32.to_bits();
+    let (sin, cos) = 0.5f32.sin_cos();
+    assert_eq!(ops[0], [0x00840001, half, half, half]);
+    assert_eq!(ops[1], [0, sin.to_bits(), 0, cos.to_bits()]);
+    assert_eq!(ops.len(), 2);
 }
 
 #[test]
 fn nested_transforms_keep_outer_to_inner_order() {
-    let ops = encode(
-        "; hello\n(defn myshape [(a 1)]
-            (rotate (vec3 a, -1.5, a) (rotate [0 0 1] (sphere))))",
-    )
-    .unwrap()
-    .ops;
-    assert_eq!(
-        ops[0],
-        [1, 1f32.to_bits(), (-1.5f32).to_bits(), 1f32.to_bits()]
+    let both = "; hello\n(defn myshape [(a 1)]
+            (rotate (vec3 a, -1.5, a) (rotate [0 0 1] (translate [1 2 3] (sphere)))))";
+    let p = encode(both).unwrap();
+    let at = bounds::rotated(
+        bounds::rotated([1.0, 2.0, 3.0], [0.0, 0.0, 1.0]),
+        [1.0, -1.5, 1.0],
     );
-    assert_eq!(ops[1], [1, 0, 0, 1f32.to_bits()]);
-    assert_eq!(ops[2], [3, 0.8f32.to_bits(), 0, 0]);
+    assert!(near(numbers(&steps(&p)[0]), at));
+    assert_eq!(p.ops.len(), 3);
+    // A sample on the ball's centre is as deep as it gets.
+    assert!((measure::distances(&p, &[at])[0] + 0.8).abs() < 1e-5);
 }
 
 #[test]
@@ -352,15 +447,17 @@ fn rejects_bad_programs() {
 }
 
 fn skips(p: &Program) -> Vec<usize> {
-    (0..p.ops.len()).filter(|i| p.ops[*i][0] == SKIP).collect()
+    let skips = instructions(&p.ops).filter(|(_, op)| Word(op[0]).skips());
+    skips.map(|(at, _)| at).collect()
 }
 /// The boxes that are tested: centre, half size, and the record that a SKIP
 /// goes on with.
 fn boxes(p: &Program) -> Vec<([f32; 3], [f32; 3], usize)> {
     let read = |at: usize| {
-        assert_eq!((p.ops[at + 1][0], p.ops[at + 2][0]), (CENTRE, HALF_SIZE));
-        let end = at + 3 + p.ops[at][1] as usize;
-        (numbers(&p.ops[at + 1]), numbers(&p.ops[at + 2]), end)
+        let ([word, _, x, y], [z, a, b, c]) = (p.ops[at], p.ops[at + 1]);
+        let end = at + 2 + Word(word).jump();
+        let floats = |v: [u32; 3]| v.map(f32::from_bits);
+        (floats([x, y, z]), floats([a, b, c]), end)
     };
     skips(p).into_iter().map(read).collect()
 }
@@ -389,7 +486,7 @@ fn hard_unions_skip_fixed_operands() {
     assert!(far(&p, [0.25, 0.25, 0.1]), "{:?}", boxes(&p));
     // No box is tested twice in a row, and none around the whole model.
     assert!(boxes(&p).iter().all(|(_, half, _)| half[0] < 2.0));
-    let tests: Vec<_> = skips(&p).iter().map(|at| &p.ops[at + 1..at + 3]).collect();
+    let tests = boxes(&p);
     assert!(tests.windows(2).all(|pair| pair[0] != pair[1]));
     let bound = p.bound.unwrap();
     assert!(near(bound.centre, [2.65, 0.15, 0.0]));
@@ -426,22 +523,21 @@ fn hard_unions_skip_fixed_operands() {
 
 #[test]
 fn turned_operand_is_tested_on_its_own_axes() {
-    let beam = "(union (box :size [4 0.1 0.1]) (sphere :radius 0.2) (sphere :radius 0.21) (sphere :radius 0.22) (sphere :radius 0.23) (sphere :radius 0.24))";
+    let beam = "(union (box :size [4 0.1 0.1]) (sphere :radius 0.2) (sphere :radius 0.21) (sphere :radius 0.22) (sphere :radius 0.24))";
     let p = encode(&format!(
         "(defn myshape [] (union (box) (rotate [0 0 0.7853982] {beam})))"
     ))
     .unwrap();
-    let turn = p.ops.iter().position(|op| op[0] == ROTATE).unwrap();
+    let turn = p.ops.iter().position(|op| op[0] & 63 == MOVE).unwrap();
     // First the box around the turned beam, on the union's axes. Then, past
-    // the ROTATE, the beam's own box. Both pass the whole beam.
-    for (at, half) in [
-        (turn - 3, [1.4495689, 1.4495689, 0.24]),
-        (turn + 1, [2.0, 0.24, 0.24]),
-    ] {
-        assert_eq!(p.ops[at][0], SKIP, "{}", p.listing());
-        assert!(near(numbers(&p.ops[at + 2]), half));
-        assert_eq!(at + 3 + p.ops[at][1] as usize, p.ops.len());
-    }
+    // the turn, the beam's own box. Both pass the whole beam.
+    let [first, second] = boxes(&p)[..] else {
+        panic!("{}", p.listing());
+    };
+    assert_eq!(skips(&p), [turn - 2, turn + 2]);
+    assert!(near(first.1, [1.4495689, 1.4495689, 0.24]));
+    assert!(near(second.1, [2.0, 0.24, 0.24]));
+    assert_eq!([first.2, second.2], [p.ops.len(); 2]);
 }
 
 #[test]
@@ -463,19 +559,18 @@ fn long_unions_and_cutters_are_tested_in_groups() {
     assert!(p.positions <= 2 && p.distances <= 4, "{p}");
     // Cutters count where they reach deeper than the surface is away, and a
     // smooth union reaches farther by the width of its blend.
-    let [sign, margin] = [2, 3];
     let p = source(&format!("(difference (box :size 9) {row})"));
     assert!(skips(&p)
         .iter()
-        .all(|at| p.ops[*at][sign] == (-1f32).to_bits()));
+        .all(|at| Word(p.ops[*at][0]).number() == SKIP_CUT));
     let p = source(&format!("(smooth-union 0.25 (box :size 9) {row})"));
     assert!(skips(&p)
         .iter()
-        .any(|at| p.ops[*at][margin] == 0.25f32.to_bits()));
+        .any(|at| p.ops[*at][1] == 0.25f32.to_bits()));
     // An operand of an intersection counts however far away it is.
     let p = source(&format!("(intersection (box :size 9) (union {row}) (box))"));
-    let first = p.ops.iter().position(|op| op[0] == SKIP).unwrap();
-    assert!(p.ops[..first].iter().any(|op| op[0] == BOX));
+    let first = skips(&p)[0];
+    assert!(p.ops[..first].iter().any(|op| op[0] & 63 == BOX));
 }
 
 #[test]
@@ -577,9 +672,10 @@ fn paint_marks_a_solid_with_a_material_slot() {
     )
     .unwrap();
     // The interpreter gets the number of the slot: 2 for the second material.
-    assert_eq!(p.ops[p.ops.len() - 2], [PAINT, 2f32.to_bits(), 0, 0]);
-    assert!(p.listing().to_string().contains("PAINT 2"));
-    // A region is measured before the PAINT, and never while a ray looks for
+    let made = steps(&p);
+    assert_eq!(made[made.len() - 2], [PAINT, 2, 0, 0]);
+    assert!(p.listing().to_string().contains("material 2, union"));
+    // A region is measured before the paint, and never while a ray looks for
     // the surface.
     let shape = "(union (box) (translate [3 0 0] (sphere)))";
     let region = "(union (for [i (range 9)] (translate [i 0 0] (box :size 0.5))))";
@@ -590,8 +686,10 @@ fn paint_marks_a_solid_with_a_material_slot() {
     let start = painted.ops.iter().position(|op| op[0] == REGION).unwrap();
     assert_eq!(painted.ops[start][2], 0.25f32.to_bits());
     let end = start + painted.ops[start][1] as usize;
-    let one = 1f32.to_bits();
-    assert_eq!(painted.ops[end], [PAINT, 0, 0.25f32.to_bits(), one]);
+    assert_eq!(
+        painted.ops[end],
+        [NOTHING | 1 << 6, 0.25f32.to_bits(), 1, 0]
+    );
     assert!(painted.fades() && painted.listing().to_string().contains("REGION in the next"));
     let places: Vec<_> = (0..50).map(|i| [i as f32 * 0.1, 0.4, 0.7]).collect();
     let plain = body(shape).unwrap();
@@ -650,13 +748,14 @@ fn paint_marks_a_solid_with_a_material_slot() {
     let p = p.unwrap();
     assert_eq!(p.span, [[0.5, -0.5, -0.5], [1.5, 0.5, 0.5]]);
     // A material that equals one in use shares its slot, the default too.
-    assert_eq!(p.ops[p.ops.len() - 2], [PAINT, 0, 0, 0]);
+    let made = steps(&p);
+    assert_eq!(made[made.len() - 2], [PAINT, 0, 0, 0]);
     let p = encode(
         "(defn tile [x] (paint (material :color [1 0 0]) (translate [x 0 0] (box))))
          (defn myshape [] (union (for [x (range 8)] (tile x))))",
     );
     assert_eq!(p.unwrap().materials.len(), 2);
-    let four = "(union (for [i (range 256)] (paint (material :roughness (/ i 600)) (box))))";
+    let four = "(union (for [i (range 4095)] (paint (material :roughness (/ i 9600)) (box))))";
     for (body, why) in [
         ("(paint 1 (box))", "not a slot number"),
         ("(paint [1 0 0] (box))", "needs a material"),
@@ -682,6 +781,14 @@ fn paint_marks_a_solid_with_a_material_slot() {
             "mapping is for a texture",
         ),
         (
+            "(paint (material :offset [0.5 0.5]) (box))",
+            "offset is for a texture",
+        ),
+        (
+            "(paint (material :color \"a.png\" :offset 0.5) (box))",
+            "offset needs [x y]",
+        ),
+        (
             "(paint (material :metallic -1) (box))",
             "metallic goes from 0 to 1",
         ),
@@ -703,7 +810,7 @@ fn paint_marks_a_solid_with_a_material_slot() {
             "(paint (material :color \"missing.png\") (box))",
             "cannot read the texture",
         ),
-        (four, "255 materials besides the default"),
+        (four, "4094 materials besides the default"),
         ("(paint (material :scale 0) (box))", "scale"),
     ] {
         let err = encode(&format!("(defn myshape [] {body})")).unwrap_err();
@@ -720,7 +827,7 @@ fn array_repeats_a_shape_along_a_step() {
     assert_eq!(p.span, [[-0.5, -0.5, -0.5], [6.5, 0.5, 0.5]]);
     // The shape is there twice, whatever the count.
     let listing = p.listing().to_string();
-    assert_eq!(listing.matches("BOX_HALF_EXTENTS").count(), 2);
+    assert_eq!(listing.matches("BOX").count(), 2);
     assert!(listing.contains("ARRAY 4 copies, the nearest"));
     assert!(listing.contains("ARRAY 4 copies, the second nearest"));
     let far = encode("(defn myshape [] (array 1000000 [0 3 0] (box :size 1)))").unwrap();
@@ -730,7 +837,7 @@ fn array_repeats_a_shape_along_a_step() {
     assert_eq!(p.span[1][0], 2.5);
     // One copy is the shape itself.
     let one = encode("(defn myshape [] (array :count 1 :axis [2 0 0] (box :size 1)))").unwrap();
-    assert_eq!(one.ops.len(), 2);
+    assert_eq!(one.ops.len(), 1);
     // A shape off its origin is as wide as it is, not as far as it reaches.
     encode("(defn myshape [] (array 3 [1 0 0] (translate [5 0 0] (box :size 1))))").unwrap();
     // Profiles repeat too, and arrays nest into grids.
@@ -772,6 +879,23 @@ fn a_string_for_a_color_is_the_path_of_an_image() {
 }
 
 #[test]
+fn many_materials_can_show_parts_of_one_image() {
+    let folder = std::env::temp_dir().join(format!("slime-atlas-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    crate::png::write(&folder.join("atlas.png"), 1, 1, &[9; 3]).unwrap();
+    // More than there can be images.
+    let source = "(defn myshape [] (union (for [i (range 300)]
+        (translate [(* i 2) 0 0] (paint (material :color \"atlas.png\" :offset [(/ i 300) 0.5]) (box))))))";
+    let p = encode_with(source, "myshape", &[], &folder);
+    std::fs::remove_dir_all(&folder).unwrap();
+    let p = p.unwrap();
+    assert_eq!(p.materials.len(), 301);
+    assert_eq!(p.materials[151].offset, [0.5, 0.5]);
+    assert_eq!(crate::texture::layers(&p.images).0.len(), 1);
+    assert!(p.to_string().contains("offset 0.5 0.5"));
+}
+
+#[test]
 fn if_and_comparisons_choose_during_construction() {
     let size = |expr: &str| {
         let p = body(&format!("(box :size {expr})")).map_err(|e| panic!("{expr}: {e}"));
@@ -801,7 +925,7 @@ fn if_and_comparisons_choose_during_construction() {
     }
     // Without an else, nothing is added to a list of shapes.
     let p = body("(union (for [i (range 9)] (if (= (mod i 2) 0) (translate [i 0 0] (box)))))");
-    assert_eq!(p.unwrap().ops.iter().filter(|op| op[0] == BOX).count(), 5);
+    assert_eq!(count(&p.unwrap(), BOX), 5);
     // A function can call itself, as long as that ends.
     let tower = |n: i32| {
         encode(&format!(
@@ -809,13 +933,7 @@ fn if_and_comparisons_choose_during_construction() {
              (defn myshape [] (tower {n}))"
         ))
     };
-    let boxes = tower(5)
-        .unwrap()
-        .ops
-        .iter()
-        .filter(|op| op[0] == BOX)
-        .count();
-    assert_eq!(boxes, 5);
+    assert_eq!(count(&tower(5).unwrap(), BOX), 5);
     assert!(tower(1000).is_err());
     for wrong in [
         "(if)",
@@ -834,7 +952,7 @@ fn random_numbers_follow_from_their_seed() {
         let p = body(&format!(
             "(union (for [i (range 500)] (translate [{expr} 0 0] (box))))"
         ));
-        let ops = p.unwrap().ops;
+        let ops = steps(&p.unwrap());
         let moves = ops.iter().filter(|op| op[0] == TRANSLATE);
         moves.map(|op| f32::from_bits(op[1])).collect::<Vec<_>>()
     };
@@ -892,7 +1010,7 @@ fn a_list_of_shapes_is_their_union() {
         body(&format!("(union {row})")).unwrap().ops
     );
     let cut = body(&format!("(difference {row} (sphere :r 0.2))")).unwrap();
-    assert_eq!(cut.ops.iter().filter(|op| op[0] == DIFFERENCE).count(), 1);
+    assert_eq!(count(&cut, DIFFERENCE), 1);
     assert!(body("(paint (material) [])")
         .unwrap_err()
         .contains("no shapes"));
@@ -1024,7 +1142,7 @@ fn new_primitives_have_tight_boxes() {
 fn rings_and_mirrors_fold_when_the_copies_stay_apart() {
     let spheres = |expr: &str| {
         let p = body(expr).unwrap_or_else(|e| panic!("{expr}: {e}"));
-        p.ops.iter().filter(|op| op[0] == SPHERE).count()
+        count(&p, SPHERE)
     };
     // Two evaluations for any number of copies that stay in their slices.
     assert_eq!(spheres("(ring 6 (translate [2 0 0] (sphere :r 0.5)))"), 2);
@@ -1072,7 +1190,7 @@ fn rings_and_mirrors_fold_when_the_copies_stay_apart() {
 fn a_sweep_carries_its_profile_around_corners() {
     let sides = |points: &str| {
         let p = body(&format!("(sweep {points} (rectangle :size [0.4 0.2]))"));
-        let ops = p.unwrap().ops;
+        let ops = steps(&p.unwrap());
         let sides = ops.iter().filter(|op| op[0] == SIDE);
         sides.map(numbers).collect::<Vec<_>>()
     };
@@ -1153,7 +1271,8 @@ fn path_points(path: &str) -> Vec<[f32; 2]> {
 /// The corners of a path as an outline has them, with how each piece bends.
 fn path_knots(path: &str) -> Vec<[f32; 3]> {
     let p = body(&format!("(extrude 1 (stroke {path}))")).unwrap_or_else(|e| panic!("{path}: {e}"));
-    let points = p.ops.iter().filter(|op| op[0] == VERTEX);
+    let made = steps(&p);
+    let points = made.iter().filter(|op| op[0] == VERTEX);
     points.map(numbers).collect()
 }
 
@@ -1214,8 +1333,7 @@ fn outlines_keep_the_arcs_of_a_path() {
     assert!((before - 4f32.atan2(1.0)).abs() < 2e-3);
     // The start of a closed outline is not there twice.
     let half = body("(extrude 1 (polygon (path [-1 0] (arc [1 0] :r 1) (line [-1 0]))))").unwrap();
-    let corners: Vec<_> = half
-        .ops
+    let corners: Vec<_> = steps(&half)
         .iter()
         .filter(|op| op[0] == VERTEX)
         .map(numbers)
@@ -1433,7 +1551,7 @@ fn a_program_splits_into_objects() {
 #[test]
 fn populate_stands_copies_along_a_path() {
     let moves = |expr: &str| {
-        let ops = body(expr).unwrap_or_else(|e| panic!("{expr}: {e}")).ops;
+        let ops = steps(&body(expr).unwrap_or_else(|e| panic!("{expr}: {e}")));
         let moves = ops.iter().filter(|op| op[0] == TRANSLATE);
         moves.map(numbers).collect::<Vec<_>>()
     };
@@ -1455,7 +1573,7 @@ fn populate_stands_copies_along_a_path() {
         let p = body(&format!(
             "(populate :count 50 (sphere :r {r}) [[0 0 0] [49 0 0]])"
         ));
-        p.unwrap().ops.iter().filter(|op| op[0] == SPHERE).count()
+        count(&p.unwrap(), SPHERE)
     };
     assert_eq!((row(0.4), row(0.6)), (2, 50));
 }
@@ -1569,7 +1687,8 @@ fn saved_parameters_are_the_new_defaults_and_nothing_else_changes() {
 fn scattered_copies_are_next_to_their_neighbours_in_the_program() {
     let scatter = "(scatter :count 400 (sphere :r 0.1) (box :size [20 0.1 20]))";
     let program = encode(&format!("(defn myshape [] {scatter})")).unwrap();
-    let moves = program.ops.iter().filter(|op| op[0] == TRANSLATE);
+    let made = steps(&program);
+    let moves = made.iter().filter(|op| op[0] == TRANSLATE);
     let at: Vec<_> = moves
         .map(|op| [1, 2, 3].map(|i| f32::from_bits(op[i])))
         .collect();
@@ -1704,16 +1823,15 @@ fn displace_reads_its_image_where_the_shape_is_sampled() {
         let source = format!("(defn myshape [] {body})");
         encode_with(&source, "myshape", &[], &folder)
     };
-    let codes = |program: &Program| program.ops.iter().map(|op| op[0]).collect::<Vec<_>>();
     let ground = "(translate [0 -1 0] (box :size [8 2 8]))";
     let hill = format!("(displace \"a.png\" :height 3 :scale 8 {ground})");
 
     let program = of(&hill).unwrap();
-    let moved = [PUSH_POSITION, TRANSLATE, BOX, POP_POSITION, DISPLACE, UNION];
-    assert_eq!(codes(&program), moved);
+    // The box is moved by itself, so the sample is still where it was.
+    assert_eq!(program.ops[0][0], BOX | 1 << 22);
     assert_eq!(
-        program.ops[4],
-        [DISPLACE, 0, 3f32.to_bits(), 8f32.to_bits()]
+        program.ops[2],
+        [DISPLACE | 1 << 18, 0, 3f32.to_bits(), 8f32.to_bits()]
     );
     // The box grows by the height.
     assert_eq!(program.span, [[-7.0, -5.0, -7.0], [7.0, 3.0, 7.0]]);
@@ -1729,9 +1847,10 @@ fn displace_reads_its_image_where_the_shape_is_sampled() {
         "(scale 2 (offset 0.1 (smooth-union 1 {hill} (sphere))))"
     ));
     let program = program.unwrap();
-    let displace = program.ops.iter().find(|op| op[0] == DISPLACE).unwrap();
+    let made = steps(&program);
+    let displace = made.iter().find(|op| op[0] == DISPLACE).unwrap();
     assert_eq!(displace[1], RAW);
-    let calms: Vec<_> = program.ops.iter().filter(|op| op[0] == CALM).collect();
+    let calms: Vec<_> = made.iter().filter(|op| op[0] == CALM).collect();
     assert_eq!(calms, [&instruction(CALM, &[3.0, 1.0])]);
 
     for (body, why) in [
