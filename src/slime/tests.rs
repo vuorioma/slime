@@ -434,7 +434,7 @@ fn sample_matches_gpu_layout() {
     let ops = encode("(defn myshape [(rotation 1)] (rotate [0 rotation 0] (box)))")
         .unwrap()
         .ops;
-    // The first example of INSTRUCTION.md is this one, turned otherwise.
+    // The first example of INSTRUCT.md is this one, turned otherwise.
     let half = 0.65f32.to_bits();
     let (sin, cos) = 0.5f32.sin_cos();
     assert_eq!(ops[0], [0x00840001, half, half, half]);
@@ -537,6 +537,8 @@ fn hard_unions_skip_fixed_operands() {
     assert!(far(&p, [0.35, 0.3, 0.2]));
     assert!(near(p.bound.unwrap().half, [2.85, 0.3, 0.2]));
     // The whole model, the outer union and its two parts, by nesting level.
+    assert!(p.outlines.is_empty());
+    p.outline().unwrap();
     assert_eq!(p.outlines.len(), 4);
     assert_eq!(
         p.outlines.iter().map(|o| o[0][3]).collect::<Vec<_>>(),
@@ -615,10 +617,11 @@ fn long_unions_and_cutters_are_tested_in_groups() {
 fn boxes_come_level_by_level() {
     // The first part is nested deeper than the second.
     let deep = "(union (sphere) (translate [3 0 0] (union (box) (sphere))))";
-    let p = encode(&format!(
+    let mut p = encode(&format!(
         "(defn myshape [] (union {deep} (translate [9 0 0] (union (box) (sphere)))))"
     ))
     .unwrap();
+    p.outline().unwrap();
     let levels: Vec<_> = p.outlines.iter().map(|o| o[0][3]).collect();
     assert!(levels.is_sorted(), "{levels:?}");
     assert_eq!(p.boxes_to(p.deepest()), p.outlines.len());
@@ -626,13 +629,14 @@ fn boxes_come_level_by_level() {
 
 #[test]
 fn whole_model_rotation_turns_the_bound() {
-    let p = encode("(defn myshape [(a 0.3)] (rotate [0 a 0] (box :size [1 2 3])))").unwrap();
+    let mut p = encode("(defn myshape [(a 0.3)] (rotate [0 a 0] (box :size [1 2 3])))").unwrap();
     let bound = p.bound.unwrap();
     assert!(near(bound.half, [0.5, 1.0, 1.5]));
     let frame = p.frame(8, 8);
     assert_eq!(frame[3], [0.0, 0.3, 0.0, 0.0]);
     assert_eq!(frame[1][3], 1.0);
     // The outline's first half axis is the box's x axis, turned by 0.3.
+    p.outline().unwrap();
     let x = p.outlines[0][1];
     assert!(near(
         [x[0], x[1], x[2]],
@@ -826,6 +830,11 @@ fn paint_marks_a_solid_with_a_material_slot() {
             "(paint (material :color \"a.png\" :offset 0.5) (box))",
             "offset needs [x y]",
         ),
+        ("(paint (material :orm 1) (box))", "orm needs the path"),
+        (
+            "(paint (material :reflections 0.5) (box))",
+            "reflections is 1 for on",
+        ),
         (
             "(paint (material :metallic -1) (box))",
             "metallic goes from 0 to 1",
@@ -844,10 +853,6 @@ fn paint_marks_a_solid_with_a_material_slot() {
             "duplicate argument :color",
         ),
         ("(paint (material [1 0 0]) (box))", "too many positional"),
-        (
-            "(paint (material :color \"missing.png\") (box))",
-            "cannot read the texture",
-        ),
         (four, "4094 materials besides the default"),
         ("(paint (material :scale 0) (box))", "scale"),
     ] {
@@ -914,6 +919,47 @@ fn a_string_for_a_color_is_the_path_of_an_image() {
     assert_eq!((image.width, image.height), (2, 1));
     assert_eq!(image.rgba, [255, 0, 0, 255, 0, 0, 255, 255]);
     assert!(p.to_string().contains("texture images/stripes.png, 2 x 1"));
+}
+
+#[test]
+fn only_a_flagged_material_reflects() {
+    let on = |flag: &str| {
+        let p = body(&format!("(paint (material :roughness 0 {flag}) (box))")).unwrap();
+        p.materials[1].reflections
+    };
+    assert!(on(":reflections 1") && on(":reflections (< 1 2)"));
+    assert!(!on("") && !on(":reflections 0"));
+}
+
+#[test]
+fn what_is_not_there_is_green() {
+    let source = "(defn myshape [] (union
+        (paint (material :color \"no.png\" :scale 3) (box))
+        (translate [2 0 0] (paint (material :color \"no.png\" :orm \"none.png\") (box)))))";
+    let p = encode_with(source, "myshape", &[], &std::env::temp_dir()).unwrap();
+    assert_eq!(p.missing, ["no.png", "none.png"]);
+    let green = |m: &Material| matches!(m.color, Color::Rgb([r, g, b]) if g > 0.9 && r + b < 0.2);
+    assert!(p.materials[1..].iter().all(green));
+    assert!(p.images.iter().chain(&p.maps).all(Option::is_none));
+    assert!(p.to_string().contains("missing    no.png"));
+}
+
+#[test]
+fn an_orm_map_makes_the_numbers_factors() {
+    let folder = std::env::temp_dir().join(format!("slime-orm-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    crate::png::write(&folder.join("orm.png"), 1, 1, &[255, 128, 0]).unwrap();
+    let source = "(defn myshape [] (union
+        (paint (material :orm \"orm.png\" :offset [0.5 0.5]) (box))
+        (translate [2 0 0] (paint (material :roughness 0.5 :metallic 0 :orm \"orm.png\") (box)))))";
+    let p = encode_with(source, "myshape", &[], &folder);
+    std::fs::remove_dir_all(&folder).unwrap();
+    let p = p.unwrap();
+    let numbers = |i: usize| (p.materials[i].roughness, p.materials[i].metallic);
+    assert_eq!((numbers(1), numbers(2)), ((1.0, 1.0), (0.5, 0.0)));
+    assert_eq!(p.layers().0.len(), 1);
+    assert_eq!(p.layers().1, [None, None, None, None, Some(0), Some(0)]);
+    assert!(p.to_string().contains("orm orm.png"));
 }
 
 #[test]
@@ -1526,6 +1572,16 @@ fn new_operations_have_boxes_and_errors() {
             [0.5, 1.5, 1.],
         ),
         (
+            "(align [0 1 0] (box :size [4 2 4]) (translate [1 -7 0] (box :size 1)))",
+            [0.5, 1., -0.5],
+            [1.5, 2., 0.5],
+        ),
+        (
+            "(align [-2 0 0] (sphere :r 1) (box :size [2 1 1]))",
+            [-3., -0.5, -0.5],
+            [-1., 0.5, 0.5],
+        ),
+        (
             "(populate :count 5 (box :size 1) [[0 0 0] [0 0 8]])",
             [-0.5, -0.5, -0.5],
             [0.5, 0.5, 8.5],
@@ -1543,6 +1599,13 @@ fn new_operations_have_boxes_and_errors() {
         ("(elongate [1 0] (box))", "3 vector components"),
         ("(extrude 1 :taper -1 (circle))", "negative"),
         ("(extrude 1 (look-at [1 0 0] (circle)))", "needs a solid"),
+        ("(align [1 1 0] (box) (box))", "one axis"),
+        ("(align [0 0 0] (box) (box))", "one axis"),
+        (
+            "(extrude 1 (align [1 0 0] (circle) (circle)))",
+            "two solids",
+        ),
+        ("(align [1 0 0] (box))", "missing argument shape"),
         (
             "(populate (box) [[0 0 0] [1 0 0]])",
             "either :count or :spacing",
@@ -1564,26 +1627,6 @@ fn new_operations_have_boxes_and_errors() {
     for expr in ["(elongate [0 0 0] (box))", "(look-at [0 0 -1] (box))"] {
         assert_eq!(body(expr).unwrap().ops, plain, "{expr}");
     }
-}
-
-#[test]
-fn a_program_splits_into_objects() {
-    let count = |expr: &str| body(expr).unwrap().objects.len();
-    assert_eq!(count("(box)"), 0);
-    assert_eq!(count("(union (box) (sphere) (torus))"), 3);
-    // Through paint and moves, but only the outermost union.
-    let nested = "(translate [1 0 0] (paint (material) (union (box) (union (sphere) (torus)))))";
-    assert_eq!(count(nested), 2);
-    // A region paints each of them where it stands, but not a row.
-    let region = "(paint (material) :region (box :size 9)";
-    assert_eq!(count(&format!("{region} (union (box) (sphere)))")), 2);
-    let row = format!("{region} (array :count 5 :axis [2 0 0] (sphere)))");
-    let row = body(&row).unwrap();
-    assert!(row.objects.iter().all(|object| object.rows.is_empty()));
-    // An array is one object with a row.
-    let row = body("(array :count 5 :axis [2 0 0] (sphere))").unwrap();
-    assert_eq!(row.objects.len(), 1);
-    assert_eq!(row.objects[0].rows, [(5, [2., 0., 0.])]);
 }
 
 #[test]
@@ -2033,13 +2076,115 @@ fn tags_do_not_change_the_program() {
     let source = "(defn post [] (cylinder :r 0.2 :h 2))
         (defn fence [n] (for [i (range n)] (translate [i 0 0] (post))))
         (defn myshape [] (union (fence 20) (rotate [0 1 0] (fence 20)) (ring 6 (translate [30 0 0] (post)))))";
-    let forms = syntax::parse(source).unwrap();
     let all = boxes::Wanted::new("").unwrap();
     let build = |wanted| {
-        let model = eval::construct(&forms, "myshape", &[], Path::new(""), wanted).unwrap();
+        let mut memory = Memory::new(source, Path::new("")).unwrap();
+        let model = eval::construct(&mut memory, "myshape", &[], wanted).unwrap();
         (model.0.tagged, model.0.program().unwrap())
     };
     let (plain, tagged) = (build(None), build(Some(&all)));
     assert_eq!((plain.0, tagged.0), (false, true));
     assert_eq!(plain.1, tagged.1);
+}
+
+/// The records without their material numbers, and those materials.
+fn painted(p: &Program) -> (Vec<Instruction>, Vec<Material>) {
+    let (mut ops, mut materials) = (p.ops.clone(), Vec::new());
+    for (at, op) in instructions(&p.ops) {
+        if let Some(slot) = Word(op[0]).material() {
+            ops[at][0] &= !(0xfff << 6);
+            materials.push(p.materials[slot as usize].clone());
+        }
+    }
+    (ops, materials)
+}
+
+/// Moves each parameter there and back, and compares with a program that is
+/// built from nothing.
+fn same_as_anew(source: &str, entry: &str, folder: &Path) {
+    let mut p = encode_with(source, entry, &[], folder).unwrap();
+    for i in 0..p.params.len() {
+        let usual = p.params[i].value;
+        for value in [usual * 1.1 + 0.01, usual * 0.9, usual] {
+            p.params[i].value = value;
+            let quick = p.refresh();
+            // On another thread, so that the memory of this one stays.
+            let anew = std::thread::scope(|threads| {
+                let build = || encode_with(source, entry, &p.params, folder);
+                threads.spawn(build).join().unwrap()
+            });
+            let Ok(anew) = anew else {
+                assert_eq!(quick.err(), anew.err());
+                continue;
+            };
+            quick.unwrap();
+            assert!(
+                painted(&p) == painted(&anew),
+                "{entry} {}",
+                p.params[i].name
+            );
+            assert_eq!(p.span, anew.span);
+            assert_eq!(p.missing, anew.missing);
+            assert_eq!(format!("{:?}", p.cards), format!("{:?}", anew.cards));
+        }
+    }
+}
+
+#[test]
+fn a_quick_refresh_gives_what_building_anew_does() {
+    let source = "(def red (material :color [1 0 0]))
+        (def ball (sphere :r 0.4))
+        (defn post [h m] (paint m (cylinder :r 0.1 :h h)))
+        (defn on [m] (translate [0 2 0] (paint m ball)))
+        (defn field [n] (scatter :count n (union (post 0.3 red) (card \"no.png\")) (box :size [9 1 9])))
+        (defn myshape [(h 1) (tint 0.5) (which 1)] (union
+            (for [i (range 4)] (translate [i 0 0] (post (+ h i) red)))
+            (on (material :color [tint 0 1]))
+            (if (< which 1) (on (material :color \"gone.png\")) (on red))
+            (field 5)
+            (translate [0 9 0] (field (floor (* 9 h))))))";
+    same_as_anew(source, "myshape", Path::new(""));
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+    for file in std::fs::read_dir(&folder).unwrap() {
+        let path = file.unwrap().path();
+        if path.extension().is_some_and(|e| e == "slime") {
+            let source = std::fs::read_to_string(&path).unwrap();
+            let name = path
+                .file_stem()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .replace('_', "-");
+            let entry = if source.contains(&format!("(defn {name} ")) {
+                &name
+            } else {
+                "myshape"
+            };
+            same_as_anew(&source, entry, &folder);
+        }
+    }
+}
+
+#[test]
+fn a_refresh_only_makes_what_changed_and_forgets_in_the_end() {
+    let source = "(defn wall [n] (for [i (range n)] (translate [i 0 0] (box))))
+        (defn myshape [(a 1)] (union (wall 4000) (translate [0 a 0] (sphere))))";
+    let mut p = encode(source).unwrap();
+    let made = || MEMORY.with_borrow(|m| m.as_ref().unwrap().made.clone());
+    let first = made()[0].1;
+    p.params[0].value = 2.0;
+    p.refresh().unwrap();
+    assert!(made()[1].1 * 8 < first, "{:?}", made());
+    // A model that changes as a whole does not pile up.
+    let source = "(defn wall [n a] (for [i (range n)] (translate [i a 0] (box))))
+        (defn myshape [(a 1)] (union (wall 4000 a) (wall 4000 (+ a 2)) (wall 4000 (+ a 4))))";
+    let mut p = encode(source).unwrap();
+    for i in 0..60 {
+        p.params[0].value = 2.0 + i as f32;
+        p.refresh().unwrap();
+    }
+    let made = made();
+    assert!(made.len() < 40, "{}", made.len());
+    let known = MEMORY.with_borrow(|m| m.as_ref().unwrap().known.len());
+    assert!(known <= 3 * made.len() + 3, "{known}");
 }

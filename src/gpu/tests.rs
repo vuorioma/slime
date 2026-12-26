@@ -22,17 +22,16 @@ fn validate_shader() {
         super::shader(displaced).to_owned(),
         super::shader(tapered).to_owned(),
         super::shader(both).to_owned(),
-        tracer(both, true, true).to_owned(),
-        tracer(plain, true, false).to_owned(),
-        tracer(displaced, true, false).to_owned(),
-        tracer(plain, false, true).to_owned(),
-        tracer(both, true, true).to_owned(),
+        tracer(both, true, true, true).to_owned(),
+        tracer(plain, false, false, true).to_owned(),
+        tracer(plain, false, true, true).to_owned(),
+        tracer(plain, true, false, false).to_owned(),
+        tracer(displaced, true, false, false).to_owned(),
+        tracer(plain, false, true, false).to_owned(),
+        tracer(both, true, true, false).to_owned(),
         with(cards::CARDS),
         with(boxes::BOXES),
         mesh_shader(),
-        shadow::shader(plain),
-        shadow::shader(displaced),
-        shadow::shader(tapered),
         sky::shiny_shader(),
         sky::matte_shader(),
     ] {
@@ -1312,16 +1311,36 @@ fn slower_pictures_get_smaller_tiles() {
     }
     assert!(sides.is_sorted() && sides[0] == 8, "{sides:?}");
     assert_eq!(picture.side, LARGEST_TILE);
-    // A slow one makes them smaller. They stay so small that no tile as
-    // dense as that one comes near the timeout.
+    // A slow one makes them smaller, and they stay so for the next few. When
+    // those are fast, it was a stall, and the tiles grow again.
     let slow = [0, 0, 64, 64];
     picture.took(slow, ms(1600));
-    assert_eq!(picture.side, 10);
+    assert_eq!(picture.side, 20);
+    for _ in 0..3 {
+        let tile = picture.next().unwrap();
+        picture.took(tile, Duration::from_micros(10));
+    }
+    assert!(picture.side <= 100, "{}", picture.side);
     for _ in 0..100 {
         let tile = picture.next().unwrap();
         picture.took(tile, Duration::from_micros(10));
     }
-    assert_eq!(picture.side, 32);
+    assert_eq!(picture.side, LARGEST_TILE);
+    // A few pixels take as long as many, so slow small tiles still grow.
+    let mut picture = Refining::new(8192, 8192, None);
+    for _ in 0..40 {
+        let tile = picture.next().unwrap();
+        picture.took(tile, ms(20));
+    }
+    assert_eq!(picture.side, 181);
+    // One stall of the GPU does not keep the rest tiny.
+    let mut picture = Refining::new(1920, 1080, None);
+    let mut count = 0;
+    while let Some(tile) = picture.next() {
+        count += 1;
+        picture.took(tile, ms(if count == 3 { 700 } else { 20 }));
+    }
+    assert!(count < 200, "{count}");
     // Every pixel is traced once, however the tiles are cut.
     let mut picture = Refining::new(300, 200, None);
     let mut pixels = 0;

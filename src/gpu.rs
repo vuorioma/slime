@@ -1,12 +1,10 @@
 use boxes::Boxes;
 use cards::{Cards, Shows};
-pub use shadow::Shadows;
-use shadow::{Making, Shadow, Suns};
 
 use crate::atlas::Atlas;
 use crate::heights::HeightMap;
 use crate::mesh::{Grid, Mesh};
-use crate::skin::{Grade, Skin};
+use crate::skin::Skin;
 use crate::slime::{Color, Frame, Program};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -61,22 +59,22 @@ fn without(shader: &str, marks: &[&str]) -> String {
 
 /// What draws the mesh: the tracer and SOLID.
 fn mesh_shader() -> String {
-    format!("{}\n{SOLID}", tracer(Extras::default(), false, true))
+    format!("{}\n{SOLID}", tracer(Extras::default(), false, true, true))
 }
 
 /// The tracer and both forms of the interpreter: distance_at, which only
 /// measures, and surface_at, which also finds the texture coordinates.
 pub fn shader(extras: Extras) -> &'static str {
-    tracer(extras, false, false)
+    tracer(extras, false, false, false)
 }
 
 /// The same for a model that also has cards, if `carded` says so, or a
-/// material with a triplanar image. Only the tracer's own fs differs, and
+/// material with a triplanar image or with an ORM map. Only the tracer's own fs differs, and
 /// material_at, which the mesh uses too.
-fn tracer(extras: Extras, carded: bool, triplanar: bool) -> &'static str {
+fn tracer(extras: Extras, carded: bool, triplanar: bool, orm: bool) -> &'static str {
     static SHADERS: [std::sync::OnceLock<String>; TRACERS] =
         [const { std::sync::OnceLock::new() }; TRACERS];
-    SHADERS[which_tracer(extras, carded, triplanar)].get_or_init(|| {
+    SHADERS[which_tracer(extras, carded, triplanar, orm)].get_or_init(|| {
         let trace = if carded {
             TRACE.to_owned()
         } else {
@@ -85,7 +83,12 @@ fn tracer(extras: Extras, carded: bool, triplanar: bool) -> &'static str {
         let trace = if triplanar {
             trace
         } else {
-            without(&trace, &["// triplanar"])
+            without(&trace, &["// triplanar", "// orm triplanar"])
+        };
+        let trace = if orm {
+            trace
+        } else {
+            without(&trace, &["// orm", "// orm triplanar"])
         };
         let trace = without(&trace, &[extras.unused()]);
         let (interpreter, taper) = if extras.tapered {
@@ -97,7 +100,7 @@ fn tracer(extras: Extras, carded: bool, triplanar: bool) -> &'static str {
             (interpreter, DISPLACE)
         } else {
             let plain = without(&interpreter, &["// displace"]);
-            (plain, "const MOST_STEPS = 256;")
+            (plain, "const MOST_STEPS = 512;")
         };
         let measures = without(&interpreter, &["// uv", "// taper uv"]);
         let places = without(&interpreter, &["// distance"]);
@@ -107,9 +110,9 @@ fn tracer(extras: Extras, carded: bool, triplanar: bool) -> &'static str {
 }
 
 /// How many forms the tracer has, and the place of one among them.
-const TRACERS: usize = 4 * Extras::KINDS;
-fn which_tracer(extras: Extras, carded: bool, triplanar: bool) -> usize {
-    extras.index() + Extras::KINDS * (carded as usize + 2 * triplanar as usize)
+const TRACERS: usize = 8 * Extras::KINDS;
+fn which_tracer(extras: Extras, carded: bool, triplanar: bool, orm: bool) -> usize {
+    extras.index() + Extras::KINDS * (carded as usize + 2 * triplanar as usize + 4 * orm as usize)
 }
 
 /// Appended to the interpreter for its frame data and camera. Draws the
@@ -123,12 +126,8 @@ struct Vertex {
     // The numbers of up to four materials, then the weight of each.
     @location(3) paint0: vec4f,
     @location(4) paint1: vec4f,
-    // Where this copy of the mesh stands.
-    @location(5) offset: vec3f,
-    // Its place in the baked texture, in texels: within the block of the
-    // object, and where the block of this copy starts.
-    @location(6) place: vec2f,
-    @location(7) block: vec2f,
+    // Its place in the baked texture, in texels.
+    @location(5) place: vec2f,
 }
 struct Lit {
     @builtin(position) clip: vec4f,
@@ -143,8 +142,7 @@ struct Lit {
 @vertex
 fn vs_mesh(vertex: Vertex) -> Lit {
     let eye = frame.look_at.xyz + orbit(vec3f(0.0, 0.0, -frame.camera.z));
-    let position = vertex.position + vertex.offset;
-    let from_eye = position - eye;
+    let from_eye = vertex.position - eye;
     // Along the camera's right, up and forward.
     let seen = vec3f(
         dot(from_eye, orbit(vec3f(1.0, 0.0, 0.0))),
@@ -160,9 +158,9 @@ fn vs_mesh(vertex: Vertex) -> Lit {
         vertex.normal,
         vertex.uv,
         vertex.paint0,
-        position,
+        vertex.position,
         vertex.paint1,
-        vertex.place + vertex.block
+        vertex.place
     );
 }
 // How bright the light of the tracer makes a surface that faces this way.
@@ -178,24 +176,6 @@ fn shade(normal: vec3f) -> f32 {
 // How open the surface is, baked: 1 where all of the sky reaches it.
 @group(2) @binding(0) var openness: texture_2d<f32>;
 @group(2) @binding(1) var evenly: sampler;
-struct Grade {
-    contrast: f32,
-    saturation: f32,
-    brightness: f32,
-    occlusion: f32,
-}
-@group(2) @binding(2) var<uniform> grade: Grade;
-
-// The colour as an export writes it: Grade::colour in skin.rs.
-fn graded(colour: vec3f) -> vec3f {
-    if grade.contrast == 1.0 && grade.saturation == 1.0 && grade.brightness == 1.0 { return colour; }
-    let c = clamp(colour, vec3f(0.0), vec3f(1.0));
-    let image = select(1.055 * pow(c, vec3f(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3f(0.0031308));
-    let changed = (image * grade.brightness - 0.5) * grade.contrast + 0.5;
-    let grey = dot(changed, vec3f(0.2126, 0.7152, 0.0722));
-    let out = clamp(grey + (changed - grey) * grade.saturation, vec3f(0.0), vec3f(1.0));
-    return select(pow((out + 0.055) / 1.055, vec3f(2.4)), out / 12.92, out <= vec3f(0.04045));
-}
 
 // The mesh in its materials, lit by the sky from all around, less
 // where something near covers it.
@@ -205,7 +185,7 @@ fn fs_mesh(lit: Lit) -> @location(0) vec4f {
     let to_eye = normalize(eye - lit.world);
     let normal = normalize(lit.normal);
     let material = material_at(Surface(vec3f(lit.uv, 0.0), 0.0, mat2x4f(lit.paint0, lit.paint1)), lit.world, normal);
-    let base = graded(material.colour.rgb);
+    let base = material.colour.rgb;
     let roughness = clamp(material.finish.x, 0.0, 1.0);
     let metal = clamp(material.finish.y, 0.0, 1.0);
 
@@ -216,16 +196,13 @@ fn fs_mesh(lit: Lit) -> @location(0) vec4f {
     let blur = roughness * f32(textureNumLevels(sky_shiny) - 1u);
     let shiny = textureSampleLevel(sky_shiny, sky_smoothly, sky_uv(reflect(-to_eye, normal)), blur).rgb;
     let matte = textureSampleLevel(sky_matte, sky_smoothly, sky_uv(normal), 0.0).rgb;
-    var open = textureSampleLevel(openness, evenly, lit.baked / vec2f(textureDimensions(openness)), 0.0).r;
-    if grade.occlusion != 1.0 { open = pow(max(open, 0.0001), grade.occlusion); }
+    let open = material.map.x * textureSampleLevel(openness, evenly, lit.baked / vec2f(textureDimensions(openness)), 0.0).r;
     // A sharp reflection comes from one direction, which something near only
     // covers when most directions are. Lagarde's estimate.
     let seen = clamp(pow(facing + open, exp2(-16.0 * roughness - 1.0)) - 1.0 + open, 0.0, 1.0);
     // What is reflected does not reach the matte part, and a metal has none.
     let below = matte * base * (1.0 - metal) * (1.0 - shown);
-    var own = material.emission.rgb;
-    if any(own > vec3f(0.0)) { own = graded(own); }
-    return vec4f(on_screen(seen * shiny * shown + open * below + own), 1.0);
+    return vec4f(on_screen(seen * shiny * shown + open * below + material.emission.rgb), 1.0);
 }
 // The edges of the wireframe, lit and without a material.
 @fragment
@@ -275,6 +252,114 @@ pub enum Overlay {
 impl Overlay {
     fn write(self, frame: &mut Frame) {
         frame[0][2] = self as u8 as f32;
+    }
+}
+
+/// How the SDF views shade the model, and whether the sky is behind it. The
+/// numbers say how strongly, up to MOST. With all of them 0 the look is plain.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Look {
+    /// Whether the sky is behind the model, or black.
+    pub sky: bool,
+    /// Light from the sky picture, by which way the surface faces.
+    pub ambient: f32,
+    /// A warm sun and cool shadows.
+    pub tint: f32,
+    /// Darker where something near keeps the light away.
+    pub contact_shadows: bool,
+    /// How dark they are.
+    pub darkness: f32,
+    /// One light that casts shadows, in place of the sun.
+    pub light: bool,
+    /// How strong it is, up to MOST.
+    pub strength: f32,
+    /// Where it stands, in degrees: around the Y axis from +Z toward +X, and
+    /// above the horizon.
+    pub azimuth: f32,
+    pub altitude: f32,
+    /// How wide it is, in degrees. At 0 its shadows are hard.
+    pub size: f32,
+    /// Nothing above this height casts a shadow. Infinite without a ceiling.
+    pub ceiling: f32,
+    /// The materials that ask for it reflect the model, not only the picture
+    /// around it.
+    pub reflections: bool,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self {
+            sky: false,
+            ambient: 0.0,
+            tint: 0.0,
+            contact_shadows: false,
+            darkness: 1.0,
+            light: false,
+            strength: 1.0,
+            // As the sun of the sky picture.
+            azimuth: -144.0,
+            altitude: 48.0,
+            size: 5.0,
+            ceiling: f32::INFINITY,
+            reflections: false,
+        }
+    }
+}
+
+impl Look {
+    /// What the window starts with. Pictures from the command line start plain.
+    pub fn for_window(program: &Program) -> Self {
+        Self {
+            sky: true,
+            ambient: 1.0,
+            tint: 0.3,
+            contact_shadows: true,
+            // Steep, so that shadows are short, and so are the rays to the light.
+            altitude: 65.0,
+            ceiling: Self::usual_ceiling(program.span, program.ops.len()),
+            ..Self::default()
+        }
+    }
+
+    /// In a wide and flat model of very many records, such as a furnished
+    /// hall, only the lowest quarter casts shadows. A roof would put all of it
+    /// in the shade, and rays that go up to it take several times as long.
+    fn usual_ceiling([low, high]: [[f32; 3]; 2], records: usize) -> f32 {
+        let [x, y, z] = [0, 1, 2].map(|i| high[i] - low[i]);
+        if records > 1_000_000 && x.min(z) > 4.0 * y {
+            low[1] + 0.25 * y
+        } else {
+            f32::INFINITY
+        }
+    }
+
+    pub const MOST: f32 = 3.0;
+    /// What azimuth, altitude and size can be.
+    pub const AZIMUTHS: std::ops::RangeInclusive<f32> = -180.0..=180.0;
+    pub const ALTITUDES: std::ops::RangeInclusive<f32> = 5.0..=90.0;
+    pub const SIZES: std::ops::RangeInclusive<f32> = 0.0..=40.0;
+
+    fn write(self, frame: &mut Frame) {
+        let contact = if self.contact_shadows {
+            self.darkness
+        } else {
+            0.0
+        };
+        frame[7] = [self.ambient, self.tint, contact, self.sky as u8 as f32];
+        if self.light {
+            let (across, up) = (
+                self.altitude.to_radians().cos(),
+                self.altitude.to_radians().sin(),
+            );
+            let (x, z) = self.azimuth.to_radians().sin_cos();
+            frame[9] = [x * across, up, z * across, self.strength];
+        }
+        frame[10] = [
+            (self.size / 2.0).to_radians().tan(),
+            self.light as u8 as f32,
+            self.ceiling.min(1e9),
+            self.reflections as u8 as f32,
+        ];
     }
 }
 
@@ -338,6 +423,15 @@ const TILES: Duration = Duration::from_millis(60);
 const SMALLEST_TILE: u32 = 8;
 const LARGEST_TILE: u32 = 256;
 
+/// How many pixels the GPU traces at once, at the least. It takes as long for
+/// fewer: a small tile lasts as long as its slowest ray.
+const AT_ONCE: u64 = 128 * 128;
+
+/// Seconds for a pixel of a picture or a tile that took `time`.
+fn each_pixel(time: Duration, pixels: u64) -> f64 {
+    time.as_secs_f64() / pixels.max(AT_ONCE) as f64
+}
+
 /// The side of a tile that should take `time` at `each` seconds a pixel.
 fn tile_side(time: Duration, each: f64) -> u32 {
     let side = (time.as_secs_f64() / each.max(1e-12)).sqrt();
@@ -384,7 +478,7 @@ struct Refining {
     left: Vec<Tile>,
     /// The longest side a tile may have. Larger ones are cut first.
     side: u32,
-    /// Seconds for a pixel where that took longest.
+    /// Seconds for a pixel where that took longest, less for every tile since.
     worst: f64,
     /// The time that all the tiles took so far.
     spent: Duration,
@@ -397,8 +491,7 @@ impl Refining {
         Self {
             left: tiles(width, height, LARGEST_TILE),
             side: each.map_or(SMALLEST_TILE, |each| tile_side(TILE_TIME, each)),
-            // Some tiles take ten times the average.
-            worst: each.map_or(0.0, |each| 10.0 * each),
+            worst: each.unwrap_or(0.0),
             spent: Duration::ZERO,
         }
     }
@@ -419,13 +512,19 @@ impl Refining {
     /// when it was slow, and up to twice as wide when it was fast.
     fn took(&mut self, [_, _, w, h]: Tile, time: Duration) {
         self.spent += time;
-        let each = time.as_secs_f64() / (w * h) as f64;
-        self.worst = self.worst.max(each);
+        let each = each_pixel(time, (w * h) as u64);
+        // Forgotten little by little: a tile is also slow when something else
+        // had the GPU meanwhile, and the rest must not stay tiny for that.
+        self.worst = each.max(0.9 * self.worst);
         let (side, fits) = (w.max(h), tile_side(TILE_TIME, each));
-        self.side = if fits < side {
+        self.side = if time > SLOWEST_TILE {
+            fits.min(side / 2).max(SMALLEST_TILE)
+        } else if fits < side {
             fits
-        } else {
+        } else if time < TILE_TIME {
             self.side.max(fits.min(2 * side))
+        } else {
+            self.side
         };
         self.side = self.side.min(tile_side(SLOWEST_TILE, self.worst));
     }
@@ -551,11 +650,10 @@ pub struct Renderer {
     materials: Materials,
     code: Records,
     sky: sky::Sky,
-    suns: Suns,
-    shadow: Shadow,
-    /// The shadow map that is being made.
-    shading: Option<Making>,
-    shadows: Shadows,
+    /// The picture that was given to use instead of the stock sky.
+    own_sky: Option<Light>,
+    /// It is another one than `sky` was made from.
+    sky_stale: bool,
     boxes: Boxes,
     cards: Option<Cards>,
     gui: egui_wgpu::Renderer,
@@ -589,8 +687,6 @@ pub struct Renderer {
     depth: wgpu::TextureView,
     /// The mesh on the GPU.
     mesh: Option<MeshBuffers>,
-    /// The Grade of the mesh view.
-    grade: wgpu::Buffer,
 }
 
 fn depth(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> wgpu::TextureView {
@@ -662,23 +758,12 @@ fn shared(corners: [Paint; 3]) -> [Paint; 3] {
 
 struct MeshBuffers {
     vertices: wgpu::Buffer,
-    /// Three indices for each triangle.
-    triangles: wgpu::Buffer,
-    /// Two indices for each edge of each triangle.
-    edges: wgpu::Buffer,
-    /// Where each copy of each object stands, and where its block of the
-    /// baked texture starts.
-    offsets: wgpu::Buffer,
-    objects: Vec<Drawn>,
+    /// Three indices for each triangle, and how many there are.
+    triangles: (wgpu::Buffer, u32),
+    /// Two indices for each edge of each triangle, and how many there are.
+    edges: (wgpu::Buffer, u32),
     /// The baked texture, for the pipeline that lights the mesh.
     baked: wgpu::BindGroup,
-}
-
-/// One object of the mesh: its part of each buffer.
-struct Drawn {
-    triangles: std::ops::Range<u32>,
-    edges: std::ops::Range<u32>,
-    copies: std::ops::Range<u32>,
 }
 
 /// A pipeline that draws the mesh, with the camera bound for it.
@@ -763,18 +848,11 @@ fn solid(
             module,
             entry_point: Some("vs_mesh"),
             compilation_options: Default::default(),
-            buffers: &[
-                wgpu::VertexBufferLayout {
-                    array_stride: 72,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x4, 4 => Float32x4, 6 => Float32x2],
-                },
-                wgpu::VertexBufferLayout {
-                    array_stride: 20,
-                    step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &wgpu::vertex_attr_array![5 => Float32x3, 7 => Float32x2],
-                },
-            ],
+            buffers: &[wgpu::VertexBufferLayout {
+                array_stride: 72,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x4, 4 => Float32x4, 5 => Float32x2],
+            }],
         },
         fragment: Some(wgpu::FragmentState {
             module,
@@ -854,72 +932,32 @@ fn mesh(
     Ok(mesh)
 }
 
-/// A meshed object of the model and where its copies stand.
-pub type Meshed = (Mesh, Vec<[f32; 3]>);
-
 /// About how much of the way to the mesh view meshing is. The rest is baking.
 const MESHING: f32 = 0.6;
 
-/// Meshes each object of the program by itself, all on grids of one
-/// spacing. A program that is one object gives one mesh.
-fn pieces(
+/// Meshes the program with `resolution` cells along its longest side.
+fn whole(
     field: &field::Field,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     program: &Program,
     resolution: u32,
-) -> Result<Vec<Meshed>, String> {
-    // One grid spacing for every object: `resolution` cells along the longest
-    // side of a box around one copy of each.
-    let spans: Vec<[[f32; 3]; 2]> = match program.objects.len() {
-        0 => vec![program.span],
-        _ => program.objects.iter().map(|o| o.program.span).collect(),
-    };
-    let side = |i: usize| {
-        let low = spans.iter().map(|s| s[0][i]).fold(f32::MAX, f32::min);
-        let high = spans.iter().map(|s| s[1][i]).fold(f32::MIN, f32::max);
-        high - low
-    };
-    let longest = (0..3).map(side).fold(1e-6, f32::max);
+) -> Result<Mesh, String> {
+    let [low, high] = program.span;
+    let longest = (0..3).map(|i| high[i] - low[i]).fold(1e-6, f32::max);
     let cell = longest / resolution.clamp(4, crate::mesh::MAX_RESOLUTION) as f32;
-    if program.objects.is_empty() {
-        field.progress.within(0.0, MESHING);
-        let whole = mesh(field, device, queue, program, cell)?;
-        return Ok(vec![(whole, vec![[0.0; 3]])]);
-    }
-    let mut pieces = Vec::new();
-    let share = MESHING / program.objects.len() as f32;
-    for (i, object) in program.objects.iter().enumerate() {
-        field
-            .progress
-            .within(share * i as f32, share * (i + 1) as f32);
-        // Before the work of meshing: too many copies is an error.
-        let mut offsets = object.offsets()?;
-        let mut part = mesh(field, device, queue, &object.program, cell)?;
-        // The object turns and scales around the middle of its own box in
-        // another program, not around the model's origin.
-        let [low, high] = object.program.span;
-        let middle: [f32; 3] = std::array::from_fn(|i| (low[i] + high[i]) / 2.0);
-        for at in &mut part.positions {
-            *at = std::array::from_fn(|i| at[i] - middle[i]);
-        }
-        for at in &mut offsets {
-            *at = std::array::from_fn(|i| at[i] + middle[i]);
-        }
-        pieces.push((part, offsets));
-    }
-    Ok(pieces)
+    field.progress.within(0.0, MESHING);
+    mesh(field, device, queue, program, cell)
 }
 
 /// How far away a part of the model still takes light from a surface, as a
 /// part of the model's longest side.
 const REACH: f32 = 0.1;
 
-/// The objects as the mesh view draws them: cut along the charts of one
+/// The mesh as the mesh view draws it: cut along the charts of one
 /// texture, and in that how open the surface is, from 0 to 255.
 struct Baked {
     atlas: Atlas,
-    offsets: Vec<Vec<[f32; 3]>>,
     open: Vec<u8>,
     /// What it came to, in words.
     summary: String,
@@ -927,49 +965,28 @@ struct Baked {
 
 impl Baked {
     /// Bakes how much of the sky the rest of the model leaves to each part
-    /// of the objects. `apart` gives the copies of an object a bake each, if
-    /// they fit. Otherwise they share that of the middle one.
+    /// of the mesh.
     fn new(
         field: &field::Field,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         program: &Program,
-        meshed: &[Meshed],
+        mesh: &Mesh,
         side: u32,
-        apart: bool,
     ) -> Result<Self, String> {
         let started = Instant::now();
         let [low, high] = program.span;
         let longest = (0..3).map(|i| high[i] - low[i]).fold(1e-6, f32::max);
-        let objects: Vec<_> = meshed
-            .iter()
-            .map(|(mesh, at)| (mesh, if apart { at.len() } else { 1 }))
-            .collect();
         let progress = &*field.progress;
         progress.within(MESHING, 1.0);
         progress.step("laying out the texture", 0.0, 0.4)?;
-        let atlas = crate::atlas::unwrap(progress, &objects, side)?;
+        let atlas = crate::atlas::unwrap(progress, mesh, side)?;
         let [width, height] = atlas.size;
         let (mut spots, mut texels) = (Vec::new(), Vec::new());
-        for (object, (_, offsets)) in atlas.objects.iter().zip(meshed) {
-            // Copies that share a block get what the middle one finds.
-            let blocks = &object.blocks;
-            let shared =
-                blocks.len() < offsets.len() || (blocks.len() > 1 && blocks[0] == blocks[1]);
-            let copies = if shared {
-                offsets.len() / 2..offsets.len() / 2 + 1
-            } else {
-                0..blocks.len()
-            };
-            for copy in copies {
-                let ([x, y, z], [left, top]) =
-                    (offsets[copy], blocks[if shared { 0 } else { copy }]);
-                for texel in &object.texels {
-                    let ([a, b, c], [n, m, o]) = (object.position(texel), object.normal(texel));
-                    spots.push([[a + x, b + y, c + z, 0.0], [n, m, o, 0.0]]);
-                    texels.push((top + texel.at[1]) * width + left + texel.at[0]);
-                }
-            }
+        for texel in &atlas.texels {
+            let ([x, y, z], [n, m, o]) = (atlas.position(texel), atlas.normal(texel));
+            spots.push([[x, y, z, 0.0], [n, m, o, 0.0]]);
+            texels.push(texel.at[1] * width + texel.at[0]);
         }
         progress.step("baking occlusion", 0.4, 0.9)?;
         // The mesh is this near to the surface, away from thin parts.
@@ -981,7 +998,6 @@ impl Baked {
         }
         Ok(Self {
             atlas,
-            offsets: meshed.iter().map(|(_, offsets)| offsets.clone()).collect(),
             open,
             summary: format!(
                 "occlusion baked into {width} x {height} texels in {:.0?}",
@@ -990,13 +1006,12 @@ impl Baked {
         })
     }
 
-    /// Group 2 of the pipeline that lights the mesh. `grade` holds a Grade.
+    /// Group 2 of the pipeline that lights the mesh.
     fn bind(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         lit: &wgpu::RenderPipeline,
-        grade: &wgpu::Buffer,
     ) -> wgpu::BindGroup {
         let [width, height] = self.atlas.size;
         let texture = device.create_texture_with_data(
@@ -1038,81 +1053,51 @@ impl Baked {
                     binding: 1,
                     resource: wgpu::BindingResource::Sampler(&sampler),
                 },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: grade.as_entire_binding(),
-                },
             ],
         })
     }
 }
 
-/// What the shader reads a Grade from.
-fn grade_buffer(device: &wgpu::Device, grade: Grade) -> wgpu::Buffer {
-    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("Grade"),
-        contents: bytemuck::bytes_of(&grade),
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-    })
-}
-
-/// The objects as an export has them: cut along the charts of one texture,
-/// and what that texture holds. The copies of an object share its part.
+/// The mesh as an export has it: cut along the charts of one texture, and what
+/// that texture holds.
 pub struct Skinned {
     pub atlas: Atlas,
-    pub offsets: Vec<Vec<[f32; 3]>>,
     pub skin: Skin,
 }
 
-#[allow(clippy::too_many_arguments)]
 fn skinned(
     field: &field::Field,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     program: &Program,
-    meshed: &[Meshed],
+    mesh: &Mesh,
     side: u32,
-    grade: Grade,
     tiled: bool,
 ) -> Result<Skinned, String> {
-    let baked = Baked::new(field, device, queue, program, meshed, side, false)?;
+    let baked = Baked::new(field, device, queue, program, mesh, side)?;
     field.progress.step("painting textures", 0.9, 0.95)?;
     let skin = if tiled { Skin::tiled } else { Skin::new };
     Ok(Skinned {
-        skin: skin(program, &baked.atlas, &baked.open, grade)?,
+        skin: skin(program, &baked.atlas, &baked.open)?,
         atlas: baked.atlas,
-        offsets: baked.offsets,
     })
 }
 
-/// Meshes the objects of the program and bakes their textures without a
+/// Meshes the program and bakes its textures without a
 /// window. `tiled` keeps the images of the materials.
 pub async fn skinned_headless(
     program: &Program,
     resolution: u32,
     side: u32,
-    grade: Grade,
     tiled: bool,
 ) -> Result<Skinned, Box<dyn std::error::Error>> {
     let (_, adapter) = adapter(None).await?;
     let (device, queue) = device(&adapter).await?;
     let field = field::Field::new(&device);
-    let meshed = pieces(&field, &device, &queue, program, resolution)?;
+    let mesh = whole(&field, &device, &queue, program, resolution)?;
     Ok(skinned(
-        &field, &device, &queue, program, &meshed, side, grade, tiled,
+        &field, &device, &queue, program, &mesh, side, tiled,
     )?)
-}
-
-/// Meshes the objects of the program without a window.
-#[cfg(test)]
-pub async fn pieces_headless(
-    program: &Program,
-    resolution: u32,
-) -> Result<Vec<Meshed>, Box<dyn std::error::Error>> {
-    let (_, adapter) = adapter(None).await?;
-    let (device, queue) = device(&adapter).await?;
-    let field = field::Field::new(&device);
-    Ok(pieces(&field, &device, &queue, program, resolution)?)
 }
 
 /// Meshes the program without a window.
@@ -1201,6 +1186,7 @@ impl Renderer {
     pub async fn new(
         window: Arc<Window>,
         program: &Program,
+        own_sky: Option<Light>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let (surface, adapter) = adapter(Some(&window)).await?;
         let surface = surface.ok_or("The window has no surface")?;
@@ -1224,10 +1210,9 @@ impl Renderer {
         });
         let materials = Materials::new(&device, &queue, program, None);
         let code = Records::new(&device, program);
-        let sky = sky::Sky::new(&device, &queue);
-        let shadow = Shadow::none(&device);
-        let bindings = bind(&device, &pipeline, &frame, &code, &materials, &sky, &shadow);
-        let cards = Cards::new(&device, &queue, program, &frame, Shows::Colour, None);
+        let sky = sky::Sky::new(&device, &queue, own_sky.as_ref());
+        let bindings = bind(&device, &pipeline, &frame, &code, &materials, &sky);
+        let cards = Cards::new(&device, &queue, program, &frame, &sky, Shows::Colour, None);
         let gui = egui_wgpu::Renderer::new(&device, config.format, None, 1, false);
         let show = fullscreen(&device, config.format, SHOW, "Show the picture");
         let picture = picture(&device, config.format, [1, 1], &show);
@@ -1235,8 +1220,7 @@ impl Renderer {
             mesh_pipelines(&device, config.format, &frame, &materials, &sky);
         let boxes = Boxes::new(&device, config.format, &frame);
         let depth = depth(&device, &config);
-        let grade = grade_buffer(&device, Grade::default());
-        let worker = work::Worker::new(&device, &queue, &solid.pipeline, &grade)?;
+        let worker = work::Worker::new(&device, &queue, &solid.pipeline)?;
 
         Ok(Self {
             window,
@@ -1251,10 +1235,8 @@ impl Renderer {
             materials,
             code,
             sky,
-            suns: Suns::default(),
-            shadow,
-            shading: None,
-            shadows: Shadows::Off,
+            own_sky,
+            sky_stale: false,
             boxes,
             cards,
             gui,
@@ -1274,13 +1256,18 @@ impl Renderer {
             checked,
             depth,
             mesh: None,
-            grade,
         })
     }
 
     /// An error if the program is too long for this GPU to draw.
     pub fn fits(&self, program: &Program) -> Result<(), String> {
         fits(&self.device, program)
+    }
+
+    /// Takes the sky picture of the model, or None for the stock sky.
+    pub fn replace_sky(&mut self, own: Option<Light>) {
+        self.sky_stale = own.is_some() || self.own_sky.is_some();
+        self.own_sky = own;
     }
 
     /// Draws this program from now on. The mesh view keeps the mesh that it
@@ -1292,20 +1279,23 @@ impl Renderer {
         self.materials = Materials::new(&self.device, &self.queue, program, Some(&self.materials));
         self.pipeline = self.tracers.of(&self.device, program);
         self.code = Records::new(&self.device, program);
-        self.shadow = Shadow::none(&self.device);
-        self.shading = None;
-        self.shadows = Shadows::Off;
         self.rebind();
+        self.show_cards(program);
+        self.records = program.ops.len();
+        self.pending = None;
+    }
+
+    /// Sends the cards of this program to the GPU.
+    fn show_cards(&mut self, program: &Program) {
         self.cards = Cards::new(
             &self.device,
             &self.queue,
             program,
             &self.frame,
+            &self.sky,
             Shows::Colour,
             self.cards.as_ref(),
         );
-        self.records = program.ops.len();
-        self.pending = None;
     }
 
     /// Gives the tracer what it reads now.
@@ -1317,58 +1307,7 @@ impl Renderer {
             &self.code,
             &self.materials,
             &self.sky,
-            &self.shadow,
         );
-    }
-
-    /// Starts to make the shadow map of the program that is shown, or drops
-    /// the one there is, finished or not. A new program starts without one.
-    pub fn switch_shadows(&mut self, program: &Program) {
-        self.shading = None;
-        self.shadow = Shadow::none(&self.device);
-        self.rebind();
-        self.shadows = match self.shadows {
-            Shadows::Baking(_) | Shadows::Baked => Shadows::Off,
-            _ => {
-                self.shading = Making::new(
-                    &self.device,
-                    &mut self.suns,
-                    program,
-                    &self.code,
-                    &self.materials,
-                    self.sky.sun,
-                );
-                match self.shading {
-                    Some(_) => Shadows::Baking(0),
-                    None => Shadows::Endless,
-                }
-            }
-        };
-    }
-
-    /// How far the shadow map is.
-    pub fn shadows(&self) -> Shadows {
-        self.shadows
-    }
-
-    /// Goes on with the shadow map, if one is being made, whenever the
-    /// picture is finished.
-    fn shade(&mut self) {
-        if !self.finished {
-            return;
-        }
-        let Some(mut shading) = self.shading.take() else {
-            return;
-        };
-        self.shadows = shading.work(&self.device, &self.queue);
-        match self.shadows {
-            Shadows::Baking(_) => self.shading = Some(shading),
-            Shadows::Baked => {
-                self.shadow = shading.finish();
-                self.rebind();
-            }
-            _ => {}
-        }
     }
 
     pub fn resize(&mut self, size: PhysicalSize<u32>) {
@@ -1397,30 +1336,24 @@ impl Renderer {
         });
     }
 
-    /// Starts to make what the mesh view draws: a mesh for each object of the
-    /// program, with `resolution` cells along the longest side of a box around
-    /// one copy of each, and their occlusion, baked into a texture with sides
-    /// of at most `side` texels. An earlier call that is not finished is
+    /// Starts to make what the mesh view draws: a mesh of the program, with
+    /// `resolution` cells along its longest side, and its occlusion, baked into
+    /// a texture with sides of at most `side` texels. An earlier call that is not finished is
     /// dropped. Only what changed since the last one is made again.
     pub fn show_meshes(&mut self, program: &Program, resolution: u32, side: u32) {
         self.order(program, resolution, side, work::Task::Show);
     }
 
-    /// Starts to write the program's objects to a file.
+    /// Starts to write the program's mesh to a file.
     pub fn export(
         &mut self,
         program: &Program,
         resolution: u32,
         side: u32,
         out: std::path::PathBuf,
-        grade: Grade,
         keep_images: bool,
     ) {
-        let task = work::Task::Export {
-            out,
-            grade,
-            keep_images,
-        };
+        let task = work::Task::Export { out, keep_images };
         self.order(program, resolution, side, task);
     }
 
@@ -1452,27 +1385,27 @@ impl Renderer {
         })
     }
 
-    /// Changes the colours of the mesh view.
-    pub fn set_grade(&self, grade: Grade) {
-        self.queue
-            .write_buffer(&self.grade, 0, bytemuck::bytes_of(&grade));
-    }
-
     /// Says what the next picture should show. Returns whether that differs
-    /// from the picture there is, so that `draw` will trace. `sky` puts the
-    /// sky behind the model, and `depth` is how deeply nested a box the Box
+    /// from the picture there is, so that `draw` will trace. `look` is
+    /// how the SDF views shade it, and `depth` is how deeply nested a box the Box
     /// view shows.
     pub fn update(
         &mut self,
         program: &Program,
         view: View,
         camera: &Camera,
-        sky: bool,
+        look: Look,
         depth: u32,
     ) -> bool {
-        if view.traced() {
-            self.shade();
-        } else if view == View::Boxes {
+        if self.sky_stale {
+            self.sky_stale = false;
+            self.pending = None;
+            self.sky = sky::Sky::new(&self.device, &self.queue, self.own_sky.as_ref());
+            self.rebind();
+            self.solid.sky = Some(self.sky.bind(&self.device, &self.solid.pipeline));
+            self.show_cards(program);
+        }
+        if view == View::Boxes {
             self.boxes.choose(&self.device, program, depth);
         }
         let (width, height) = (self.config.width, self.config.height);
@@ -1484,8 +1417,7 @@ impl Renderer {
         overlay.write(&mut frame);
         camera.write(&mut frame);
         self.sky.write(&mut frame);
-        self.shadow.write(&mut frame);
-        frame[8][2] = sky as u8 as f32;
+        look.write(&mut frame);
         if self.pending == Some(frame) {
             return false;
         }
@@ -1582,7 +1514,7 @@ impl Renderer {
                 cards.draw(&self.device, &self.queue, &self.pipeline, [width, height]);
             }
             let pixels = width.div_ceil(divisor) as u64 * height.div_ceil(divisor) as u64;
-            Refining::new(width, height, Some(took.as_secs_f64() / pixels as f64))
+            Refining::new(width, height, Some(each_pixel(took, pixels)))
         });
         let started = Instant::now();
         while started.elapsed() < TILES {
@@ -1728,10 +1660,9 @@ impl Renderer {
         output.present();
         // The tiles are sized by how long they take, which the worker's use
         // of the GPU would add to.
-        let tiled = self.refining.is_some() || self.shading.is_some();
-        self.worker.hold(tracing && tiled);
+        self.worker.hold(tracing && self.refining.is_some());
         // Also after the last trace, so that the panel shows its time.
-        if tracing && (traced.is_some() || !self.finished || self.shading.is_some()) {
+        if tracing && (traced.is_some() || !self.finished) {
             self.window.request_redraw();
         }
         Ok(time)
@@ -1814,7 +1745,7 @@ fn fits(device: &wgpu::Device, program: &Program) -> Result<(), String> {
 }
 
 /// The sphere tracer in all its forms: with or without what a DISPLACE or a
-/// TAPERED needs, cards, and triplanar images. All but the plain one are made when the
+/// TAPERED needs, cards, triplanar images, and ORM maps. All but the plain one are made when the
 /// first model comes that needs them.
 struct Tracers {
     format: wgpu::TextureFormat,
@@ -1834,16 +1765,17 @@ impl Tracers {
         let extras = Extras::of(program);
         let carded = !program.cards.is_empty();
         let triplanar = program.materials.iter().any(|m| m.triplanar);
+        let orm = program.materials.iter().any(|m| m.orm.is_some());
         let make = || {
             let label = "Sphere tracing, with more than the plain one";
             fullscreen(
                 device,
                 self.format,
-                tracer(extras, carded, triplanar),
+                tracer(extras, carded, triplanar, orm),
                 label,
             )
         };
-        self.made[which_tracer(extras, carded, triplanar)]
+        self.made[which_tracer(extras, carded, triplanar, orm)]
             .get_or_insert_with(make)
             .clone()
     }
@@ -1974,11 +1906,6 @@ fn paint_tile(
     pass.draw(0..3, 0..1);
 }
 
-/// Side of one view in a preview image, in pixels. Readback rows must be a
-/// multiple of 256 bytes, which four bytes per pixel gives at this size.
-const TILE: u32 = 384;
-const _: () = assert!((TILE * 4).is_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT));
-
 pub struct Image {
     pub width: u32,
     pub height: u32,
@@ -1989,15 +1916,13 @@ pub struct Image {
     pub slowest: Duration,
 }
 
-/// The objects on the GPU, for drawing: each mesh once for every place that
-/// a copy of it stands. None without triangles.
+/// The mesh on the GPU, for drawing. None without triangles.
 /// `lit` is the pipeline that reads the baked texture.
 fn mesh_buffers(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     lit: &wgpu::RenderPipeline,
     baked: &Baked,
-    grade: &wgpu::Buffer,
 ) -> Option<MeshBuffers> {
     // Position, normal, texture coordinates, paint and the place in the
     // baked texture: NUMBERS for a vertex.
@@ -2005,56 +1930,39 @@ fn mesh_buffers(
     let mut both: Vec<f32> = Vec::new();
     let mut triangles: Vec<u32> = Vec::new();
     let mut edges: Vec<u32> = Vec::new();
-    let mut offsets: Vec<[f32; 5]> = Vec::new();
-    let mut objects = Vec::new();
-    for (object, places) in baked.atlas.objects.iter().zip(&baked.offsets) {
-        let mesh = &object.mesh;
-        let first = (both.len() / NUMBERS) as u32;
-        let starts = (
-            triangles.len() as u32,
-            edges.len() as u32,
-            offsets.len() as u32,
-        );
-        let vertex = |both: &mut Vec<f32>, i: usize, paint: Paint| {
-            both.extend(mesh.positions[i]);
-            both.extend(mesh.normals[i]);
-            both.extend(mesh.uvs.get(i).copied().unwrap_or_default());
-            both.extend(paint.map(|(material, _)| material));
-            both.extend(paint.map(|(_, weight)| weight));
-            both.extend(object.places[i]);
-        };
-        let paints: Vec<Paint> = (0..mesh.positions.len())
-            .map(|i| tidy(mesh.paints.get(i).unwrap_or(&UNPAINTED)))
-            .collect();
-        for (i, paint) in paints.iter().enumerate() {
-            vertex(&mut both, i, *paint);
+    let mesh = &baked.atlas.mesh;
+    let vertex = |both: &mut Vec<f32>, i: usize, paint: Paint| {
+        both.extend(mesh.positions[i]);
+        both.extend(mesh.normals[i]);
+        both.extend(mesh.uvs.get(i).copied().unwrap_or_default());
+        both.extend(paint.map(|(material, _)| material));
+        both.extend(paint.map(|(_, weight)| weight));
+        both.extend(baked.atlas.places[i]);
+    };
+    let paints: Vec<Paint> = (0..mesh.positions.len())
+        .map(|i| tidy(mesh.paints.get(i).unwrap_or(&UNPAINTED)))
+        .collect();
+    for (i, paint) in paints.iter().enumerate() {
+        vertex(&mut both, i, *paint);
+    }
+    // The numbers of the materials cannot be mixed across a
+    // triangle, only their weights. A triangle whose corners are
+    // painted with different materials gets corners of its own,
+    // which all name the same materials in the same order.
+    for corners in mesh.indices.as_chunks::<3>().0 {
+        let [a, b, c] = corners.map(|i| paints[i as usize]);
+        let named = |paint: Paint| paint.map(|(material, weight)| (material, weight > 0.0));
+        if named(a) == named(b) && named(b) == named(c) {
+            triangles.extend(corners);
+            continue;
         }
-        // The numbers of the materials cannot be mixed across a
-        // triangle, only their weights. A triangle whose corners are
-        // painted with different materials gets corners of its own,
-        // which all name the same materials in the same order.
-        for corners in mesh.indices.as_chunks::<3>().0 {
-            let [a, b, c] = corners.map(|i| paints[i as usize]);
-            let named = |paint: Paint| paint.map(|(material, weight)| (material, weight > 0.0));
-            if named(a) == named(b) && named(b) == named(c) {
-                triangles.extend(corners.map(|i| first + i));
-                continue;
-            }
-            for (corner, paint) in corners.iter().zip(shared([a, b, c])) {
-                triangles.push((both.len() / NUMBERS) as u32);
-                vertex(&mut both, *corner as usize, paint);
-            }
+        for (corner, paint) in corners.iter().zip(shared([a, b, c])) {
+            triangles.push((both.len() / NUMBERS) as u32);
+            vertex(&mut both, *corner as usize, paint);
         }
-        for t in mesh.indices.as_chunks::<3>().0 {
-            edges.extend([t[0], t[1], t[1], t[2], t[2], t[0]].map(|i| first + i));
-        }
-        let copies = places.iter().zip(&object.blocks);
-        offsets.extend(copies.map(|([x, y, z], [u, v])| [*x, *y, *z, *u as f32, *v as f32]));
-        objects.push(Drawn {
-            triangles: starts.0..triangles.len() as u32,
-            edges: starts.1..edges.len() as u32,
-            copies: starts.2..offsets.len() as u32,
-        });
+    }
+    for t in mesh.indices.as_chunks::<3>().0 {
+        edges.extend([t[0], t[1], t[1], t[2], t[2], t[0]]);
     }
     let buffer = |label, contents: &[u8], usage| {
         device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -2067,15 +1975,19 @@ fn mesh_buffers(
     let index = wgpu::BufferUsages::INDEX;
     (!triangles.is_empty()).then(|| MeshBuffers {
         vertices: buffer("Mesh vertices", bytemuck::cast_slice(&both), vertex),
-        triangles: buffer("Mesh triangles", bytemuck::cast_slice(&triangles), index),
-        edges: buffer("Mesh edges", bytemuck::cast_slice(&edges), index),
-        offsets: buffer("Mesh copies", bytemuck::cast_slice(&offsets), vertex),
-        objects,
-        baked: baked.bind(device, queue, lit, grade),
+        triangles: (
+            buffer("Mesh triangles", bytemuck::cast_slice(&triangles), index),
+            triangles.len() as u32,
+        ),
+        edges: (
+            buffer("Mesh edges", bytemuck::cast_slice(&edges), index),
+            edges.len() as u32,
+        ),
+        baked: baked.bind(device, queue, lit),
     })
 }
 
-/// Draws the objects with a mesh pipeline, over black.
+/// Draws the mesh with a mesh pipeline, over black.
 fn draw_meshes(
     encoder: &mut wgpu::CommandEncoder,
     view: &wgpu::TextureView,
@@ -2109,24 +2021,21 @@ fn draw_meshes(
         return;
     };
     pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-    pass.set_vertex_buffer(1, mesh.offsets.slice(..));
     pass.set_pipeline(&filled.pipeline);
     pass.set_bind_group(0, &filled.bindings, &[]);
     if let Some(sky) = &filled.sky {
         pass.set_bind_group(1, sky, &[]);
         pass.set_bind_group(2, &mesh.baked, &[]);
     }
-    pass.set_index_buffer(mesh.triangles.slice(..), wgpu::IndexFormat::Uint32);
-    for object in &mesh.objects {
-        pass.draw_indexed(object.triangles.clone(), 0, object.copies.clone());
-    }
+    let (triangles, count) = &mesh.triangles;
+    pass.set_index_buffer(triangles.slice(..), wgpu::IndexFormat::Uint32);
+    pass.draw_indexed(0..*count, 0, 0..1);
     if let Some(wire) = wire {
         pass.set_pipeline(&wire.pipeline);
         pass.set_bind_group(0, &wire.bindings, &[]);
-        pass.set_index_buffer(mesh.edges.slice(..), wgpu::IndexFormat::Uint32);
-        for object in &mesh.objects {
-            pass.draw_indexed(object.edges.clone(), 0, object.copies.clone());
-        }
+        let (edges, count) = &mesh.edges;
+        pass.set_index_buffer(edges.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..*count, 0, 0..1);
     }
 }
 
@@ -2136,66 +2045,102 @@ pub struct MeshView {
     pub resolution: u32,
     pub side: u32,
     pub wire: bool,
-    pub grade: Grade,
 }
 
-/// Draws the program without a window. Given a camera, the image is the one
+/// Draws programs without a window, one after the other. What two of them have
+/// in common, such as their images, stays on the GPU.
+pub struct Studio {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    tracers: Tracers,
+    frame: wgpu::Buffer,
+    sky: sky::Sky,
+    /// The materials and the records of the last program.
+    loaded: Option<(Materials, Records)>,
+}
+
+impl Studio {
+    const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+
+    pub async fn new(own_sky: Option<&Light>) -> Result<Self, Box<dyn std::error::Error>> {
+        let (_, adapter) = adapter(None).await?;
+        let (device, queue) = device(&adapter).await?;
+        let frame = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Viewport and bounding box"),
+            size: std::mem::size_of::<Frame>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Ok(Self {
+            tracers: Tracers::new(&device, Self::FORMAT),
+            sky: sky::Sky::new(&device, &queue, own_sky),
+            device,
+            queue,
+            frame,
+            loaded: None,
+        })
+    }
+
+    /// Sends a program to the GPU, in place of the last one.
+    pub fn load(&mut self, program: &Program) -> Result<(), Box<dyn std::error::Error>> {
+        fits(&self.device, program)?;
+        let last = self.loaded.take().map(|(materials, _)| materials);
+        let materials = Materials::new(&self.device, &self.queue, program, last.as_ref());
+        self.loaded = Some((materials, Records::new(&self.device, program)));
+        Ok(())
+    }
+}
+
+/// Draws the program that the studio has loaded, `size` pixels wide and high.
+/// Given a camera, the image is the one
 /// view from it. Without one, the image holds four views in a two-by-two
 /// grid, with the camera a quarter turn further around the Y axis in each:
 /// front and right on top, back and left below. With `meshed` the image
 /// shows the mesh of that resolution instead of the traced surface, and
 /// the edges of its triangles if the flag is set.
-pub async fn render(
+pub fn render(
+    studio: &mut Studio,
     program: &Program,
+    size: [u32; 2],
     boxes_to: Option<u32>,
     overlay: Overlay,
-    sky_behind: bool,
-    shadows: bool,
+    look: Look,
     camera: Option<Camera>,
     meshed: Option<MeshView>,
 ) -> Result<Image, Box<dyn std::error::Error>> {
-    // The image has the same size either way.
-    let (cameras, across, size) = match camera {
-        Some(camera) => (vec![camera], 1, 2 * TILE),
+    let (cameras, across, [width, height]) = match camera {
+        Some(camera) => (vec![camera], 1, size),
         None => {
             let quarter = |i: u8| Camera {
                 yaw: i as f32 * std::f32::consts::FRAC_PI_2,
                 ..Default::default()
             };
-            ((0..4).map(quarter).collect(), 2, TILE)
+            let size = size.map(|side| side.div_ceil(2));
+            ((0..4).map(quarter).collect(), 2, size)
         }
     };
-    let (_, adapter) = adapter(None).await?;
-    let (device, queue) = device(&adapter).await?;
-    fits(&device, program)?;
-    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
-    let pipeline = Tracers::new(&device, format).of(&device, program);
-    let frame = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("Viewport and bounding box"),
-        size: std::mem::size_of::<Frame>() as u64,
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    let materials = Materials::new(&device, &queue, program, None);
-    let code = Records::new(&device, program);
-    let sky = sky::Sky::new(&device, &queue);
-    let mut suns = Suns::default();
-    let making = (shadows && meshed.is_none())
-        .then(|| Making::new(&device, &mut suns, program, &code, &materials, sky.sun))
-        .flatten();
-    let mut shadow = Shadow::none(&device);
-    if let Some(mut making) = making {
-        while making.work(&device, &queue) != Shadows::Baked {}
-        println!("  shadow map {}", making.summary());
-        shadow = making.finish();
-    } else if shadows {
-        println!("  no shadow map: this needs a model with a box around it, and not --mesh");
+    let Studio {
+        device,
+        queue,
+        tracers,
+        frame,
+        sky,
+        loaded,
+    } = studio;
+    let (materials, code) = loaded.as_ref().ok_or("There is no program to draw")?;
+    let most = device.limits().max_texture_dimension_2d;
+    if width.max(height) > most {
+        return Err(format!("a picture can be {most} pixels wide and high at most").into());
     }
-    let bindings = bind(&device, &pipeline, &frame, &code, &materials, &sky, &shadow);
-    let mut cards = Cards::new(&device, &queue, program, &frame, Shows::Colour, None);
+    // A row in a buffer takes a multiple of so many bytes.
+    let row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let format = Studio::FORMAT;
+    let pipeline = tracers.of(device, program);
+    let bindings = bind(device, &pipeline, frame, code, materials, sky);
+    let mut cards = Cards::new(device, queue, program, frame, sky, Shows::Colour, None);
     let extent = wgpu::Extent3d {
-        width: size,
-        height: size,
+        width,
+        height,
         depth_or_array_layers: 1,
     };
     let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -2215,11 +2160,10 @@ pub async fn render(
             resolution,
             side,
             wire,
-            grade,
         }) => {
-            let field = field::Field::new(&device);
-            let pieces = pieces(&field, &device, &queue, program, resolution)?;
-            let [solid, hide, edges, _] = mesh_pipelines(&device, format, &frame, &materials, &sky);
+            let field = field::Field::new(device);
+            let mesh = whole(&field, device, queue, program, resolution)?;
+            let [solid, hide, edges, _] = mesh_pipelines(device, format, frame, materials, sky);
             let depth = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("Preview depth"),
                 size: extent,
@@ -2231,15 +2175,9 @@ pub async fn render(
                 view_formats: &[],
             });
             let depth = depth.create_view(&Default::default());
-            let baked = Baked::new(&field, &device, &queue, program, &pieces, side, true)?;
+            let baked = Baked::new(&field, device, queue, program, &mesh, side)?;
             println!("  {}", baked.summary);
-            let buffers = mesh_buffers(
-                &device,
-                &queue,
-                &solid.pipeline,
-                &baked,
-                &grade_buffer(&device, grade),
-            );
+            let buffers = mesh_buffers(device, queue, &solid.pipeline, &baked);
             let filled = if wire { hide } else { solid };
             Some((buffers, depth, filled, wire.then_some(edges)))
         }
@@ -2247,8 +2185,8 @@ pub async fn render(
     };
 
     let boxes = boxes_to.map(|deepest| {
-        let mut boxes = Boxes::new(&device, format, &frame);
-        boxes.choose(&device, program, deepest);
+        let mut boxes = Boxes::new(device, format, frame);
+        boxes.choose(device, program, deepest);
         let descriptor = wgpu::TextureDescriptor {
             label: Some("Preview depth"),
             size: extent,
@@ -2267,16 +2205,15 @@ pub async fn render(
     let mut tiles = Vec::new();
     let (mut spent, mut slowest) = (Duration::ZERO, Duration::ZERO);
     for camera in &cameras {
-        let mut values = program.frame(size, size);
+        let mut values = program.frame(width, height);
         overlay.write(&mut values);
         camera.write(&mut values);
         sky.write(&mut values);
-        shadow.write(&mut values);
-        values[8][2] = sky_behind as u8 as f32;
-        queue.write_buffer(&frame, 0, bytemuck::cast_slice(&values));
+        look.write(&mut values);
+        queue.write_buffer(frame, 0, bytemuck::cast_slice(&values));
         let tile = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Preview pixels"),
-            size: (size * size * 4) as u64,
+            size: row as u64 * height as u64,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -2300,14 +2237,13 @@ pub async fn render(
             // longer than TIMEOUT.
             None => {
                 if let Some(cards) = &mut cards {
-                    cards.draw(&device, &queue, &pipeline, [size; 2]);
+                    cards.draw(device, queue, &pipeline, [width, height]);
                 }
                 let layer = cards.as_ref().and_then(Cards::layer);
-                settle(&device, &queue);
-                let mut refining = Refining::new(size, size, None);
+                settle(device, queue);
+                let mut refining = Refining::new(width, height, None);
                 while let Some(tile) = refining.next() {
-                    let time =
-                        trace_tile(&device, &queue, &view, &pipeline, &bindings, layer, tile);
+                    let time = trace_tile(device, queue, &view, &pipeline, &bindings, layer, tile);
                     slowest = slowest.max(time);
                     refining.took(tile, time);
                 }
@@ -2320,7 +2256,7 @@ pub async fn render(
                 buffer: &tile,
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(size * 4),
+                    bytes_per_row: Some(row),
                     rows_per_image: None,
                 },
             },
@@ -2339,23 +2275,25 @@ pub async fn render(
         mapped.recv()??;
     }
 
-    let (tile, side) = (size as usize, 2 * TILE as usize);
-    let mut rgb = vec![0; side * side * 3];
+    let whole = [width, height].map(|side| side as usize * across);
+    let (tile, tall) = (width as usize, height as usize);
+    let mut rgb = vec![0; whole[0] * whole[1] * 3];
     for (i, pixels) in tiles.iter().enumerate() {
         let pixels = pixels.slice(..).get_mapped_range();
-        let (left, top) = (i % across * tile, i / across * tile);
-        for (y, row) in pixels.chunks_exact(tile * 4).enumerate() {
-            let start = ((top + y) * side + left) * 3;
+        let (left, top) = (i % across * tile, i / across * tall);
+        for (y, row) in pixels.chunks_exact(row as usize).enumerate() {
+            let start = ((top + y) * whole[0] + left) * 3;
             let out = &mut rgb[start..start + tile * 3];
             let (to, from) = (out.as_chunks_mut::<3>().0, row.as_chunks::<4>().0);
+            // What fills the row up is left out: there is nowhere to put it.
             for (to, from) in to.iter_mut().zip(from) {
                 to.copy_from_slice(&from[..3]);
             }
         }
     }
     Ok(Image {
-        width: 2 * TILE,
-        height: 2 * TILE,
+        width: whole[0] as u32,
+        height: whole[1] as u32,
         rgb,
         spent,
         slowest,
@@ -2364,11 +2302,14 @@ pub async fn render(
 
 /// Each material as the tracer reads it: red, green, blue and -1, or for an
 /// image its offset, nothing and its layer; then roughness, metalness, the scale of the
-/// image and 1 if it is triplanar; then the emission and another unused one.
-/// `layers` has the layer of each material's image.
-fn material_data(program: &Program, layers: &[Option<usize>]) -> Vec<[[f32; 4]; 3]> {
+/// image and 1 if it is triplanar; then the emission and an
+/// unused one; then the offset, the layer of the ORM map or -1, and 1
+/// if it reflects the model.
+/// `layers` has the layer of each material's image, and then of each one's map.
+fn material_data(program: &Program, layers: &[Option<usize>]) -> Vec<[[f32; 4]; 4]> {
     let mut data = Vec::new();
-    for (material, layer) in program.materials.iter().zip(layers) {
+    let (images, maps) = layers.split_at(program.materials.len());
+    for ((material, layer), map) in program.materials.iter().zip(images).zip(maps) {
         // An image gives the colour by itself.
         let (rgb, layer) = match (&material.color, layer) {
             (Color::Texture(_), Some(layer)) => {
@@ -2388,6 +2329,12 @@ fn material_data(program: &Program, layers: &[Option<usize>]) -> Vec<[[f32; 4]; 
                 material.triplanar as u8 as f32,
             ],
             [red, green, blue, 0.0],
+            [
+                material.offset[0],
+                material.offset[1],
+                map.map_or(-1.0, |layer| layer as f32),
+                material.reflections as u8 as f32,
+            ],
         ]);
     }
     data
@@ -2503,7 +2450,7 @@ impl Materials {
         program: &Program,
         last: Option<&Self>,
     ) -> Self {
-        let (layers, places) = crate::texture::layers(&program.images);
+        let (layers, places) = program.layers();
         let data = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Materials"),
             contents: bytemuck::cast_slice(&material_data(program, &places)),
@@ -2611,15 +2558,10 @@ fn bind(
     records: &Records,
     materials: &Materials,
     sky: &sky::Sky,
-    shadow: &Shadow,
 ) -> wgpu::BindGroup {
     let mut entries = materials.entries();
     entries.extend(materials.heights.as_ref().map(Heights::entry));
     entries.extend(sky.entries());
-    entries.push(wgpu::BindGroupEntry {
-        binding: 9,
-        resource: wgpu::BindingResource::TextureView(&shadow.view),
-    });
     for (binding, buffer) in [&records.code, frame].into_iter().enumerate() {
         entries.push(wgpu::BindGroupEntry {
             binding: binding as u32,
@@ -2637,8 +2579,8 @@ pub mod benchmark;
 mod boxes;
 mod cards;
 pub mod field;
-mod shadow;
 mod sky;
+pub use sky::Light;
 #[cfg(test)]
 mod tests;
 mod work;

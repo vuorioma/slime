@@ -575,57 +575,36 @@ fn crossing(d: &[f32; 8]) -> Option<[f32; 3]> {
     Some(sum.map(|x| x / crossings))
 }
 
-/// A mesh and where its copies stand: one object of an exported scene for
-/// each offset.
-pub struct Piece<'a> {
-    pub mesh: &'a Mesh,
-    pub offsets: &'a [[f32; 3]],
-    /// One per position, or none: its place in the textures of the skin,
-    /// from 0 to 1 and with v down the picture.
-    pub places: &'a [[f32; 2]],
-}
-
-/// One mesh as a binary glTF file, where it was made.
+/// The mesh as a binary glTF file, without textures.
 #[cfg(test)]
 pub fn glb(mesh: &Mesh, name: &str) -> Result<Vec<u8>, String> {
-    scene(
-        &[Piece {
-            mesh,
-            offsets: &[[0.0; 3]],
-            places: &[],
-        }],
-        name,
-        None,
-    )
+    scene(mesh, &[], name, None)
 }
 
-/// The pieces as a binary glTF file (.glb): one file with the description
-/// and the data. Each piece is a mesh, and each of its offsets a node that
-/// shows the mesh there, so the nodes can be moved apart in another program.
+/// The mesh as a binary glTF file (.glb): one file with the description and
+/// the data. `places` has one for each position, or none: its place in the
+/// textures of the skin, from 0 to 1 and with v down the picture.
 ///
 /// glTF has z pointing at the viewer where Slime has it pointing away, so z
 /// is negated and each triangle turned over. The model then looks the same
 /// in a glTF viewer as in Slime's, instead of mirrored. glTF also has v
 /// pointing down the picture, so v is negated.
 ///
-/// The baked textures of a skin make one material for all pieces. They go by
-/// a second set of texture coordinates, in which no two parts overlap. A skin
-/// that keeps the images has a material for each of the model's, and a piece
-/// a set of triangles for each material on it. The images go by the first set
+/// The baked textures of a skin make one material. They go by a second set
+/// of texture coordinates, in which no two parts overlap. A skin that keeps
+/// the images has a material for each of the model's, and the mesh a set of
+/// triangles for each material on it. The images go by the first set
 /// of coordinates and only the occlusion by the second.
-pub fn scene(pieces: &[Piece], name: &str, skin: Option<&Skin>) -> Result<Vec<u8>, String> {
-    let pieces: Vec<&Piece> = pieces
-        .iter()
-        .filter(|p| !p.mesh.indices.is_empty() && !p.offsets.is_empty())
-        .collect();
-    if pieces.is_empty() {
+pub fn scene(
+    mesh: &Mesh,
+    places: &[[f32; 2]],
+    name: &str,
+    skin: Option<&Skin>,
+) -> Result<Vec<u8>, String> {
+    if mesh.indices.is_empty() {
         return Err("the mesh is empty, so there is nothing to export".into());
     }
-    let positions = pieces
-        .iter()
-        .flat_map(|p| p.mesh.positions.iter().flatten());
-    let offsets = pieces.iter().flat_map(|p| p.offsets.iter().flatten());
-    if positions.chain(offsets).any(|x| !x.is_finite()) {
+    if mesh.positions.iter().flatten().any(|x| !x.is_finite()) {
         return Err("the mesh has a position that is not a number".into());
     }
     let name: String = name
@@ -633,139 +612,110 @@ pub fn scene(pieces: &[Piece], name: &str, skin: Option<&Skin>) -> Result<Vec<u8
         .filter(|c| !c.is_control() && *c != '"' && *c != '\\')
         .collect();
     let mirror = |v: &[f32; 3]| [v[0], v[1], -v[2]];
-    let nodes_in_all: usize = pieces.iter().map(|p| p.offsets.len()).sum();
     let mut data = Vec::new();
-    let (mut meshes, mut views, mut accessors, mut nodes) = (vec![], vec![], vec![], vec![]);
-    for (number, piece) in pieces.iter().enumerate() {
-        let mesh = piece.mesh;
-        let vertices = mesh.positions.len();
-        let textured = mesh.uvs.len() == vertices;
-        // Positions, normals, texture coordinates if there are any, and
-        // triangles, one after the other. Each is a view and an accessor.
-        let mut view = |data: &Vec<u8>, start: usize, target: u32| {
-            views.push(format!(
-                r#"{{"buffer":0,"byteOffset":{start},"byteLength":{},"target":{target}}}"#,
-                data.len() - start
-            ));
-        };
-        let first = accessors.len();
+    let (mut views, mut accessors) = (vec![], vec![]);
+    let vertices = mesh.positions.len();
+    let textured = mesh.uvs.len() == vertices;
+    // Positions, normals, texture coordinates if there are any, and
+    // triangles, one after the other. Each is a view and an accessor.
+    let mut view = |data: &Vec<u8>, start: usize, target: u32| {
+        views.push(format!(
+            r#"{{"buffer":0,"byteOffset":{start},"byteLength":{},"target":{target}}}"#,
+            data.len() - start
+        ));
+    };
+    let start = data.len();
+    let mut low = [f32::MAX; 3];
+    let mut high = [f32::MIN; 3];
+    for v in &mesh.positions {
+        let v = mirror(v);
+        for axis in 0..3 {
+            low[axis] = low[axis].min(v[axis]);
+            high[axis] = high[axis].max(v[axis]);
+            data.extend(v[axis].to_le_bytes());
+        }
+    }
+    view(&data, start, 34962);
+    accessors.push(format!(
+        concat!(
+            r#"{{"bufferView":{},"componentType":5126,"count":{},"type":"VEC3","#,
+            r#""min":[{},{},{}],"max":[{},{},{}]}}"#
+        ),
+        0, vertices, low[0], low[1], low[2], high[0], high[1], high[2]
+    ));
+    let start = data.len();
+    // A triangle without area has no normal. glTF wants one anyway.
+    let normal = |n: &[f32; 3]| {
+        if *n == [0.0; 3] {
+            [0.0, 1.0, 0.0]
+        } else {
+            mirror(n)
+        }
+    };
+    for x in mesh.normals.iter().flat_map(normal) {
+        data.extend(x.to_le_bytes());
+    }
+    view(&data, start, 34962);
+    accessors.push(format!(
+        r#"{{"bufferView":1,"componentType":5126,"count":{vertices},"type":"VEC3"}}"#
+    ));
+    let mut uv_attribute = String::new();
+    if textured {
         let start = data.len();
-        let mut low = [f32::MAX; 3];
-        let mut high = [f32::MIN; 3];
-        for v in &mesh.positions {
-            let v = mirror(v);
-            for axis in 0..3 {
-                low[axis] = low[axis].min(v[axis]);
-                high[axis] = high[axis].max(v[axis]);
-                data.extend(v[axis].to_le_bytes());
-            }
+        for [u, v] in &mesh.uvs {
+            data.extend(u.to_le_bytes());
+            data.extend((-v).to_le_bytes());
         }
         view(&data, start, 34962);
         accessors.push(format!(
-            concat!(
-                r#"{{"bufferView":{},"componentType":5126,"count":{},"type":"VEC3","#,
-                r#""min":[{},{},{}],"max":[{},{},{}]}}"#
-            ),
-            first, vertices, low[0], low[1], low[2], high[0], high[1], high[2]
+            r#"{{"bufferView":2,"componentType":5126,"count":{vertices},"type":"VEC2"}}"#
         ));
+        uv_attribute += r#","TEXCOORD_0":2"#;
+    }
+    let mut worn = false;
+    if skin.is_some() && textured && places.len() == vertices {
         let start = data.len();
-        // A triangle without area has no normal. glTF wants one anyway.
-        let normal = |n: &[f32; 3]| {
-            if *n == [0.0; 3] {
-                [0.0, 1.0, 0.0]
-            } else {
-                mirror(n)
-            }
-        };
-        for x in mesh.normals.iter().flat_map(normal) {
+        for x in places.iter().flatten() {
             data.extend(x.to_le_bytes());
         }
         view(&data, start, 34962);
         accessors.push(format!(
-            r#"{{"bufferView":{},"componentType":5126,"count":{vertices},"type":"VEC3"}}"#,
-            first + 1
+            r#"{{"bufferView":3,"componentType":5126,"count":{vertices},"type":"VEC2"}}"#
         ));
-        let mut uv_attribute = String::new();
-        if textured {
-            let start = data.len();
-            for [u, v] in &mesh.uvs {
-                data.extend(u.to_le_bytes());
-                data.extend((-v).to_le_bytes());
+        uv_attribute += r#","TEXCOORD_1":3"#;
+        worn = true;
+    }
+    // The triangles of each material.
+    let mut parts = std::collections::BTreeMap::<Option<usize>, Vec<&[u32; 3]>>::new();
+    for triangle in mesh.indices.as_chunks::<3>().0 {
+        let material = match skin.map(|skin| &skin.textures) {
+            Some(Textures::Tiled { looks, .. }) if worn => {
+                let heaviest = heaviest(mesh, triangle);
+                looks.iter().position(|look| look.material == heaviest)
             }
-            view(&data, start, 34962);
-            accessors.push(format!(
-                r#"{{"bufferView":{},"componentType":5126,"count":{vertices},"type":"VEC2"}}"#,
-                first + 2
+            Some(Textures::Baked { .. }) if worn => Some(0),
+            _ => None,
+        };
+        parts.entry(material).or_default().push(triangle);
+    }
+    let mut primitives = Vec::new();
+    for (material, triangles) in parts {
+        let start = data.len();
+        for triangle in &triangles {
+            for corner in [triangle[0], triangle[2], triangle[1]] {
+                data.extend(corner.to_le_bytes());
+            }
+        }
+        view(&data, start, 34963);
+        let last = accessors.len();
+        accessors.push(format!(
+            r#"{{"bufferView":{last},"componentType":5125,"count":{},"type":"SCALAR"}}"#,
+            triangles.len() * 3
+        ));
+        let material = material.map_or(String::new(), |m| format!(r#","material":{m}"#));
+        primitives.push(format!(
+                r#"{{"attributes":{{"POSITION":0,"NORMAL":1{uv_attribute}}},"indices":{last}{material}}}"#
             ));
-            uv_attribute = format!(r#","TEXCOORD_0":{}"#, first + 2);
-        }
-        let mut worn = false;
-        if skin.is_some() && textured && piece.places.len() == vertices {
-            let start = data.len();
-            for x in piece.places.iter().flatten() {
-                data.extend(x.to_le_bytes());
-            }
-            view(&data, start, 34962);
-            accessors.push(format!(
-                r#"{{"bufferView":{},"componentType":5126,"count":{vertices},"type":"VEC2"}}"#,
-                first + 3
-            ));
-            uv_attribute += &format!(r#","TEXCOORD_1":{}"#, first + 3);
-            worn = true;
-        }
-        // The triangles of each material.
-        let mut parts = std::collections::BTreeMap::<Option<usize>, Vec<&[u32; 3]>>::new();
-        for triangle in mesh.indices.as_chunks::<3>().0 {
-            let material = match skin.map(|skin| &skin.textures) {
-                Some(Textures::Tiled { looks, .. }) if worn => {
-                    let heaviest = heaviest(mesh, triangle);
-                    looks.iter().position(|look| look.material == heaviest)
-                }
-                Some(Textures::Baked { .. }) if worn => Some(0),
-                _ => None,
-            };
-            parts.entry(material).or_default().push(triangle);
-        }
-        let mut primitives = Vec::new();
-        for (material, triangles) in parts {
-            let start = data.len();
-            for triangle in &triangles {
-                for corner in [triangle[0], triangle[2], triangle[1]] {
-                    data.extend(corner.to_le_bytes());
-                }
-            }
-            view(&data, start, 34963);
-            let last = accessors.len();
-            accessors.push(format!(
-                r#"{{"bufferView":{last},"componentType":5125,"count":{},"type":"SCALAR"}}"#,
-                triangles.len() * 3
-            ));
-            let material = material.map_or(String::new(), |m| format!(r#","material":{m}"#));
-            primitives.push(format!(
-                r#"{{"attributes":{{"POSITION":{first},"NORMAL":{}{uv_attribute}}},"indices":{last}{material}}}"#,
-                first + 1
-            ));
-        }
-        meshes.push(format!(r#"{{"primitives":[{}]}}"#, primitives.join(",")));
-        for (copy, offset) in piece.offsets.iter().enumerate() {
-            // A lone object has the file's name. Otherwise each piece has a
-            // number, and each of its copies another.
-            let mut called = name.clone();
-            if nodes_in_all > 1 {
-                called += &format!("-{}", number + 1);
-            }
-            if piece.offsets.len() > 1 {
-                called += &format!("-{}", copy + 1);
-            }
-            // Adding zero turns the -0 of a mirrored 0 into 0.
-            let [x, y, z] = mirror(offset).map(|x| x + 0.0);
-            let place = if *offset == [0.0; 3] {
-                String::new()
-            } else {
-                format!(r#","translation":[{x},{y},{z}]"#)
-            };
-            nodes.push(format!(r#"{{"mesh":{number},"name":"{called}"{place}}}"#));
-        }
     }
     let mut look = String::new();
     if let Some(skin) = skin {
@@ -820,7 +770,10 @@ pub fn scene(pieces: &[Piece], name: &str, skin: Option<&Skin>) -> Result<Vec<u8
                         emission = format!(r#""emissiveFactor":[{r},{g},{b}],"#);
                     }
                     // The occlusion is the first texture.
-                    let image = look.image.map_or(String::new(), |image| {
+                    let texture = |kind: &str, image: Option<usize>| {
+                        let Some(image) = image else {
+                            return String::new();
+                        };
                         let scale = 1.0 / look.scale;
                         let offset = match look.offset {
                             [0.0, 0.0] => String::new(),
@@ -828,15 +781,18 @@ pub fn scene(pieces: &[Piece], name: &str, skin: Option<&Skin>) -> Result<Vec<u8
                         };
                         format!(
                             concat!(
-                                r#""baseColorTexture":{{"index":{},"texCoord":0,"extensions":{{"#,
+                                r#""{}":{{"index":{},"texCoord":0,"extensions":{{"#,
                                 r#""KHR_texture_transform":{{{}"scale":[{},{}]}}}}}},"#
                             ),
+                            kind,
                             image + 1,
                             offset,
                             scale,
                             scale
                         )
-                    });
+                    };
+                    let image = texture("baseColorTexture", look.image)
+                        + &texture("metallicRoughnessTexture", look.orm);
                     format!(
                         concat!(
                             r#"{{"name":"{}-{}","pbrMetallicRoughness":{{{}"#,
@@ -875,16 +831,15 @@ pub fn scene(pieces: &[Piece], name: &str, skin: Option<&Skin>) -> Result<Vec<u8
             images.join(",")
         );
     }
-    let listed: Vec<String> = (0..nodes.len()).map(|i| i.to_string()).collect();
     let mut json = format!(
         concat!(
             r#"{{"asset":{{"version":"2.0","generator":"Slime"}},"scene":0,"#,
-            r#""scenes":[{{"nodes":[{}]}}],"nodes":[{}],"meshes":[{}],{}"#,
+            r#""scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0,"name":"{}"}}],"#,
+            r#""meshes":[{{"primitives":[{}]}}],{}"#,
             r#""buffers":[{{"byteLength":{}}}],"bufferViews":[{}],"accessors":[{}]}}"#
         ),
-        listed.join(","),
-        nodes.join(","),
-        meshes.join(","),
+        name,
+        primitives.join(","),
         look,
         data.len(),
         views.join(","),
@@ -968,12 +923,7 @@ mod tests {
                 emission: Some(vec![6]),
             },
         };
-        let piece = Piece {
-            mesh: &mesh,
-            offsets: &[[0.0; 3]],
-            places: &places,
-        };
-        let file = scene(&[piece], "ball", Some(&skin)).unwrap();
+        let file = scene(&mesh, &places, "ball", Some(&skin)).unwrap();
         let json = u32::from_le_bytes(file[12..16].try_into().unwrap()) as usize;
         let text = std::str::from_utf8(&file[20..20 + json]).unwrap();
         assert!(
@@ -1007,6 +957,7 @@ mod tests {
             material,
             colour: [1.0, 0.5, 0.25],
             image,
+            orm: image,
             roughness: 0.5,
             metallic: 0.0,
             scale: 4.0,
@@ -1021,12 +972,7 @@ mod tests {
                 looks: vec![look(0, None), look(3, Some(0))],
             },
         };
-        let piece = Piece {
-            mesh: &mesh,
-            offsets: &[[0.0; 3]],
-            places: &places,
-        };
-        let file = scene(&[piece], "ball", Some(&skin)).unwrap();
+        let file = scene(&mesh, &places, "ball", Some(&skin)).unwrap();
         let json = u32::from_le_bytes(file[12..16].try_into().unwrap()) as usize;
         let text = std::str::from_utf8(&file[20..20 + json]).unwrap();
         for part in [
@@ -1034,6 +980,7 @@ mod tests {
             r#""indices":5,"material":1}"#,
             r#""extensionsUsed":["KHR_texture_transform"]"#,
             r#""baseColorTexture":{"index":1,"texCoord":0,"extensions":{"KHR_texture_transform":{"offset":[0.5,0.75],"scale":[0.25,0.25]}}}"#,
+            r#""metallicRoughnessTexture":{"index":1,"texCoord":0,"extensions""#,
             r#""occlusionTexture":{"index":0,"texCoord":1}"#,
             r#""emissiveFactor":[0.5,0.25,0]"#,
             r#""textures":[{"sampler":0,"source":0},{"sampler":1,"source":1}]"#,
@@ -1240,39 +1187,6 @@ mod tests {
         let mesh = surface_nets(&grid, &vec![1.0; grid.samples()]);
         assert!(mesh.indices.is_empty() && mesh.positions.is_empty());
         assert!(glb(&mesh, "empty").is_err());
-    }
-
-    #[test]
-    fn a_scene_has_a_node_for_every_copy_of_every_piece() {
-        let (_, ball) = ball(1.0, 8);
-        let pieces = [
-            Piece {
-                mesh: &ball,
-                offsets: &[[0.0; 3], [3.0, 0.0, 2.0]],
-                places: &[],
-            },
-            Piece {
-                mesh: &ball,
-                offsets: &[[0.0, 5.0, 0.0]],
-                places: &[],
-            },
-        ];
-        let file = scene(&pieces, "town", None).unwrap();
-        let json = u32::from_le_bytes(file[12..16].try_into().unwrap()) as usize;
-        let text = std::str::from_utf8(&file[20..20 + json]).unwrap();
-        assert!(text.contains(r#""scenes":[{"nodes":[0,1,2]}]"#), "{text}");
-        // The first copy is where the mesh is. z is turned round.
-        assert!(text.contains(r#"{"mesh":0,"name":"town-1-1"}"#), "{text}");
-        assert!(text.contains(r#"{"mesh":0,"name":"town-1-2","translation":[3,0,-2]}"#));
-        assert!(text.contains(r#"{"mesh":1,"name":"town-2","translation":[0,5,0]}"#));
-        // Two meshes of three accessors each, the second after the first.
-        assert_eq!(text.matches(r#""primitives""#).count(), 2);
-        assert!(text.contains(r#"{"attributes":{"POSITION":3,"NORMAL":4},"indices":5}"#));
-        let data = u32::from_le_bytes(file[20 + json..24 + json].try_into().unwrap()) as usize;
-        assert_eq!(
-            data,
-            2 * (ball.positions.len() * 24 + ball.indices.len() * 4)
-        );
     }
 
     #[test]

@@ -61,12 +61,12 @@ fn fs_card(seen: Seen) -> @location(0) vec4f {
     let colour = cut(seen);
     let eye = frame.look_at.xyz + orbit(vec3f(0.0, 0.0, -frame.camera.z));
     let to_eye = eye - seen.world;
-    let light = frame.sun.xyz;
+    let light = frame.light.xyz;
     let normal = normalize(seen.normal);
     // A card is thin: half the light that falls on its back comes through.
     let facing = dot(normal, light) * sign(dot(normal, to_eye));
     let lit = max(facing, -0.5 * facing);
-    return vec4f(colour * brightened(lit), length(to_eye));
+    return vec4f(colour * daylight(normal * sign(dot(normal, to_eye)), lit), length(to_eye));
 }
 
 // Which way the card faces, toward the eye, instead of its colour.

@@ -201,6 +201,9 @@ impl fmt::Display for Program {
                 short(m.roughness),
                 short(m.metallic)
             )?;
+            if let Some(path) = &m.orm {
+                write!(f, ", orm {path}")?;
+            }
             if m.scale != 1.0 {
                 write!(f, ", scale {}", short(m.scale))?;
             }
@@ -209,6 +212,9 @@ impl fmt::Display for Program {
             }
             if m.triplanar {
                 write!(f, ", triplanar")?;
+            }
+            if m.reflections {
+                write!(f, ", reflections")?;
             }
             if m.emission != [0.0; 3] {
                 write!(f, ", emission {}", triple(m.emission))?;
@@ -222,6 +228,9 @@ impl fmt::Display for Program {
                 self.cards.len(),
                 self.card_images.len()
             )?;
+        }
+        for path in &self.missing {
+            writeln!(f, "  missing    {path}")?;
         }
         for p in &self.params {
             writeln!(

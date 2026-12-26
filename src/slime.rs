@@ -11,6 +11,7 @@ mod eval;
 pub mod measure;
 #[cfg(not(test))]
 mod measure;
+mod memory;
 mod params;
 mod syntax;
 #[cfg(test)]
@@ -24,12 +25,14 @@ pub use cards::Card;
 #[cfg(test)]
 pub use code::without_skips;
 use code::*;
+use memory::Memory;
 pub use params::Frame;
 pub use params::Parameter;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 type Result<T> = std::result::Result<T, String>;
 pub type Instruction = [u32; 4];
@@ -50,6 +53,9 @@ pub struct Material {
     pub roughness: f32,
     /// From 0, not a metal, to 1, a metal.
     pub metallic: f32,
+    /// The path of an ORM map: an image with the occlusion in red, roughness in
+    /// green and metalness in blue. The two numbers above are factors for it.
+    pub orm: Option<String>,
     /// How many units wide and high the image of a texture is.
     pub scale: f32,
     /// The point of the image that goes where its upper left corner would be,
@@ -58,6 +64,8 @@ pub struct Material {
     /// Whether the image is laid through the world along the three axes,
     /// instead of by the texture coordinates of the shape.
     pub triplanar: bool,
+    /// Whether it reflects the model where it is smooth, when reflections are on.
+    pub reflections: bool,
     /// The light that the surface gives off by itself: red, green and blue
     /// from 0 to 1.
     pub emission: [f32; 3],
@@ -78,13 +86,26 @@ impl Default for Material {
             color: Color::Rgb([0.8; 3]),
             roughness: 0.5,
             metallic: 0.0,
+            orm: None,
             scale: 1.0,
             offset: [0.0; 2],
             triplanar: false,
+            reflections: false,
             emission: [0.0; 3],
         }
     }
 }
+impl Material {
+    /// What a surface gets when an image of its material is not there: slime.
+    fn missing() -> Self {
+        Self {
+            color: Color::Rgb([0.08, 0.95, 0.03]),
+            roughness: 0.25,
+            ..Self::default()
+        }
+    }
+}
+
 /// Cleared by --no-cull: emit no SKIP and give the program no bound, to
 /// compare a culled picture with the plain one.
 pub static CULL: AtomicBool = AtomicBool::new(true);
@@ -109,7 +130,8 @@ pub struct Program {
     /// Boxes to draw: the whole model's, then every hard union's. Each is a
     /// centre and three half axes in world space. The centre's fourth number
     /// is how deeply the union is nested: 0 for the whole model, 1 for an
-    /// outermost union. The least nested come first.
+    /// outermost union. The least nested come first. Only the Box view needs
+    /// them, so they are empty until `outline`.
     pub outlines: Vec<[[f32; 4]; 4]>,
     /// The numeric inputs of the entry function. Their values are written into the
     /// records, so call `refresh` after changing one.
@@ -122,23 +144,33 @@ pub struct Program {
     pub materials: Vec<Material>,
     /// The image of each material that has a texture for its colour.
     pub images: Vec<Option<Arc<Image>>>,
+    /// The ORM map of each material that has one.
+    pub maps: Vec<Option<Arc<Image>>>,
     /// The height maps of the model. DISPLACE names one by its place here.
     pub heights: Vec<Arc<HeightMap>>,
     /// The cards, which the renderer draws beside the records, and the
     /// images that they name by place.
     pub cards: Vec<Card>,
     pub card_images: Vec<Arc<Image>>,
-    /// The parts that an export writes as objects of their own. Empty when
-    /// the model is one object.
-    pub objects: Vec<Object>,
+    /// The images that are not there, as the source names them. What they were
+    /// for is green.
+    pub missing: Vec<String>,
     /// The name of the function that was built.
     pub entry: String,
+    /// Tells the programs apart that this run has built.
+    number: u64,
     source: String,
     /// Where the paths of textures start: the folder of the source file.
     folder: PathBuf,
 }
 
 impl Program {
+    /// The different images of the materials, and the place among them of each
+    /// material's image, and then of each one's ORM map.
+    pub fn layers(&self) -> (Vec<Arc<Image>>, Vec<Option<usize>>) {
+        crate::texture::layers(&[&self.images[..], &self.maps].concat())
+    }
+
     /// Whether it has a TAPERED.
     pub fn tapered(&self) -> bool {
         instructions(&self.ops).any(|(_, op)| Word(op[0]).number() == TAPERED)
@@ -146,115 +178,6 @@ impl Program {
     /// Whether it has paint that fades at the edge of its region.
     pub fn fades(&self) -> bool {
         instructions(&self.ops).any(|(_, op)| ends_region(op) && op[1] != 0)
-    }
-}
-
-/// A part of the model that stands by itself: an operand of the model's
-/// outermost union, or what an array repeats.
-#[derive(Debug, Clone)]
-pub struct Object {
-    /// The part where its first copy stands. Only what meshing needs of a
-    /// program is filled in.
-    pub program: Program,
-    /// The rows of an array around the part, outermost last: how many
-    /// copies, and the step from one to the next in the world.
-    pub rows: Vec<(u32, [f32; 3])>,
-}
-
-/// The most copies of one object that an export writes.
-const MAX_COPIES: usize = 100_000;
-
-impl Object {
-    /// Where each copy stands, from the first.
-    pub fn offsets(&self) -> Result<Vec<[f32; 3]>> {
-        let copies: usize = self.rows.iter().map(|(count, _)| *count as usize).product();
-        if copies > MAX_COPIES {
-            return Err(format!(
-                "an array makes {copies} copies, and an export holds {MAX_COPIES} of one object"
-            ));
-        }
-        let mut offsets = vec![[0.0; 3]];
-        for (count, step) in &self.rows {
-            let row = |k: u32| step.map(|x| x * k as f32);
-            let at =
-                |from: &[f32; 3], by: [f32; 3]| [from[0] + by[0], from[1] + by[1], from[2] + by[2]];
-            offsets = (0..*count)
-                .flat_map(|k| offsets.iter().map(move |from| at(from, row(k))))
-                .collect();
-        }
-        Ok(offsets)
-    }
-}
-
-/// A part on its way to becoming an Object.
-struct Part {
-    shape: Shape,
-    rows: Vec<(u32, [f32; 3])>,
-}
-
-/// Splits a solid into the parts that stand by themselves. Moving, turning,
-/// scaling and painting a union is the same as doing it to each operand, and
-/// an array is its shape in a row, so the split looks through those for the
-/// outermost union and takes its operands. `whole` says no union has been
-/// split yet: the operands of the one that is split stay whole.
-fn split(shape: &Shape, whole: bool) -> Result<Vec<Part>> {
-    let number = |op: &Instruction| [1, 2, 3].map(|i| f32::from_bits(op[i]));
-    let rewrap = |inner: Vec<Part>, kind: &dyn Fn(Shape) -> Kind| -> Result<Vec<Part>> {
-        let wrapped = |part: Part| {
-            Ok(Part {
-                shape: Node::new(shape.dim, shape.radius, kind(part.shape))?,
-                rows: part.rows,
-            })
-        };
-        inner.into_iter().map(wrapped).collect()
-    };
-    match &shape.kind {
-        Kind::Fold(op, operands) if op[0] == UNION && whole => {
-            let mut parts = Vec::new();
-            for operand in operands {
-                parts.extend(split(operand, false)?);
-            }
-            Ok(parts)
-        }
-        Kind::Transform(op, child) if matches!(op[0], TRANSLATE | ROTATE | SCALE) => {
-            let mut parts = rewrap(split(child, whole)?, &|s| Kind::Transform(*op, s))?;
-            // A step inside the transform, as the world has it.
-            for (_, step) in parts.iter_mut().flat_map(|part| &mut part.rows) {
-                *step = match op[0] {
-                    ROTATE => bounds::rotated(*step, number(op)),
-                    SCALE => step.map(|x| x * number(op)[0]),
-                    _ => *step,
-                };
-            }
-            Ok(parts)
-        }
-        Kind::Modifier(op, child) if op[0] == PAINT => {
-            rewrap(split(child, whole)?, &|s| Kind::Modifier(*op, s))
-        }
-        // The region paints each part where that stands. In a row it would
-        // paint every copy like the first, so a row stays whole.
-        Kind::Region(op, region, child) => {
-            let parts = split(child, whole)?;
-            if parts.iter().any(|part| !part.rows.is_empty()) {
-                return Ok(vec![Part {
-                    shape: shape.clone(),
-                    rows: Vec::new(),
-                }]);
-            }
-            rewrap(parts, &|s| Kind::Region(*op, region.clone(), s))
-        }
-        Kind::Copies(fold, child) if shape.dim == 3 && fold[0][0] == ARRAY => {
-            let mut parts = split(child, whole)?;
-            for part in &mut parts {
-                part.rows
-                    .push((f32::from_bits(fold[0][1]) as u32, number(&fold[1])));
-            }
-            Ok(parts)
-        }
-        _ => Ok(vec![Part {
-            shape: shape.clone(),
-            rows: Vec::new(),
-        }]),
     }
 }
 
@@ -304,10 +227,70 @@ impl Program {
             .unwrap_or(1)
     }
 
-    /// Encodes the source again with the parameters' current values. On an
+    /// Encodes the source again with the parameters' current values. Only the
+    /// function calls that a changed value reaches are worked out again. On an
     /// error the program is left as it was.
     pub fn refresh(&mut self) -> Result<()> {
-        *self = build(&self.source, &self.entry, &self.params, &self.folder)?;
+        let old = MEMORY.take();
+        let mut old = old.filter(|m| m.source == self.source && m.folder == self.folder);
+        if let Some(memory) = &mut old {
+            if memory.next() {
+                if let Ok(program) = build(memory, &self.entry, &self.params) {
+                    MEMORY.set(old);
+                    *self = program;
+                    return Ok(());
+                }
+            } else {
+                old = None;
+            }
+        }
+        // What is out of use can be in the way, so an error only counts if
+        // it comes without a memory too.
+        let mut memory = Memory::new(&self.source, &self.folder)?;
+        match build(&mut memory, &self.entry, &self.params) {
+            Ok(program) => {
+                MEMORY.set(Some(memory));
+                *self = program;
+                Ok(())
+            }
+            Err(e) => {
+                MEMORY.set(old);
+                Err(e)
+            }
+        }
+    }
+
+    /// Finds the boxes to draw, if that has not been done.
+    pub fn outline(&mut self) -> Result<()> {
+        if !self.outlines.is_empty() || self.bound.is_none() {
+            return Ok(());
+        }
+        let shape = |number: u64| {
+            MEMORY.with_borrow(|memory| {
+                let (of, shape) = memory.as_ref()?.shape.as_ref()?;
+                (*of == number).then(|| shape.clone())
+            })
+        };
+        let shape = match shape(self.number) {
+            Some(shape) => shape,
+            None => {
+                self.refresh()?;
+                shape(self.number).ok_or("the shape is gone")?
+            }
+        };
+        let Some(Bound { centre, half, turn }) = self.bound else {
+            return Ok(());
+        };
+        let unit = |i: usize| [0, 1, 2].map(|j| (i == j) as u8 as f32 * half[i]);
+        let c = bounds::rotated(centre, turn);
+        let axis = |i: usize| {
+            let [x, y, z] = bounds::rotated(unit(i), turn);
+            [x, y, z, 0.0]
+        };
+        let mut outlines = vec![[[c[0], c[1], c[2], 0.0], axis(0), axis(1), axis(2)]];
+        shape.outline(Placement::WORLD, 1, &mut outlines);
+        outlines.sort_by(|a, b| a[0][3].total_cmp(&b[0][3]));
+        self.outlines = outlines;
         Ok(())
     }
 
@@ -497,10 +480,15 @@ impl Node {
     }
 }
 
+thread_local! {
+    /// What building the last program has left for `refresh`.
+    static MEMORY: RefCell<Option<Memory>> = const { RefCell::new(None) };
+}
+
 /// Tests call their entry function `myshape`.
 #[cfg(test)]
 pub fn encode(source: &str) -> Result<Program> {
-    build(source, "myshape", &[], Path::new(""))
+    encode_with(source, "myshape", &[], Path::new(""))
 }
 
 /// Encodes the solid that the function named `entry` returns. A parameter
@@ -512,35 +500,92 @@ pub fn encode_with(
     chosen: &[Parameter],
     folder: &Path,
 ) -> Result<Program> {
-    build(source, entry, chosen, folder)
+    // Two models at a time could be too much to have in memory.
+    MEMORY.set(None);
+    let mut memory = Memory::new(source, folder)?;
+    let program = build(&mut memory, entry, chosen)?;
+    MEMORY.set(Some(memory));
+    Ok(program)
 }
 
-fn build(source: &str, entry: &str, chosen: &[Parameter], folder: &Path) -> Result<Program> {
-    let forms = syntax::parse(source)?;
-    // What construction has read stays in memory until it is read again below.
-    let (whole, params, materials, maps, pictures, _read) =
-        eval::construct(&forms, entry, chosen, folder, None)?;
-    // Each file is looked up once, however many materials show a part of it.
-    let mut known: HashMap<&str, Arc<Image>> = HashMap::new();
-    let mut images = Vec::with_capacity(materials.len());
-    for material in &materials {
-        let Color::Texture(path) = &material.color else {
-            images.push(None);
-            continue;
-        };
-        let image = match known.get(path.as_str()) {
-            Some(image) => image.clone(),
-            None => crate::texture::shared(&folder.join(path))?,
-        };
-        known.insert(path, image.clone());
-        images.push(Some(image));
+fn build(memory: &mut Memory, entry: &str, chosen: &[Parameter]) -> Result<Program> {
+    static BUILT: AtomicU64 = AtomicU64::new(0);
+    let (whole, params) = eval::construct(memory, entry, chosen, None)?;
+    if whole.dim != 3 {
+        return Err(format!(
+            "{entry} returns a profile. Use extrude or revolve to make a solid"
+        ));
     }
-    if crate::texture::layers(&images).0.len() > MAX_IMAGES {
+    let solid = cards::solids(&whole)?;
+    let shape = solid.map_or_else(cards::nothing, Ok)?;
+    let ops = shape.program()?;
+    let (positions, distances) = stack_depths(&ops)?;
+    let mut materials = memory.materials.clone();
+    if memory.now > 0 {
+        // Those that only earlier builds had keep their place, without images.
+        let mut used = vec![false; materials.len()];
+        for slot in instructions(&ops).filter_map(|(_, op)| Word(op[0]).material()) {
+            used[slot as usize] = true;
+        }
+        for (material, used) in materials.iter_mut().zip(used) {
+            if !used {
+                *material = Material::default();
+            }
+        }
+    }
+    let folder = &memory.folder;
+    // Each file is looked up once, however many materials show a part of it.
+    let mut known: HashMap<String, Arc<Image>> = HashMap::new();
+    let mut missing = Vec::new();
+    // None for one that is not there. One that cannot be read is an error.
+    let mut load = |path: &str| -> Result<Option<Arc<Image>>> {
+        if let Some(image) = known.get(path) {
+            return Ok(Some(image.clone()));
+        }
+        let file = folder.join(path);
+        if !file.exists() {
+            if !missing.iter().any(|known| known == path) {
+                missing.push(path.to_owned());
+            }
+            return Ok(None);
+        }
+        let image = crate::texture::shared(&file)?;
+        known.insert(path.to_owned(), image.clone());
+        Ok(Some(image))
+    };
+    let mut images = Vec::with_capacity(materials.len());
+    let mut orms = Vec::with_capacity(materials.len());
+    for material in &mut materials {
+        let image = match &material.color {
+            Color::Texture(path) => load(path)?,
+            Color::Rgb(_) => None,
+        };
+        let orm = match &material.orm {
+            Some(path) => load(path)?,
+            None => None,
+        };
+        let whole = image.is_some() == matches!(material.color, Color::Texture(_))
+            && orm.is_some() == material.orm.is_some();
+        if whole {
+            images.push(image);
+            orms.push(orm);
+        } else {
+            *material = Material::missing();
+            images.push(None);
+            orms.push(None);
+        }
+    }
+    if crate::texture::layers(&[&images[..], &orms].concat())
+        .0
+        .len()
+        > MAX_IMAGES
+    {
         return Err(format!(
             "the materials of a model can use {MAX_IMAGES} different images"
         ));
     }
-    let maps = maps
+    let maps = memory
+        .maps
         .iter()
         .map(|path| heights::shared(&folder.join(&**path)));
     let heights = maps.collect::<Result<Vec<_>>>()?;
@@ -551,53 +596,15 @@ fn build(source: &str, entry: &str, chosen: &[Parameter], folder: &Path) -> Resu
             heights::MAX_PIXELS
         ));
     }
-    if whole.dim != 3 {
-        return Err(format!(
-            "{entry} returns a profile. Use extrude or revolve to make a solid"
-        ));
-    }
-    let pictures = pictures
+    let pictures = memory
+        .pictures
         .iter()
-        .map(|path| crate::texture::shared(&folder.join(&**path)));
+        .map(|path| Ok(load(path)?.unwrap_or_else(|| Arc::new(Image::missing()))));
     let card_images = pictures.collect::<Result<Vec<_>>>()?;
     let aspect = |image: &Arc<Image>| image.width as f32 / image.height as f32;
     let aspects: Vec<f32> = card_images.iter().map(aspect).collect();
     let mut cards = Vec::new();
     cards::collect(&whole, Placement::WORLD, &aspects, &mut cards)?;
-    let solid = cards::solids(&whole)?;
-    let shape = solid.map_or_else(cards::nothing, Ok)?;
-    let ops = shape.program()?;
-    let (positions, distances) = stack_depths(&ops)?;
-    let mut objects = Vec::new();
-    let parts = split(&shape, true)?;
-    if parts.len() > 1 || parts.iter().any(|part| !part.rows.is_empty()) {
-        for part in parts {
-            let ops = part.shape.program()?;
-            let (positions, distances) = stack_depths(&ops)?;
-            let program = Program {
-                ops,
-                positions,
-                distances,
-                bound: None,
-                outlines: Vec::new(),
-                params: Vec::new(),
-                span: [part.shape.bound.min, part.shape.bound.max],
-                materials: Vec::new(),
-                images: Vec::new(),
-                heights: heights.clone(),
-                cards: Vec::new(),
-                card_images: Vec::new(),
-                objects: Vec::new(),
-                entry: entry.to_owned(),
-                source: String::new(),
-                folder: PathBuf::new(),
-            };
-            objects.push(Object {
-                program,
-                rows: part.rows,
-            });
-        }
-    }
     let cull = CULL.load(Ordering::Relaxed);
     // Under a rotation of the whole model, the box of what is turned fits
     // better than a box around the turned shape.
@@ -610,34 +617,27 @@ fn build(source: &str, entry: &str, chosen: &[Parameter], folder: &Path) -> Resu
     // Padded so that surfaces touching the box stay inside it.
     let half = inner.half().map(|h| h * 1.001 + 1e-4);
     let centre = inner.centre();
-    let mut outlines = Vec::new();
-    if cull {
-        let unit = |i: usize| [0, 1, 2].map(|j| (i == j) as u8 as f32 * half[i]);
-        let c = bounds::rotated(centre, turn);
-        let axis = |i: usize| {
-            let [x, y, z] = bounds::rotated(unit(i), turn);
-            [x, y, z, 0.0]
-        };
-        outlines.push([[c[0], c[1], c[2], 0.0], axis(0), axis(1), axis(2)]);
-        shape.outline(Placement::WORLD, 1, &mut outlines);
-        outlines.sort_by(|a, b| a[0][3].total_cmp(&b[0][3]));
-    }
+    let span = [shape.bound.min, shape.bound.max];
+    let number = BUILT.fetch_add(1, Ordering::Relaxed);
+    memory.shape = Some((number, shape));
     Ok(Program {
         ops,
         positions,
         distances,
         bound: cull.then_some(Bound { centre, half, turn }),
-        outlines,
+        outlines: Vec::new(),
         params,
-        span: [shape.bound.min, shape.bound.max],
+        span,
         materials,
         images,
+        maps: orms,
         heights,
         cards,
         card_images,
-        objects,
+        missing,
         entry: entry.to_owned(),
-        source: source.to_owned(),
-        folder: folder.to_owned(),
+        number,
+        source: memory.source.clone(),
+        folder: memory.folder.clone(),
     })
 }

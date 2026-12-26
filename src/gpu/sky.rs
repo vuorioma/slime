@@ -1,4 +1,5 @@
-//! The light of the model: a photographed sky all around it, and the sun in it.
+//! The light of the model: a photographed sky all around it, and the sun in it,
+//! or a picture of one's own.
 //!
 //! resources/sky.hdr is "Kloofendal 48d Partly Cloudy (Pure Sky)" from Poly
 //! Haven, CC0. Its columns go once around the horizon and its rows from
@@ -25,7 +26,7 @@ const SUN: [f32; 2] = [-0.45, -0.62];
 
 /// Light in linear red, green and blue, top row first.
 #[derive(Clone)]
-pub(super) struct Light {
+pub struct Light {
     width: usize,
     height: usize,
     rgb: Vec<[f32; 3]>,
@@ -36,8 +37,22 @@ fn brightness([r, g, b]: [f32; 3]) -> f32 {
 }
 
 impl Light {
+    /// The picture in a Radiance file, for a model that has its own.
+    pub fn open(path: &std::path::Path) -> Result<Self, String> {
+        let failed = |why: &str| format!("{}: {why}", path.display());
+        let file = std::fs::read(path).map_err(|e| failed(&e.to_string()))?;
+        let light = Self::read(&file).ok_or(failed("not a Radiance file with packed rows"))?;
+        let fits = light.width.is_power_of_two() && (64..=8192).contains(&light.width);
+        if !fits || light.width != 2 * light.height {
+            return Err(failed(
+                "a sky is twice as wide as high, and 64, 128, 256 and so on up to 8192 pixels wide",
+            ));
+        }
+        Ok(light)
+    }
+
     /// Reads a Radiance file whose rows are run-length encoded.
-    pub(super) fn read(file: &[u8]) -> Option<Self> {
+    fn read(file: &[u8]) -> Option<Self> {
         // Lines of text, an empty one, and the size.
         let end = file.windows(2).position(|pair| pair == b"\n\n")? + 2;
         let line = end + file[end..].iter().position(|byte| *byte == b'\n')?;
@@ -110,15 +125,43 @@ impl Light {
         self.direction(brightest % self.width, brightest / self.width)
     }
 
+    /// What the sun adds to the light on a matte surface that faces it: how much
+    /// brighter the sky is within a few degrees of it than just around that.
+    fn sunshine(&self) -> [f32; 3] {
+        let sun = self.sun();
+        let [mut near, mut ring] = [([0.0f32; 3], 0.0f32); 2];
+        for y in 0..self.height {
+            for x in 0..self.width {
+                let way = self.direction(x, y);
+                let along: f32 = (0..3).map(|i| way[i] * sun[i]).sum();
+                let (sum, whole) = match along.clamp(-1.0, 1.0).acos().to_degrees() {
+                    apart if apart < 4.0 => &mut near,
+                    apart if apart < 6.0 => &mut ring,
+                    _ => continue,
+                };
+                // How much of the sky the pixel is.
+                let part = (1.0 - way[1] * way[1]).max(0.0).sqrt() * std::f32::consts::TAU
+                    / self.width as f32
+                    * std::f32::consts::PI
+                    / self.height as f32;
+                *whole += part;
+                for (sum, light) in sum.iter_mut().zip(self.rgb[y * self.width + x]) {
+                    *sum += part * light;
+                }
+            }
+        }
+        let share = near.1 / ring.1.max(1e-9);
+        [0, 1, 2].map(|i| (near.0[i] - share * ring.0[i]).max(0.0) / std::f32::consts::PI)
+    }
+
     fn brightest(&self) -> usize {
         (0..self.rgb.len())
             .max_by(|a, b| brightness(self.rgb[*a]).total_cmp(&brightness(self.rgb[*b])))
             .unwrap_or(0)
     }
 
-    /// Turns the sky so that its brightest place stands at SUN, and sets the
-    /// exposure by WHITE.
-    fn arranged(mut self) -> Self {
+    /// Turns the sky so that its brightest place stands at SUN.
+    fn turned(mut self) -> Self {
         let brightest = self.brightest();
         let wanted = SUN[0].atan2(SUN[1]) / std::f32::consts::TAU + 0.5;
         let column = (wanted * self.width as f32) as usize % self.width;
@@ -126,6 +169,11 @@ impl Light {
         for row in self.rgb.chunks_mut(self.width) {
             row.rotate_right(by);
         }
+        self
+    }
+
+    /// Sets the exposure by WHITE.
+    fn exposed(mut self) -> Self {
         // What a white surface that faces up sends back.
         let (mut sum, mut whole) = (0.0, 0.0);
         for y in 0..self.height / 2 {
@@ -253,8 +301,13 @@ pub(super) fn matte_shader() -> String {
 
 /// The sky on the GPU, blurred for every roughness.
 pub(super) struct Sky {
+    /// Whether this is a picture of one's own. It is used as it is, and no sun
+    /// is looked for in it.
+    pub(super) own: bool,
     /// Toward the sun.
-    pub(super) sun: [f32; 3],
+    sun: [f32; 3],
+    /// What the sun adds to the light on a matte surface that faces it.
+    sunshine: [f32; 3],
     /// As it is in the file, for the background.
     clear: wgpu::TextureView,
     shiny: wgpu::TextureView,
@@ -263,14 +316,28 @@ pub(super) struct Sky {
 }
 
 impl Sky {
-    pub(super) fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+    pub(super) fn new(device: &wgpu::Device, queue: &wgpu::Queue, own: Option<&Light>) -> Self {
+        if let Some(own) = own {
+            // The views without materials still shade by a direction.
+            let [x, z] = SUN;
+            let far = (x * x + z * z + 1.0).sqrt();
+            let sun = [x / far, 1.0 / far, z / far];
+            return Self::from(device, queue, own.clone().exposed(), sun, None);
+        }
         let light = Light::read(FILE).expect("resources/sky.hdr is a Radiance file");
-        Self::from(device, queue, light)
+        let light = light.turned().exposed();
+        let (sun, sunshine) = (light.sun(), light.sunshine());
+        Self::from(device, queue, light, sun, Some(sunshine))
     }
 
-    fn from(device: &wgpu::Device, queue: &wgpu::Queue, light: Light) -> Self {
-        let mut light = light.arranged();
-        let sun = light.sun();
+    /// Without sunshine it is a picture of one's own.
+    fn from(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        mut light: Light,
+        sun: [f32; 3],
+        sunshine: Option<[f32; 3]>,
+    ) -> Self {
         let texels = |light: &Light| -> Vec<u16> {
             let rgba = light.rgb.iter().map(|[r, g, b]| [*r, *g, *b, 1.0]);
             rgba.flat_map(|rgba| rgba.map(half_float)).collect()
@@ -378,7 +445,9 @@ impl Sky {
         );
         queue.submit([encoder.finish()]);
         Self {
+            own: sunshine.is_none(),
             sun,
+            sunshine: sunshine.unwrap_or_default(),
             clear,
             shiny,
             matte,
@@ -386,24 +455,41 @@ impl Sky {
         }
     }
 
-    /// Says where the sun is.
+    /// Says where the sun is, and how bright.
     pub(super) fn write(&self, frame: &mut Frame) {
         let [x, y, z] = self.sun;
-        frame[6] = [x, y, z, 0.0];
+        frame[6] = [x, y, z, !self.own as u8 as f32];
+        let [r, g, b] = self.sunshine;
+        frame[8] = [r, g, b, 0.0];
+        frame[9] = frame[6];
     }
 
-    /// What the tracer reads: the background and the reflections.
-    pub(super) fn entries(&self) -> [wgpu::BindGroupEntry<'_>; 3] {
+    /// What the tracer reads: the background, the reflections and the light on
+    /// matte surfaces.
+    pub(super) fn entries(&self) -> [wgpu::BindGroupEntry<'_>; 4] {
         let picture = |binding, view| wgpu::BindGroupEntry {
             binding,
             resource: wgpu::BindingResource::TextureView(view),
         };
+        let [evenly, soft] = self.soft_entries();
         [
             picture(7, &self.clear),
             picture(8, &self.shiny),
+            evenly,
+            soft,
+        ]
+    }
+
+    /// The part of them that lights a matte surface.
+    pub(super) fn soft_entries(&self) -> [wgpu::BindGroupEntry<'_>; 2] {
+        [
             wgpu::BindGroupEntry {
                 binding: 13,
                 resource: wgpu::BindingResource::Sampler(&self.smoothly),
+            },
+            wgpu::BindGroupEntry {
+                binding: 14,
+                resource: wgpu::BindingResource::TextureView(&self.matte),
             },
         ]
     }
@@ -441,13 +527,40 @@ mod tests {
     fn the_sun_stands_where_it_should() {
         let light = Light::read(FILE).unwrap();
         assert_eq!((light.width, light.height), (2048, 1024));
-        let light = light.half().arranged();
+        let light = light.half().turned().exposed();
         let [x, y, z] = light.sun();
         assert!(y > 0.5, "the sun is {y} up");
         let along = (x * SUN[0] + z * SUN[1]) / x.hypot(z) / SUN[0].hypot(SUN[1]);
         assert!(along > 0.999, "{x} {z}");
+        // It gives a surface that faces up more than the rest of the sky does,
+        // and not more than all of it.
+        let up = brightness(light.sunshine()) * y;
+        assert!(up > 0.5 * WHITE && up < WHITE, "{up}");
         assert!(Light::read(&FILE[..5000]).is_none());
         assert!(Light::read(b"not a sky").is_none());
+    }
+
+    #[test]
+    fn a_sky_of_ones_own_has_the_right_shape() {
+        let folder = std::env::temp_dir().join(format!("slime-sky-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let open = |width: usize, height: usize| {
+            let mut file = format!("#?RADIANCE\n\n-Y {height} +X {width}\n").into_bytes();
+            for _ in 0..height {
+                file.extend([2, 2, (width >> 8) as u8, width as u8]);
+                for _ in 0..4 {
+                    file.extend([128 + (width / 2) as u8, 128].repeat(2));
+                }
+            }
+            let path = folder.join(format!("{width}.hdr"));
+            std::fs::write(&path, file).unwrap();
+            Light::open(&path)
+        };
+        assert_eq!(open(64, 32).unwrap().rgb[0], [0.5; 3]);
+        assert!(open(64, 64).is_err());
+        assert!(open(96, 48).is_err());
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(Light::open(&folder.join("64.hdr")).is_err());
     }
 
     #[test]

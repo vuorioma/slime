@@ -3,8 +3,7 @@
 //! cannot be used for that.
 //!
 //! The triangles are gathered into charts: connected parts that face about
-//! the same way, laid flat. The charts of an object are packed into a block,
-//! and every copy of the object has a block of its own, laid out alike.
+//! the same way, laid flat, and packed.
 use crate::mesh::Mesh;
 use crate::progress::Progress;
 use std::collections::HashSet;
@@ -19,10 +18,8 @@ const BEND: f32 = 0.7;
 const GUTTER: u32 = 2;
 /// The sides that the texture can be asked to have, in texels.
 pub const SIDES: std::ops::RangeInclusive<u32> = 256..=8192;
-/// An object with more copies than this has one block for all of them.
-const MOST_BLOCKS: usize = 64;
 
-/// A texel that lies on an object, or right beside its chart.
+/// A texel that lies on the mesh, or right beside its chart.
 pub struct Texel {
     pub at: [u32; 2],
     /// The triangle it is on, and how much of its first two corners it has.
@@ -30,18 +27,18 @@ pub struct Texel {
     parts: [f32; 2],
 }
 
-pub struct Object {
+pub struct Atlas {
+    pub size: [u32; 2],
+    /// How wide a texel is on the surface.
+    pub texel: f32,
     /// The mesh, with the vertices between two charts doubled.
     pub mesh: Mesh,
-    /// One per vertex: its place in the block, in texels.
+    /// One per vertex: its place in the texture, in texels.
     pub places: Vec<V2>,
     pub texels: Vec<Texel>,
-    /// The first corner of the block of each copy. All the same when the
-    /// copies share one.
-    pub blocks: Vec<[u32; 2]>,
 }
 
-impl Object {
+impl Atlas {
     /// The corners around a texel, and how much of each it has.
     pub fn corners(&self, texel: &Texel) -> [(usize, f32); 3] {
         let first = texel.triangle as usize * 3;
@@ -59,13 +56,6 @@ impl Object {
     pub fn normal(&self, texel: &Texel) -> V3 {
         unit(self.mix(texel, &self.mesh.normals))
     }
-}
-
-pub struct Atlas {
-    pub size: [u32; 2],
-    /// How wide a texel is on the surface.
-    pub texel: f32,
-    pub objects: Vec<Object>,
 }
 
 fn sub(a: V3, b: V3) -> V3 {
@@ -306,72 +296,36 @@ fn pack(sizes: &[[u32; 2]]) -> (Vec<[u32; 2]>, [u32; 2]) {
     rows(sizes, widest.max((area as f64 * 1.1).sqrt() as u32))
 }
 
-/// Unwraps the objects: each a mesh and how many copies there are of it. The
-/// texels are as small as a texture with sides of at most `side` allows. The
-/// texture is only larger if there are more charts than it has texels.
-pub fn unwrap(progress: &Progress, objects: &[(&Mesh, usize)], side: u32) -> Result<Atlas, String> {
+/// Unwraps the mesh. The texels are as small as a texture with sides of at
+/// most `side` allows. The texture is only larger if there are more charts than
+/// it has texels.
+pub fn unwrap(progress: &Progress, mesh: &Mesh, side: u32) -> Result<Atlas, String> {
     let mut side = side.clamp(*SIDES.start(), *SIDES.end());
-    let area = |mesh: &Mesh| {
-        let area = |t: &[u32; 3]| {
-            let [a, b, c] = t.map(|i| mesh.positions[i as usize]);
-            let across = cross(sub(b, a), sub(c, a));
-            dot(across, across).sqrt() as f64 / 2.0
-        };
-        mesh.indices
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .map(area)
-            .sum::<f64>()
+    let area = |t: &[u32; 3]| {
+        let [a, b, c] = t.map(|i| mesh.positions[i as usize]);
+        let across = cross(sub(b, a), sub(c, a));
+        dot(across, across).sqrt() as f64 / 2.0
     };
-    let mut most = MOST_BLOCKS;
-    let blocks_of = |copies: usize, most: usize| if copies > most { 1 } else { copies };
-    let surface = |most: usize| {
-        let areas = objects
-            .iter()
-            .map(|(mesh, copies)| area(mesh) * blocks_of(*copies, most) as f64);
-        areas.sum::<f64>()
-    };
+    let triangles = mesh.indices.as_chunks::<3>().0;
+    let surface = triangles.iter().map(area).sum::<f64>();
     // No packing can have smaller texels than one without any gaps.
-    let least = |side: u32, most: usize| ((surface(most).sqrt() / side as f64) as f32).max(1e-9);
-    let mut texel = least(side, most);
-    let charts: Vec<Vec<Chart>> = objects
-        .iter()
-        .map(|(mesh, _)| charts(progress, mesh, texel))
-        .collect::<Result<_, _>>()?;
-    // Every chart takes a texel at least. If that is too much, let copies
-    // share, and then enlarge the texture.
-    let count = |most: usize| {
-        let counts = charts.iter().zip(objects);
-        counts
-            .map(|(charts, (_, copies))| charts.len() as u64 * blocks_of(*copies, most) as u64)
-            .sum::<u64>()
-    };
-    // Rows leave some of the texture empty.
-    let fits = |side: u32, most: usize| count(most) * 2 <= side as u64 * side as u64;
-    if !fits(side, most) {
-        most = 1;
-    }
-    while !fits(side, most) {
+    let least = |side: u32| ((surface.sqrt() / side as f64) as f32).max(1e-9);
+    let mut texel = least(side);
+    let charts = charts(progress, mesh, texel)?;
+    // Every chart takes a texel at least, and rows leave some of the texture
+    // empty. If that is too much, enlarge the texture.
+    while charts.len() as u64 * 2 > side as u64 * side as u64 {
         if side >= *SIDES.end() {
             return Err("The mesh has too many parts to bake: lower the mesh resolution".into());
         }
         side = (side * 2).min(*SIDES.end());
     }
-    texel = texel.min(least(side, most));
-    let (layouts, places, size) = loop {
-        let layouts: Vec<_> = charts
-            .iter()
-            .map(|charts| pack(&charts.iter().map(|c| c.sides(texel)).collect::<Vec<_>>()))
-            .collect();
-        let mut blocks = Vec::new();
-        for ((_, size), (_, copies)) in layouts.iter().zip(objects) {
-            blocks.extend(std::iter::repeat_n(*size, blocks_of(*copies, most)));
-        }
-        let (places, size) = pack(&blocks);
+    texel = texel.min(least(side));
+    let (corners, size) = loop {
+        let (corners, size) = pack(&charts.iter().map(|c| c.sides(texel)).collect::<Vec<_>>());
         let [w, h] = size;
         if w <= side && h <= side {
-            break (layouts, places, size);
+            break (corners, size.map(|side| side.max(1)));
         }
         // About as much larger as it takes, and at least a little.
         let over = (w as f32 * h as f32).sqrt() / side as f32;
@@ -380,33 +334,17 @@ pub fn unwrap(progress: &Progress, objects: &[(&Mesh, usize)], side: u32) -> Res
             return Err("The mesh does not fit in a texture to bake".into());
         }
     };
-    let mut places = places.into_iter();
-    let objects = objects.iter().zip(&charts).zip(layouts);
-    let objects = objects.map(|(((mesh, copies), charts), layout)| {
-        let blocks = if *copies > most {
-            vec![places.next().unwrap(); *copies]
-        } else {
-            places.by_ref().take(*copies).collect()
-        };
-        object(mesh, charts, &layout.0, layout.1, texel, blocks)
-    });
-    let objects = objects.collect();
-    Ok(Atlas {
-        size: size.map(|side| side.max(1)),
-        texel,
-        objects,
-    })
+    Ok(laid_out(mesh, &charts, &corners, size, texel))
 }
 
-/// Cuts a mesh along its charts and finds what every texel of its block is on.
-fn object(
+/// Cuts a mesh along its charts and finds what every texel is on.
+fn laid_out(
     mesh: &Mesh,
     charts: &[Chart],
     corners: &[[u32; 2]],
     [width, height]: [u32; 2],
     texel: f32,
-    blocks: Vec<[u32; 2]>,
-) -> Object {
+) -> Atlas {
     let mut cut = Mesh {
         indices: vec![0; mesh.indices.len()],
         ..Default::default()
@@ -470,11 +408,12 @@ fn object(
         parts: [parts[0], parts[1]],
     });
     let texels = texels.collect();
-    Object {
+    Atlas {
+        size: [width, height],
+        texel,
         mesh: cut,
         places,
         texels,
-        blocks,
     }
 }
 
@@ -504,24 +443,16 @@ mod tests {
     /// inside two.
     fn check(atlas: &Atlas) -> usize {
         let mut owned = HashSet::new();
-        for object in &atlas.objects {
-            // Copies may share a block: look at each block once.
-            for block in object.blocks.iter().collect::<HashSet<_>>() {
-                for t in object.mesh.indices.as_chunks::<3>().0 {
-                    let flat = t.map(|i| {
-                        let p = object.places[i as usize];
-                        [0, 1].map(|k| p[k] + block[k] as f32 - 0.5)
-                    });
-                    for row in covered(flat.map(|p| p[1]), 0.0) {
-                        for column in covered(flat.map(|p| p[0]), 0.0) {
-                            let (parts, away) = nearest([column as f32, row as f32], flat);
-                            if away == 0.0 && parts.iter().all(|x| *x > 1e-2) {
-                                assert!(owned.insert((row, column)), "{row} {column}");
-                                let inside =
-                                    (column as u32) < atlas.size[0] && (row as u32) < atlas.size[1];
-                                assert!(inside);
-                            }
-                        }
+        for t in atlas.mesh.indices.as_chunks::<3>().0 {
+            let flat = t.map(|i| atlas.places[i as usize].map(|x| x - 0.5));
+            for row in covered(flat.map(|p| p[1]), 0.0) {
+                for column in covered(flat.map(|p| p[0]), 0.0) {
+                    let (parts, away) = nearest([column as f32, row as f32], flat);
+                    if away == 0.0 && parts.iter().all(|x| *x > 1e-2) {
+                        assert!(owned.insert((row, column)), "{row} {column}");
+                        let inside =
+                            (column as u32) < atlas.size[0] && (row as u32) < atlas.size[1];
+                        assert!(inside);
                     }
                 }
             }
@@ -535,39 +466,38 @@ mod tests {
         let mesh = ramp(2.5);
         assert_eq!(charts(&progress, &ramp(0.9), 0.01).unwrap().len(), 1);
         assert!(charts(&progress, &mesh, 0.01).unwrap().len() >= 3);
-        let atlas = unwrap(&progress, &[(&mesh, 3)], 1024).unwrap();
-        let object = &atlas.objects[0];
+        let atlas = unwrap(&progress, &mesh, 1024).unwrap();
         assert!(check(&atlas) > 10_000);
-        assert_eq!(object.mesh.indices.len(), mesh.indices.len());
-        assert_eq!(object.places.len(), object.mesh.positions.len());
+        assert_eq!(atlas.mesh.indices.len(), mesh.indices.len());
+        assert_eq!(atlas.places.len(), atlas.mesh.positions.len());
         // The same triangles as before, whatever their vertices are called.
-        for (old, new) in mesh.indices.iter().zip(&object.mesh.indices) {
+        for (old, new) in mesh.indices.iter().zip(&atlas.mesh.indices) {
             assert_eq!(
                 mesh.positions[*old as usize],
-                object.mesh.positions[*new as usize]
+                atlas.mesh.positions[*new as usize]
             );
         }
         // Each texel is on the ramp.
-        for texel in &object.texels {
-            let position = object.position(texel);
+        for texel in &atlas.texels {
+            let position = atlas.position(texel);
             let far = position[0].hypot(position[2]);
             assert!((0.98..2.01).contains(&far), "{position:?}");
         }
     }
 
     #[test]
-    fn a_large_model_gets_larger_texels_and_many_copies_share_them() {
-        let mesh = ramp(0.9);
-        let atlas = unwrap(&Progress::default(), &[(&mesh, 40), (&mesh, 1000)], 1024).unwrap();
-        let longest = atlas.size.into_iter().max().unwrap();
-        assert!((700..=1024).contains(&longest), "{:?}", atlas.size);
-        check(&atlas);
-        let blocks = |i: usize| atlas.objects[i].blocks.iter().collect::<HashSet<_>>().len();
-        assert_eq!((blocks(0), blocks(1)), (40, 1));
-        assert_eq!(atlas.objects[1].blocks.len(), 1000);
+    fn a_large_model_gets_larger_texels() {
+        let unwrapped = |mesh: &Mesh| unwrap(&Progress::default(), mesh, 1024).unwrap();
+        let small = unwrapped(&ramp(0.9));
+        let large = unwrapped(&ramp(20.0));
+        for atlas in [&small, &large] {
+            let longest = atlas.size.into_iter().max().unwrap();
+            assert!((700..=1024).contains(&longest), "{:?}", atlas.size);
+            check(atlas);
+        }
+        assert!(large.texel > 3.0 * small.texel);
         // Nothing at all is fine too.
-        let empty = unwrap(&Progress::default(), &[(&Mesh::default(), 1)], 1024).unwrap();
-        assert!(empty.objects[0].texels.is_empty());
+        assert!(unwrapped(&Mesh::default()).texels.is_empty());
     }
 
     #[test]
@@ -583,13 +513,13 @@ mod tests {
                 mesh.normals.extend([[0.0, 1.0, 0.0]; 3]);
                 mesh.indices.extend([3 * i, 3 * i + 1, 3 * i + 2]);
             }
-            let atlas = unwrap(&Progress::default(), &[(&mesh, 1)], 256).unwrap();
+            let atlas = unwrap(&Progress::default(), &mesh, 256).unwrap();
             assert!(
                 atlas.size.iter().all(|side| *side <= most),
                 "{:?}",
                 atlas.size
             );
-            assert!(atlas.objects[0].texels.len() >= count as usize);
+            assert!(atlas.texels.len() >= count as usize);
         }
     }
 }

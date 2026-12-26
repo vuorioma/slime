@@ -11,6 +11,7 @@ mod skin;
 mod slime;
 mod texture;
 
+use std::collections::HashMap;
 use std::{
     io::Write,
     path::PathBuf,
@@ -44,16 +45,23 @@ struct App {
     input: Option<egui_winit::State>,
     gui: egui::Context,
     camera: gpu::Camera,
-    /// What the dropdown in the top left corner chose.
+    /// What the dropdown in the Display window chose.
     view: gpu::View,
     /// How deeply nested a box the Box view shows. None: as deep as there are
     /// few enough to see through.
     box_depth: Option<u32>,
-    /// Whether the SDF views show the sky behind the model.
-    sky: bool,
+    /// How the SDF views shade the model.
+    look: gpu::Look,
+    /// Which sky picture was last looked for beside the file, and its
+    /// modification time, if it was there.
+    sky: (PathBuf, Option<SystemTime>),
     /// A slider moved and the program has not been encoded with its value
-    /// yet. That waits for the mouse button to come up.
+    /// yet. If that is slow, it waits for the mouse button to come up.
     unapplied: bool,
+    /// The parameter that moved last, and how long the program took to follow
+    /// each one the last time.
+    moved: String,
+    paces: HashMap<String, Duration>,
     /// Cells along the longest side of the model's box when meshing.
     resolution: u32,
     /// The program or one of the resolutions changed since the mesh view's
@@ -64,8 +72,6 @@ struct App {
     bake_resolution: u32,
     /// What the panel says about the last bake.
     baked: Option<String>,
-    /// How the mesh view and an export change the colours.
-    grade: skin::Grade,
     /// An export keeps the images of the materials instead of baking them.
     keep_images: bool,
     /// What the panel says about the last meshing and the last export.
@@ -140,11 +146,11 @@ const RESOLUTION: u32 = 96;
 /// The same for the bake resolution.
 const BAKE_RESOLUTION: u32 = 2048;
 
-/// Writes the meshed objects and their textures as a binary glTF scene and
+/// Writes the mesh and its textures as a binary glTF file and
 /// says what was written.
 fn export(out: &std::path::Path, skinned: &gpu::Skinned) -> Result<String, String> {
     let name = out.file_stem().unwrap_or_default().to_string_lossy();
-    let objects = &skinned.atlas.objects;
+    let atlas = &skinned.atlas;
     let [width, height] = skinned.skin.size;
     let kept = match &skinned.skin.textures {
         skin::Textures::Baked { .. } => String::new(),
@@ -152,41 +158,16 @@ fn export(out: &std::path::Path, skinned: &gpu::Skinned) -> Result<String, Strin
             format!(" for the occlusion, {} images as they are", images.len())
         }
     };
-    // Texels to a part of the picture. The copies share the first block.
-    let places: Vec<Vec<[f32; 2]>> = objects
-        .iter()
-        .map(|object| {
-            let [left, top] = object.blocks.first().copied().unwrap_or_default();
-            let place = |[u, v]: &[f32; 2]| {
-                [
-                    (u + left as f32) / width as f32,
-                    (v + top as f32) / height as f32,
-                ]
-            };
-            object.places.iter().map(place).collect()
-        })
-        .collect();
-    let pieces: Vec<_> = objects
-        .iter()
-        .zip(&skinned.offsets)
-        .zip(&places)
-        .map(|((object, offsets), places)| mesh::Piece {
-            mesh: &object.mesh,
-            offsets,
-            places,
-        })
-        .collect();
-    let file = mesh::scene(&pieces, &name, Some(&skinned.skin))?;
+    // Texels to a part of the picture.
+    let place = |[u, v]: &[f32; 2]| [u / width as f32, v / height as f32];
+    let places: Vec<_> = atlas.places.iter().map(place).collect();
+    let file = mesh::scene(&atlas.mesh, &places, &name, Some(&skinned.skin))?;
     std::fs::write(out, &file).map_err(|e| format!("{}: {e}", out.display()))?;
-    let count =
-        |of: &dyn Fn(&mesh::Mesh) -> usize| pieces.iter().map(|p| of(p.mesh)).sum::<usize>();
     Ok(format!(
-        "{}: {} objects from {} meshes, {} vertices, {} triangles, textures of {width} x {height}{kept}, {} bytes",
+        "{}: {} vertices, {} triangles, textures of {width} x {height}{kept}, {} bytes",
         out.display(),
-        pieces.iter().map(|p| p.offsets.len()).sum::<usize>(),
-        pieces.len(),
-        count(&|mesh| mesh.positions.len()),
-        count(&|mesh| mesh.indices.len() / 3),
+        atlas.mesh.positions.len(),
+        atlas.mesh.indices.len() / 3,
         file.len()
     ))
 }
@@ -239,6 +220,19 @@ fn load(
     Ok(program)
 }
 
+/// The sky picture of a model: sky.hdr in its folder, if there is one.
+fn sky_beside(path: &std::path::Path) -> PathBuf {
+    path.with_file_name("sky.hdr")
+}
+
+fn own_sky(path: &std::path::Path) -> Result<Option<gpu::Light>, String> {
+    let sky = sky_beside(path);
+    if !sky.is_file() {
+        return Ok(None);
+    }
+    gpu::Light::open(&sky).map(Some)
+}
+
 /// What the user asked for in the panel this frame.
 #[derive(Default)]
 struct Requests {
@@ -249,8 +243,6 @@ struct Requests {
     /// Make the parameters' values their defaults in the file.
     save: bool,
     export: bool,
-    /// Start to bake the shadows, stop that, or remove them.
-    shadows: bool,
 }
 
 /// The slider's span for a parameter: from zero to twice its default. A
@@ -278,14 +270,32 @@ impl App {
         match loaded.and_then(|program| gpu.fits(&program).map(|()| program)) {
             Ok(program) => {
                 gpu.replace_program(&program);
+                // A ceiling that nobody has moved goes with the model.
+                let ceiling = |program| gpu::Look::for_window(program).ceiling;
+                if self.look.ceiling == ceiling(&self.program) {
+                    self.look.ceiling = ceiling(&program);
+                }
                 self.program = program;
                 self.message = None;
                 self.mesh_stale = true;
+                self.paces.clear();
             }
             Err(e) => {
                 eprintln!("{e} (keeping previous program)");
                 self.message = Some(e);
             }
+        }
+        // A sky that has changed, or that of another folder.
+        let sky = sky_beside(&self.path);
+        let found = (sky.clone(), modified(&sky));
+        if self.sky != found {
+            self.sky = found;
+            let own = own_sky(&self.path).unwrap_or_else(|e| {
+                eprintln!("{e} (using the stock sky)");
+                self.message.get_or_insert(e);
+                None
+            });
+            gpu.replace_sky(own);
         }
         gpu.window.request_redraw();
     }
@@ -326,10 +336,6 @@ impl App {
             Some(gpu) => gpu.progress(),
             None => [None, None],
         };
-        let shadows = match &self.renderer {
-            Some(gpu) => gpu.shadows(),
-            None => gpu::Shadows::Off,
-        };
         let bar = |ui: &mut egui::Ui, (step, done): (&str, f32)| {
             let bar = egui::ProgressBar::new(done).desired_width(ui.available_width().max(200.0));
             let text = format!("{:.0}%, {step}", (done * 100.0).floor());
@@ -345,10 +351,14 @@ impl App {
                         let slider = egui::Slider::new(&mut p.value, span(p.default))
                             .clamping(egui::SliderClamping::Never)
                             .text(&p.name);
-                        self.unapplied |= ui.add(slider).changed();
+                        if ui.add(slider).changed() {
+                            self.unapplied = true;
+                            self.moved.clone_from(&p.name);
+                        }
                         if ui.small_button("reset").clicked() {
                             p.value = p.default;
                             self.unapplied = true;
+                            self.moved.clone_from(&p.name);
                         }
                     });
                 }
@@ -366,53 +376,115 @@ impl App {
                         .on_hover_text("Write the values into the file as the new defaults")
                         .clicked();
                 });
+                if let [first, more @ ..] = &self.program.missing[..] {
+                    let others = match more.len() {
+                        0 => String::new(),
+                        n => format!(" and {n} more"),
+                    };
+                    ui.colored_label(
+                        egui::Color32::LIGHT_GREEN,
+                        format!("Not there: {first}{others}"),
+                    )
+                    .on_hover_text(self.program.missing.join("\n"));
+                }
                 if let Some(message) = &self.message {
                     ui.colored_label(egui::Color32::LIGHT_RED, message);
                 }
             });
-        // Dragging a slider only moves its number. The shape follows when
-        // the button comes up.
-        if self.unapplied && !ctx.input(|i| i.pointer.any_down()) {
+        // The shape follows while a slider is dragged if it can keep up, and
+        // otherwise when the button comes up. So does a mesh, which would
+        // start again at every step.
+        let live =
+            !self.view.meshed() && keeps_up(self.paces.get(&self.moved), self.program.ops.len());
+        if self.unapplied && (live || !ctx.input(|i| i.pointer.any_down())) {
             self.unapplied = false;
             asked.refresh = true;
         }
-        egui::Area::new(egui::Id::new("view mode"))
+        egui::Window::new("Display")
             .anchor(egui::Align2::LEFT_TOP, [8.0, 8.0])
+            .resizable(false)
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    egui::ComboBox::from_id_salt("view mode")
-                        .selected_text(self.view.name())
-                        .show_ui(ui, |ui| {
-                            for view in gpu::View::ALL {
-                                ui.selectable_value(&mut self.view, view, view.name());
+                egui::ComboBox::from_id_salt("view mode")
+                    .selected_text(self.view.name())
+                    .show_ui(ui, |ui| {
+                        for view in gpu::View::ALL {
+                            ui.selectable_value(&mut self.view, view, view.name());
+                        }
+                    });
+                if self.view == gpu::View::Boxes {
+                    let depth = self.box_depth.unwrap_or(self.program.clear_depth());
+                    let mut chosen = depth.min(self.program.deepest());
+                    let slider = egui::Slider::new(&mut chosen, 0..=self.program.deepest());
+                    if ui.add(slider.text("depth")).changed() {
+                        self.box_depth = Some(chosen);
+                    }
+                    ui.weak(format!("{} boxes", self.program.boxes_to(chosen)));
+                }
+                if !self.view.traced() {
+                    return;
+                }
+                let usual = gpu::Look::for_window(&self.program);
+                let look = &mut self.look;
+                ui.checkbox(&mut look.sky, "sky behind (Space)");
+                ui.checkbox(&mut look.contact_shadows, "contact shadows")
+                    .on_hover_text("Darker where something near keeps the light away");
+                ui.add_enabled_ui(look.contact_shadows, |ui| {
+                    ui.horizontal(|ui| {
+                        let slider = egui::Slider::new(&mut look.darkness, 0.0..=gpu::Look::MOST);
+                        ui.add(slider.text("darkness"));
+                        if ui.small_button("reset").clicked() {
+                            look.darkness = usual.darkness;
+                        }
+                    });
+                });
+                ui.checkbox(&mut look.reflections, "reflections")
+                    .on_hover_text("Smooth surfaces whose material has :reflections 1 reflect the model");
+                ui.checkbox(&mut look.light, "light with shadows")
+                    .on_hover_text("One light from a direction of its own, in place of the sun");
+                // Above the top of the model there is no ceiling to leave out.
+                let [bottom, top] = self.program.span.map(|corner| corner[1].clamp(-1e4, 1e4));
+                let mut ceiling = look.ceiling.min(top);
+                ui.add_enabled_ui(look.light, |ui| {
+                    for (name, value, range, unit, reset, does) in [
+                        ("strength", &mut look.strength, 0.0..=gpu::Look::MOST, "", usual.strength, "A sky picture of your own gets darker by as much"),
+                        ("light azimuth", &mut look.azimuth, gpu::Look::AZIMUTHS, "°", usual.azimuth, "The side that the light comes from: 0 is +Z, and 90 is +X"),
+                        ("light altitude", &mut look.altitude, gpu::Look::ALTITUDES, "°", usual.altitude, "How high the light stands above the horizon. At 90 it shines straight down"),
+                        ("size", &mut look.size, gpu::Look::SIZES, "°", usual.size, "How wide the light is. 0 makes hard shadows"),
+                        ("ceiling", &mut ceiling, bottom..=top, "", usual.ceiling.min(top), "Nothing above this height casts a shadow. Set it just below the ceiling of a room"),
+                    ] {
+                        ui.horizontal(|ui| {
+                            ui.add(egui::Slider::new(value, range).suffix(unit).text(name))
+                                .on_hover_text(does);
+                            if ui.small_button("reset").clicked() {
+                                *value = reset;
                             }
                         });
-                    if self.view == gpu::View::Boxes {
-                        let depth = self.box_depth.unwrap_or(self.program.clear_depth());
-                        let mut chosen = depth.min(self.program.deepest());
-                        let slider = egui::Slider::new(&mut chosen, 0..=self.program.deepest());
-                        if ui.add(slider.text("depth")).changed() {
-                            self.box_depth = Some(chosen);
-                        }
-                        ui.weak(format!("{} boxes", self.program.boxes_to(chosen)));
-                    }
-                    if !self.view.traced() {
-                        return;
-                    }
-                    let (does, note) = match shadows {
-                        gpu::Shadows::Off => ("Bake shadows", None),
-                        gpu::Shadows::Baking(_) => ("Stop baking", None),
-                        gpu::Shadows::Baked => ("Remove shadows", None),
-                        gpu::Shadows::Endless => (
-                            "Bake shadows",
-                            Some("The model has no box to bake shadows in"),
-                        ),
-                    };
-                    asked.shadows = ui.button(does).clicked();
-                    if let Some(note) = note {
-                        ui.colored_label(egui::Color32::LIGHT_RED, note);
                     }
                 });
+                look.ceiling = if ceiling < top { ceiling } else { f32::INFINITY };
+                ui.separator();
+                for (name, value, reset, does) in [
+                    (
+                        "sky light",
+                        &mut look.ambient,
+                        usual.ambient,
+                        "Matte surfaces get the light of the sky picture. 1 is as bright as it is",
+                    ),
+                    (
+                        "warm and cool",
+                        &mut look.tint,
+                        usual.tint,
+                        "A warm sun and cool shadows",
+                    ),
+                ] {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Slider::new(value, 0.0..=gpu::Look::MOST).text(name))
+                            .on_hover_text(does);
+                        if ui.small_button("reset").clicked() {
+                            *value = reset;
+                        }
+                    });
+                }
             });
         egui::Window::new("Mesh")
             .anchor(egui::Align2::RIGHT_BOTTOM, [-8.0, -8.0])
@@ -433,21 +505,6 @@ impl App {
                     .text("bake resolution");
                 self.mesh_stale |= set(ui.add(side));
                 ui.separator();
-                ui.label("Textures");
-                let grade = &mut self.grade;
-                for (name, value) in [
-                    ("contrast", &mut grade.contrast),
-                    ("saturation", &mut grade.saturation),
-                    ("brightness", &mut grade.brightness),
-                    ("AO strength", &mut grade.occlusion),
-                ] {
-                    ui.horizontal(|ui| {
-                        ui.add(egui::Slider::new(value, 0.0..=2.0).text(name));
-                        if ui.small_button("reset").clicked() {
-                            *value = 1.0;
-                        }
-                    });
-                }
                 match meshing {
                     Some(now) => bar(ui, now),
                     None => {
@@ -478,9 +535,6 @@ impl App {
                         text = format!("refining {percent}%, {text}");
                     } else if self.divisor > 1 {
                         text = format!("1/{} resolution, {text}", self.divisor);
-                    }
-                    if let gpu::Shadows::Baking(percent) = shadows {
-                        text = format!("shadows {percent}%, {text}");
                     }
                 }
                 for (what, now) in [("exporting", exporting), ("meshing", meshing)] {
@@ -554,7 +608,8 @@ impl ApplicationHandler<PathBuf> for App {
         if now - self.last_poll >= POLL {
             self.last_poll = now;
             let current = modified(&self.path);
-            if current.is_some() && current != self.modified {
+            let sky = modified(&self.sky.0);
+            if (current.is_some() && current != self.modified) || sky != self.sky.1 {
                 self.reload(false);
             }
         }
@@ -590,8 +645,15 @@ impl ApplicationHandler<PathBuf> for App {
             .create_window(attrs)
             .map_err(|e| e.to_string())
             .and_then(|window| {
-                pollster::block_on(gpu::Renderer::new(Arc::new(window), &self.program))
-                    .map_err(|e| e.to_string())
+                {
+                    let sky = own_sky(&self.path).unwrap_or_else(|e| {
+                        eprintln!("{e} (using the stock sky)");
+                        self.message = Some(e);
+                        None
+                    });
+                    pollster::block_on(gpu::Renderer::new(Arc::new(window), &self.program, sky))
+                }
+                .map_err(|e| e.to_string())
             });
         match result {
             Ok(renderer) => {
@@ -650,7 +712,7 @@ impl ApplicationHandler<PathBuf> for App {
                             _ => gpu::View::Mesh,
                         }
                     }
-                    PhysicalKey::Code(KeyCode::Space) => self.sky = !self.sky,
+                    PhysicalKey::Code(KeyCode::Space) => self.look.sky = !self.look.sky,
                     PhysicalKey::Code(KeyCode::KeyR) => self.reload(true),
                     _ => {}
                 }
@@ -666,6 +728,7 @@ impl ApplicationHandler<PathBuf> for App {
                 input.handle_platform_output(&gpu.window, output.platform_output);
                 if asked.refresh {
                     // The records hold the values, so encode again.
+                    let began = Instant::now();
                     match self.program.refresh() {
                         Ok(()) => {
                             gpu.replace_program(&self.program);
@@ -674,9 +737,20 @@ impl ApplicationHandler<PathBuf> for App {
                         }
                         Err(e) => self.message = Some(format!("{e}. The last valid shape stays.")),
                     }
+                    self.paces.insert(self.moved.clone(), began.elapsed());
                 }
-                if asked.shadows {
-                    gpu.switch_shadows(&self.program);
+                // The same goes for the boxes. While a slider moves, the values
+                // are not those of the program yet.
+                if self.view == gpu::View::Boxes
+                    && self.program.outlines.is_empty()
+                    && self.program.bound.is_some()
+                    && !self.unapplied
+                {
+                    match self.program.outline() {
+                        // The panel has shown a slider without them.
+                        Ok(()) => gpu.window.request_redraw(),
+                        Err(e) => self.message = Some(e),
+                    }
                 }
                 // Mesh when the mesh is looked at, not before. That goes on
                 // in the background, and `collect` gets what it came to.
@@ -684,7 +758,6 @@ impl ApplicationHandler<PathBuf> for App {
                     self.mesh_stale = false;
                     gpu.show_meshes(&self.program, self.resolution, self.bake_resolution);
                 }
-                gpu.set_grade(self.grade);
                 if asked.export {
                     self.exported = None;
                     gpu.export(
@@ -692,13 +765,11 @@ impl ApplicationHandler<PathBuf> for App {
                         self.resolution,
                         self.bake_resolution,
                         self.path.with_extension("glb"),
-                        self.grade,
                         self.keep_images,
                     );
                 }
                 let again = output.viewport_output.values();
                 if asked.refresh
-                    || asked.shadows
                     || asked.export
                     || again.into_iter().any(|v| v.repaint_delay.is_zero())
                 {
@@ -706,7 +777,7 @@ impl ApplicationHandler<PathBuf> for App {
                 }
                 let shapes = ctx.tessellate(output.shapes, output.pixels_per_point);
                 let depth = self.box_depth.unwrap_or(self.program.clear_depth());
-                gpu.update(&self.program, self.view, &self.camera, self.sky, depth);
+                gpu.update(&self.program, self.view, &self.camera, self.look, depth);
                 let drawn = gpu.draw(
                     self.view,
                     &shapes,
@@ -743,6 +814,14 @@ impl ApplicationHandler<PathBuf> for App {
     }
 }
 
+/// Whether the program can follow a slider while it is dragged: if it took a
+/// short time the last time, or if a try cannot take long.
+fn keeps_up(pace: Option<&Duration>, records: usize) -> bool {
+    const LIVE: Duration = Duration::from_millis(150);
+    const SMALL: usize = 2_000_000;
+    pace.map_or(records < SMALL, |pace| *pace < LIVE)
+}
+
 /// Reads the value of --camera-position or --camera-target.
 fn point_from(option: &str, given: &str) -> Result<[f32; 3], String> {
     let numbers: Option<Vec<f32>> = given
@@ -752,6 +831,98 @@ fn point_from(option: &str, given: &str) -> Result<[f32; 3], String> {
     numbers
         .and_then(|n| <[f32; 3]>::try_from(n).ok())
         .ok_or_else(|| format!("{option} needs x,y,z, not '{given}'"))
+}
+
+/// Reads the value of --size. Four views need an even number of pixels.
+fn size_from(given: &str) -> Result<[u32; 2], String> {
+    let side = |n: &str| {
+        n.parse()
+            .ok()
+            .filter(|n: &u32| (16..=8192).contains(n) && n % 2 == 0)
+    };
+    given
+        .split_once('x')
+        .and_then(|(wide, high)| Some([side(wide)?, side(high)?]))
+        .ok_or_else(|| {
+            format!("--size needs two even numbers from 16 to 8192, as in 1280x720, not '{given}'")
+        })
+}
+
+/// Reads name=value.
+fn setting(pair: &str) -> Result<slime::Parameter, String> {
+    let (name, value) = pair.split_once('=').ok_or("--set needs name=value")?;
+    let value: f32 = value
+        .parse()
+        .map_err(|_| format!("--set {name}: '{value}' is not a number"))?;
+    Ok(slime::Parameter {
+        name: name.to_owned(),
+        value,
+        default: value,
+    })
+}
+
+/// Whether the program has all of these parameters.
+fn known(program: &slime::Program, chosen: &[slime::Parameter]) -> Result<(), String> {
+    for set in chosen {
+        if !program.params.iter().any(|p| p.name == set.name) {
+            let names: Vec<_> = program.params.iter().map(|p| p.name.as_str()).collect();
+            return Err(format!(
+                "--set {}: {} has no such numeric parameter. It has: {}",
+                set.name,
+                program.entry,
+                names.join(", ")
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// One picture of many: a line of the file that --frames names.
+#[derive(Debug, Default)]
+struct Shot {
+    /// Where the line is, from 1.
+    line: usize,
+    position: Option<[f32; 3]>,
+    target: Option<[f32; 3]>,
+    chosen: Vec<slime::Parameter>,
+}
+
+/// Reads a picture from each line, which has the options of the command line
+/// that differ from picture to picture. Empty lines and those after a # are
+/// left out.
+fn shots(text: &str) -> Result<Vec<Shot>, String> {
+    let mut all = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        let mut words = line.split_whitespace();
+        let mut shot = Shot {
+            line: i + 1,
+            ..Default::default()
+        };
+        if line.trim().is_empty() || line.trim_start().starts_with('#') {
+            continue;
+        }
+        while let Some(option) = words.next() {
+            let mut given = || words.next().ok_or(format!("{option} needs a value"));
+            let read = match option {
+                "--camera-position" => given()
+                    .and_then(|v| point_from(option, v))
+                    .map(|p| shot.position = Some(p)),
+                "--camera-target" => given()
+                    .and_then(|v| point_from(option, v))
+                    .map(|p| shot.target = Some(p)),
+                "--set" => given().and_then(setting).map(|p| shot.chosen.push(p)),
+                _ => Err(format!(
+                    "'{option}' is not --camera-position, --camera-target or --set"
+                )),
+            };
+            read.map_err(|e| format!("line {}: {e}", i + 1))?;
+        }
+        all.push(shot);
+    }
+    if all.is_empty() {
+        return Err("there are no pictures in it".into());
+    }
+    Ok(all)
 }
 
 /// The camera of a single rendered view, or none for the four views. A
@@ -795,17 +966,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut save_baseline = false;
     let mut bounds = false;
     let mut box_depth = None;
-    let mut sky = false;
-    let mut shadows = false;
+    let mut look = gpu::Look::default();
     let mut as_mesh = None;
     let mut overlay = gpu::Overlay::None;
     let mut render = None;
+    let mut frames = None;
+    let mut size = None;
     let mut position = None;
     let mut target = None;
     let mut export_to = None;
     let mut resolution = RESOLUTION;
     let mut bake_resolution = BAKE_RESOLUTION;
-    let mut grade = skin::Grade::default();
     let mut keep_images = false;
     let mut path = None;
     let mut shape = None;
@@ -837,9 +1008,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let depth = given.to_string_lossy().parse::<u32>();
             box_depth = Some(depth.map_err(|_| "--box-depth needs a whole number")?);
         } else if arg == "--sky" {
-            sky = true;
-        } else if arg == "--shadows" {
-            shadows = true;
+            look.sky = true;
+        } else if arg == "--reflections" {
+            look.reflections = true;
         } else if arg == "--uv" {
             overlay = gpu::Overlay::Uv;
         } else if arg == "--keep-images" {
@@ -848,16 +1019,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             slime::CULL.store(false, std::sync::atomic::Ordering::Relaxed);
         } else if arg == "--set" {
             let pair = args.next().ok_or("--set needs name=value")?;
-            let pair = pair.to_string_lossy();
-            let (name, value) = pair.split_once('=').ok_or("--set needs name=value")?;
-            let value: f32 = value
-                .parse()
-                .map_err(|_| format!("--set {name}: '{value}' is not a number"))?;
-            chosen.push(slime::Parameter {
-                name: name.to_owned(),
-                value,
-                default: value,
-            });
+            chosen.push(setting(&pair.to_string_lossy())?);
+        } else if arg == "--frames" {
+            let list = args.next().ok_or("--frames needs a file")?;
+            frames = Some(PathBuf::from(list));
+        } else if arg == "--size" {
+            let given = args.next().ok_or("--size needs a width and a height")?;
+            size = Some(size_from(&given.to_string_lossy())?);
         } else if arg == "--shape" {
             let name = args.next().ok_or("--shape needs the name of a function")?;
             shape = Some(name.to_string_lossy().into_owned());
@@ -896,35 +1064,58 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     atlas::SIDES.start(),
                     atlas::SIDES.end()
                 ))?;
-        } else if let Some((option, value)) = [
-            ("--contrast", &mut grade.contrast),
-            ("--saturation", &mut grade.saturation),
-            ("--brightness", &mut grade.brightness),
-            ("--ao", &mut grade.occlusion),
+        } else if let Some((option, value, range)) = [
+            ("--sky-light", &mut look.ambient, 0.0..=gpu::Look::MOST),
+            ("--warm-cool", &mut look.tint, 0.0..=gpu::Look::MOST),
+            (
+                "--contact-shadows",
+                &mut look.darkness,
+                0.0..=gpu::Look::MOST,
+            ),
+            ("--light", &mut look.strength, 0.0..=gpu::Look::MOST),
+            ("--light-azimuth", &mut look.azimuth, gpu::Look::AZIMUTHS),
+            ("--light-altitude", &mut look.altitude, gpu::Look::ALTITUDES),
+            ("--light-size", &mut look.size, gpu::Look::SIZES),
+            ("--ceiling", &mut look.ceiling, -1e6..=1e6),
         ]
         .into_iter()
-        .find(|(option, _)| arg == *option)
+        .find(|(option, ..)| arg == *option)
         {
             let given = args.next().ok_or(format!("{option} needs a number"))?;
             let number = given.to_string_lossy().parse().ok();
-            *value = number
-                .filter(|x: &f32| (0.0..=10.0).contains(x))
-                .ok_or(format!("{option} needs a number from 0 to 10"))?;
+            *value = number.filter(|x: &f32| range.contains(x)).ok_or(format!(
+                "{option} needs a number from {} to {}",
+                range.start(),
+                range.end()
+            ))?;
+            look.contact_shadows |= option == "--contact-shadows";
+            look.light |= option.starts_with("--light");
         } else if arg == "--help" || arg == "-h" {
             println!(
-                "slime [--dump] [--boxes [names]] [--render out.png [--bounds [--box-depth n]] [--uv] [--sky] [--shadows] [--mesh] [--wireframe] [--camera-position x,y,z]\n      \
-                 [--camera-target x,y,z]] [--export out.glb] [--resolution n] [--bake-resolution n] [--keep-images] [--contrast x] [--saturation x] [--brightness x] [--ao x] [--shape name] [--set name=value]... [--no-cull]\n      \
+                "slime [--dump] [--boxes [names]] [--render out.png [--frames list.txt] [--size WxH] [--bounds [--box-depth n]] [--uv] [--sky] [--contact-shadows x] [--light x] [--light-azimuth x] [--light-altitude x] [--light-size x] [--ceiling y] [--reflections] [--sky-light x] [--warm-cool x] [--mesh] [--wireframe] [--camera-position x,y,z]\n      \
+                 [--camera-target x,y,z]] [--export out.glb] [--resolution n] [--bake-resolution n] [--keep-images] [--shape name] [--set name=value]... [--no-cull]\n      \
                  [file.slime]\n\
                  slime --benchmark [--save-baseline]\n  \
                  --dump    Print bytecode and exit without opening a window.\n  \
                  --boxes   Print the boxes of the parts that these functions make, as in oven,bakery/lamp, and how they lie\n            \
                  to each other. Without names, the boxes of every part. Exit without opening a window.\n  \
                  --render  Write four views of the model to a PNG and exit without opening a window.\n  \
+                 --frames  Render many views into the folder that --render names, as 0000.png and so on: one for each line\n            \
+                 of this file. A line has --camera-position, --camera-target and --set, as here. What it leaves\n            \
+                 out is as the command line has it.\n  \
+                 --size    How many pixels wide and high a rendered picture is, as in 1280x720. 768x768 unless given.\n  \
                  --bounds  Draw the bounding boxes of the model and of every union instead of the surface.\n  \
                  --box-depth  Show the boxes of unions nested this deeply. As many levels as fit in 5000 boxes unless given.\n  \
                  --uv      Draw a checkerboard of the texture coordinates in the rendered views, instead of the materials.\n  \
                  --sky     Show the sky behind the model in the rendered views, instead of black.\n  \
-                 --shadows Bake the shadows of the sun for the rendered views, which can take long for a large model.\n  \
+                 --contact-shadows  Darken the rendered views where something near keeps the light away: 1 is normal, and 3 the most.\n  \
+                 --light   Light the rendered views from one direction, with shadows, in place of the sun. 1 is normal, and 3 the most.\n  \
+                 --light-azimuth, --light-altitude, --light-size  Where that light stands, in degrees around the Y axis and above the\n            \
+                 horizon, and how wide it is. -144, 48 and 5 unless given. Size 0 makes hard shadows. Each turns the light on.\n  \
+                 --ceiling  Nothing above this height casts a shadow, so that light gets into a room.\n  \
+                 --reflections  Smooth surfaces whose material has :reflections 1 reflect the model.\n  \
+                 --sky-light, --warm-cool  How the surface is shaded, each from 0, the plain look, to 3:\n            \
+                 light from the sky, and a warm sun with cool shadows.\n  \
                  --mesh    Render the mesh of the model, at --resolution, instead of tracing its surface.\n  \
                  --wireframe  Render the edges of that mesh.\n  \
                  --camera-position  Render one view from this position instead of four. 0,0,-5 unless given.\n  \
@@ -933,8 +1124,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                  --resolution  Cells along the model's longest side when meshing. 96 unless given.\n  \
                  --bake-resolution  Longest side of the texture that --mesh and --export bake into. 2048 unless given.\n  \
                  --keep-images  Export the images of the materials at full size, tiling, and bake only the occlusion.\n  \
-                 --contrast, --saturation, --brightness, --ao  Change the colours of --mesh and --export, and how strong the\n            \
-                 baked occlusion is. 1 leaves them as they are.\n  \
                  --shape   Draw the function with this name. Without it, the function named as the file is, with - for each _.\n  \
                  --set     Give a parameter of that function a value. Repeat it for more parameters.\n  \
                  --no-cull Encode without SKIP records or a bounding box, for comparison.\n  \
@@ -980,41 +1169,94 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::io::stdout().lock().write_all(found.as_bytes())?;
         return Ok(());
     }
-    let program = load(&path, shape.as_deref(), &chosen)?;
-    for set in &chosen {
-        if !program.params.iter().any(|p| p.name == set.name) {
-            let names: Vec<_> = program.params.iter().map(|p| p.name.as_str()).collect();
-            return Err(format!(
-                "--set {}: {} has no such numeric parameter. It has: {}",
-                set.name,
-                program.entry,
-                names.join(", ")
-            )
-            .into());
-        }
-    }
+    let mut program = load(&path, shape.as_deref(), &chosen)?;
+    known(&program, &chosen)?;
     if (position.is_some() || target.is_some()) && render.is_none() {
         return Err("--camera-position and --camera-target need --render".into());
     }
     if overlay != gpu::Overlay::None && render.is_none() {
         return Err("--uv needs --render".into());
     }
+    if frames.is_some() && render.is_none() {
+        return Err("--frames needs --render and a folder".into());
+    }
+    if size.is_some() && render.is_none() {
+        return Err("--size needs --render".into());
+    }
     let camera = aim(position, target)?;
+    if !dump && !program.missing.is_empty() {
+        eprintln!("not there, so green: {}", program.missing.join(", "));
+    }
     if let Some(out) = render {
-        let image = pollster::block_on(gpu::render(
-            &program,
-            bounds.then(|| box_depth.unwrap_or(program.clear_depth())),
-            overlay,
-            sky,
-            shadows,
-            camera,
-            as_mesh.map(|wire| gpu::MeshView {
-                resolution,
-                side: bake_resolution,
-                wire,
-                grade,
-            }),
-        ))?;
+        let mut studio = pollster::block_on(gpu::Studio::new(own_sky(&path)?.as_ref()))?;
+        let draw = |studio: &mut gpu::Studio, program: &mut slime::Program, camera| {
+            if bounds {
+                program.outline()?;
+            }
+            gpu::render(
+                studio,
+                program,
+                size.unwrap_or([768; 2]),
+                bounds.then(|| box_depth.unwrap_or(program.clear_depth())),
+                overlay,
+                look,
+                camera,
+                as_mesh.map(|wire| gpu::MeshView {
+                    resolution,
+                    side: bake_resolution,
+                    wire,
+                }),
+            )
+        };
+        if let Some(list) = frames {
+            let named = |e: String| format!("{}: {e}", list.display());
+            let text = std::fs::read_to_string(&list).map_err(|e| named(e.to_string()))?;
+            let shots = shots(&text).map_err(named)?;
+            // All mistakes come out before the first picture is drawn.
+            let mut cameras = Vec::new();
+            for shot in &shots {
+                let camera = aim(shot.position.or(position), shot.target.or(target));
+                known(&program, &shot.chosen)
+                    .and(camera)
+                    .map(|camera| cameras.push(camera))
+                    .map_err(|e| named(format!("line {}: {e}", shot.line)))?;
+            }
+            std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+            let usual: Vec<f32> = program.params.iter().map(|p| p.value).collect();
+            studio.load(&program)?;
+            for (i, (shot, camera)) in shots.iter().zip(cameras).enumerate() {
+                let began = Instant::now();
+                // What a line does not set is as the command line has it.
+                let mut changed = false;
+                for (p, usual) in program.params.iter_mut().zip(&usual) {
+                    let set = shot.chosen.iter().rev().find(|set| set.name == p.name);
+                    let value = set.map_or(*usual, |set| set.value);
+                    changed |= p.value != value;
+                    p.value = value;
+                }
+                if changed {
+                    program
+                        .refresh()
+                        .map_err(|e| named(format!("line {}: {e}", shot.line)))?;
+                    studio.load(&program)?;
+                }
+                let image = draw(&mut studio, &mut program, camera)?;
+                let file = out.join(format!("{i:04}.png"));
+                png::write(&file, image.width, image.height, &image.rgb)
+                    .map_err(|e| format!("{}: {e}", file.display()))?;
+                println!(
+                    "{}: {} of {} in {:.0?}",
+                    file.display(),
+                    i + 1,
+                    shots.len(),
+                    began.elapsed()
+                );
+            }
+            println!("rendered in {:.0?}", started.elapsed());
+            return Ok(());
+        }
+        studio.load(&program)?;
+        let image = draw(&mut studio, &mut program, camera)?;
         png::write(&out, image.width, image.height, &image.rgb)
             .map_err(|e| format!("{}: {e}", out.display()))?;
         println!("{}: rendered in {:.0?}", out.display(), started.elapsed());
@@ -1031,7 +1273,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             &program,
             resolution,
             bake_resolution,
-            grade,
             keep_images,
         ))?;
         println!("{} in {:.0?}", export(&out, &meshed)?, started.elapsed());
@@ -1042,6 +1283,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     let events = EventLoop::<PathBuf>::with_user_event().build()?;
+    let usual = gpu::Look::for_window(&program);
     let mut app = App {
         dropped: events.create_proxy(),
         program,
@@ -1055,13 +1297,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         refined: None,
         view: gpu::View::Sdf,
         box_depth: None,
-        sky: true,
+        look: if look == gpu::Look::default() {
+            usual
+        } else {
+            gpu::Look { sky: true, ..look }
+        },
+        sky: (sky_beside(&path), modified(&sky_beside(&path))),
         unapplied: false,
+        moved: String::new(),
+        paces: HashMap::new(),
         resolution,
         mesh_stale: true,
         bake_resolution,
         baked: None,
-        grade,
         keep_images,
         meshed: None,
         exported: None,
@@ -1078,4 +1326,52 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err(e.into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_is_a_picture() {
+        let text =
+            "# a sip\n\n--camera-position 1,2,3 --set t=0.5 --set size=2\n--camera-target 0,1,0\n";
+        let all = shots(text).unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!((all[0].line, all[1].line), (3, 4));
+        assert_eq!(all[0].position, Some([1.0, 2.0, 3.0]));
+        assert_eq!(all[0].target, None);
+        let chosen = all[0].chosen.iter().map(|p| (p.name.as_str(), p.value));
+        assert_eq!(chosen.collect::<Vec<_>>(), [("t", 0.5), ("size", 2.0)]);
+        assert_eq!(all[1].target, Some([0.0, 1.0, 0.0]));
+        assert!(all[1].chosen.is_empty());
+        for (wrong, why) in [
+            ("# nothing", "no pictures"),
+            ("--set t=0\n--set t", "line 2: --set needs"),
+            ("--camera-position 1,2", "line 1: --camera-position"),
+            ("--camera-target", "needs a value"),
+            ("--light 1", "'--light' is not"),
+        ] {
+            let error = shots(wrong).unwrap_err();
+            assert!(error.contains(why), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_slow_slider_waits_for_the_button() {
+        let took = Duration::from_millis;
+        assert!(keeps_up(Some(&took(70)), 1_300_000));
+        assert!(!keeps_up(Some(&took(650)), 1_300_000));
+        // Nobody knows yet how long it takes.
+        assert!(keeps_up(None, 1_300_000));
+        assert!(!keeps_up(None, 11_700_000));
+    }
+
+    #[test]
+    fn a_size_is_two_even_numbers() {
+        assert_eq!(size_from("1280x720"), Ok([1280, 720]));
+        for wrong in ["1280", "1280x", "1281x720", "0x0", "9000x100", "1280 x 720"] {
+            assert!(size_from(wrong).is_err(), "{wrong}");
+        }
+    }
 }

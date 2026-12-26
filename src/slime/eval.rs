@@ -1,4 +1,5 @@
 use super::curve::{self, Bend, Knot, Many, Segment};
+use super::memory::{Known, Memory};
 use super::params::{apply, positive, random, Parameter};
 use super::syntax::{Expr, Form};
 use super::*;
@@ -6,7 +7,7 @@ use std::collections::{HashMap, VecDeque};
 use std::hash::{BuildHasherDefault, Hasher};
 
 #[derive(Clone)]
-enum Value {
+pub enum Value {
     Num(f32),
     Text(Rc<str>),
     List(Rc<Vec<Value>>),
@@ -18,20 +19,10 @@ enum Value {
 }
 
 /// What `path` makes: a list of points, for whatever reads one.
-struct Path {
+pub struct Path {
     points: Vec<Value>,
     /// The same with its arcs, for an outline. A path in 3D has none.
     knots: Vec<Knot>,
-}
-
-/// A function call that has been worked out.
-struct Known<'a> {
-    result: Value,
-    /// The work it took.
-    work: usize,
-    /// Its arguments. The key of the call holds addresses of what is in
-    /// them, which must not be used for anything else.
-    _arguments: Env<'a>,
 }
 
 impl Value {
@@ -273,6 +264,7 @@ pub(super) const BUILT_IN: &[&str] = &[
     "mirror",
     "elongate",
     "look-at",
+    "align",
     "populate",
     "scatter",
 ];
@@ -530,7 +522,7 @@ impl<'a> Env<'a> {
 /// unless told otherwise resists chosen keys, which takes several times as
 /// long.
 #[derive(Default)]
-struct Quick(u64);
+pub struct Quick(u64);
 
 impl Hasher for Quick {
     fn write(&mut self, bytes: &[u8]) {
@@ -547,7 +539,7 @@ impl Hasher for Quick {
     }
 }
 
-type Quickly<K, V> = HashMap<K, V, BuildHasherDefault<Quick>>;
+pub type Quickly<K, V> = HashMap<K, V, BuildHasherDefault<Quick>>;
 
 /// A parameter: its name, and its default if it has one.
 type Input<'a> = (&'a str, Option<&'a Form>);
@@ -558,29 +550,19 @@ struct Function<'a> {
     written: &'a [Form],
     body: &'a Form,
 }
-#[derive(Default)]
 struct Eval<'a> {
     globals: Quickly<&'a str, Value>,
     funcs: Quickly<&'a str, Function<'a>>,
     params: Vec<Parameter>,
-    /// Every material that a paint has used so far.
-    materials: Vec<Material>,
-    /// The paths of the height maps, each once.
-    maps: Vec<Rc<str>>,
-    /// The paths of the images on cards, each once.
-    pictures: Vec<Rc<str>>,
-    /// The height maps that a scatter had to read, the first ones of `maps`.
-    heights: Vec<Arc<HeightMap>>,
-    /// Where the paths start.
-    folder: PathBuf,
-    /// The calls of the file's functions so far. The same function with the
-    /// same arguments always gives the same result, and a scene repeats a
-    /// good part of its calls.
-    known: Quickly<Vec<usize>, Known<'a>>,
+    /// The calls of the file's functions so far, and what else outlives this
+    /// build. A scene repeats a good part of its calls, too.
+    memory: &'a mut Memory,
     /// The parts that --boxes looks for. None builds without tags.
     wanted: Option<&'a boxes::Wanted>,
     depth: usize,
     work: usize,
+    /// The part of the work that was known.
+    spared: usize,
 }
 
 fn located<T>(line: usize, r: Result<T>) -> Result<T> {
@@ -593,40 +575,33 @@ fn located<T>(line: usize, r: Result<T>) -> Result<T> {
     })
 }
 
-/// What a file describes: the shape, its parameters, its materials, the paths
-/// of its height maps and of the images on its cards, and the height maps that
-/// have been read already.
-type Model = (
-    Shape,
-    Vec<Parameter>,
-    Vec<Material>,
-    Vec<Rc<str>>,
-    Vec<Rc<str>>,
-    Vec<Arc<HeightMap>>,
-);
-
 /// Builds the shape that the function named `entry` returns. A parameter
 /// takes its value from `chosen` when one there has its name, and otherwise
 /// its default.
 /// With `wanted` the shapes of those functions get tags.
+/// `memory` has the source, and gets the materials and paths that the shape
+/// names by place. Shapes with tags need one of their own.
 pub fn construct(
-    forms: &[Form],
+    memory: &mut Memory,
     entry: &str,
     chosen: &[Parameter],
-    folder: &std::path::Path,
     wanted: Option<&boxes::Wanted>,
-) -> Result<Model> {
+) -> Result<(Shape, Vec<Parameter>)> {
+    let forms = memory.forms.clone();
     let mut vm = Eval {
-        folder: folder.to_owned(),
+        globals: Default::default(),
+        funcs: Default::default(),
+        params: Vec::new(),
+        memory,
         wanted,
-        ..Default::default()
+        depth: 0,
+        work: 0,
+        spared: 0,
     };
-    // Slot 0 is what nothing painted.
-    vm.materials.push(Material::default());
     for (key, n) in [("pi", std::f32::consts::PI), ("tau", std::f32::consts::TAU)] {
         vm.globals.insert(key, Value::num(n));
     }
-    for form in forms {
+    for form in &*forms {
         located(form.line, vm.define(form))?
     }
     for name in wanted.iter().flat_map(|wanted| wanted.names()) {
@@ -676,14 +651,8 @@ pub fn construct(
             shape = tagged;
         }
     }
-    Ok((
-        shape,
-        vm.params,
-        vm.materials,
-        vm.maps,
-        vm.pictures,
-        vm.heights,
-    ))
+    vm.memory.made.push((vm.memory.now, vm.work - vm.spared));
+    Ok((shape, vm.params))
 }
 
 impl<'a> Eval<'a> {
@@ -695,7 +664,18 @@ impl<'a> Eval<'a> {
         }
         match (head, args) {
             ("def", [_, v]) => {
-                let value = self.eval(v, &Env::default())?;
+                // It sees only the file, so it never changes. What is made
+                // from it is known by its address, which must not either.
+                let key = vec![std::ptr::from_ref(v) as usize];
+                let value = match self.recall(&key)? {
+                    Some(value) => value,
+                    None => {
+                        let before = self.work;
+                        let value = self.eval(v, &Env::default())?;
+                        self.remember(key, &value, self.work - before, Vec::new());
+                        value
+                    }
+                };
                 self.globals.insert(name, value);
             }
             ("defn", [_, params, body]) => {
@@ -722,6 +702,29 @@ impl<'a> Eval<'a> {
             _ => return Err("expected (def name value) or (defn name [params] body)".into()),
         }
         Ok(())
+    }
+    /// What this call came to, if it has been made before.
+    fn recall(&mut self, key: &[usize]) -> Result<Option<Value>> {
+        let Some(known) = self.memory.known.get_mut(key) else {
+            return Ok(None);
+        };
+        known.used = self.memory.now;
+        let (result, work) = (known.result.clone(), known.work);
+        // The shape is as large as if it had been made again, so it counts
+        // towards the limit in the same way.
+        self.spared += work;
+        self.tick(work)?;
+        Ok(Some(result))
+    }
+    fn remember(&mut self, key: Vec<usize>, result: &Value, work: usize, arguments: Vec<Value>) {
+        let known = Known {
+            result: result.clone(),
+            work,
+            _arguments: arguments,
+            born: self.memory.now,
+            used: self.memory.now,
+        };
+        self.memory.known.insert(key, known);
     }
     fn tick(&mut self, n: usize) -> Result<()> {
         self.work += n;
@@ -843,21 +846,13 @@ impl<'a> Eval<'a> {
             let mut key = vec![std::ptr::from_ref(body) as usize];
             // One value for each parameter, in order.
             locals.0.iter().for_each(|(_, v)| v.identify(&mut key));
-            if let Some(known) = self.known.get(&key) {
-                let (result, work) = (known.result.clone(), known.work);
-                // The shape is as large as if it had been made again, so it
-                // counts towards the limit in the same way.
-                self.tick(work)?;
+            if let Some(result) = self.recall(&key)? {
                 return Ok(named(result));
             }
             let before = self.work;
             let result = self.eval(body, &locals)?;
-            let known = Known {
-                result: result.clone(),
-                work: self.work - before,
-                _arguments: locals,
-            };
-            self.known.insert(key, known);
+            let arguments = locals.0.into_iter().map(|(_, v)| v).collect();
+            self.remember(key, &result, self.work - before, arguments);
             return Ok(named(result));
         }
         let value = match name {
@@ -1203,13 +1198,15 @@ impl<'a> Eval<'a> {
         self.tick(count)?;
         let on = cards::solids(&on)?;
         let on = on.ok_or("scatter needs a solid to put copies on, and a card is flat")?;
-        for path in &self.maps[self.heights.len()..] {
-            self.heights
-                .push(heights::shared(&self.folder.join(&**path))?);
+        let memory = &mut *self.memory;
+        for path in &memory.maps[memory.heights.len()..] {
+            memory
+                .heights
+                .push(heights::shared(&memory.folder.join(&**path))?);
         }
         let above = up.unwrap_or([0.0, 1.0, 0.0]);
         let least = steepest.map(|angle| angle.clamp(0.0, std::f32::consts::PI).cos());
-        let places = measure::places(&on, &self.heights, count, seed, above, least)?;
+        let places = measure::places(&on, &self.memory.heights, count, seed, above, least)?;
         if places.len() < count {
             return Err(format!(
                 "scatter found only {} places for {count} copies. Is :steepest too small?",
@@ -1457,7 +1454,7 @@ impl<'a> Eval<'a> {
                 };
                 let height = a.option("size").unwrap_or(Value::num(1.0)).scalar()?;
                 positive(height, "size")?;
-                let image = listed(&mut self.pictures, path);
+                let image = listed(&mut self.memory.pictures, path);
                 let card = [CARD, image, height.to_bits(), 0];
                 Node::new(3, height, Kind::Leaf(card))
             }
@@ -1547,6 +1544,25 @@ impl<'a> Eval<'a> {
                     return Err("look-at needs a solid. Turn a profile with rotate".into());
                 }
                 placed(s, from_front(way), [0.0; 3])
+            }
+            "align" => {
+                let way = a.need("direction")?.vector(3)?;
+                let target = self.shape(a, "target")?;
+                let s = self.shape(a, "shape")?;
+                if target.dim != 3 || s.dim != 3 {
+                    return Err("align needs two solids".into());
+                }
+                let mut along = (0..3).filter(|i| way[*i] != 0.0);
+                let (Some(axis), None) = (along.next(), along.next()) else {
+                    return Err("align goes along one axis, such as [0 1 0] or [-1 0 0]".into());
+                };
+                let mut by = [0.0; 3];
+                by[axis] = if way[axis] > 0.0 {
+                    target.bound.max[axis] - s.bound.min[axis]
+                } else {
+                    target.bound.min[axis] - s.bound.max[axis]
+                };
+                placed(s, [0.0; 3], by)
             }
             "sphere" | "circle" => {
                 let (dim, op) = if name == "sphere" {
@@ -1712,7 +1728,7 @@ impl<'a> Eval<'a> {
                 if s.dim != 3 {
                     return Err("displace needs a solid".into());
                 }
-                let map = listed(&mut self.maps, path);
+                let map = listed(&mut self.memory.maps, path);
                 let op = [DISPLACE, map, height.to_bits(), scale.to_bits()];
                 Node::new(3, s.radius + height, Kind::Modifier(op, s))
             }
@@ -1764,18 +1780,18 @@ impl<'a> Eval<'a> {
                 }
                 // The interpreter knows a material by the number of its slot.
                 // Painting with the same material again uses the same slot.
-                let taken = self.materials.iter().position(|m| *m == *material);
+                let taken = self.memory.materials.iter().position(|m| *m == *material);
                 let slot = match taken {
                     Some(slot) => slot,
-                    None if self.materials.len() == MAX_MATERIALS => {
+                    None if self.memory.materials.len() == MAX_MATERIALS => {
                         return Err(format!(
                             "a model can use {} materials besides the default one",
                             MAX_MATERIALS - 1
                         ))
                     }
                     None => {
-                        self.materials.push((*material).clone());
-                        self.materials.len() - 1
+                        self.memory.materials.push((*material).clone());
+                        self.memory.materials.len() - 1
                     }
                 };
                 let kind = match region {
@@ -1959,8 +1975,9 @@ fn share(value: &Value, what: &str) -> Result<f32> {
     Ok(x)
 }
 
-/// (material :color c :roughness r :metallic m :scale s :offset [x y] :mapping w
-/// :emission e). What is left out is as in the default material.
+/// (material :color c :roughness r :metallic m :orm o :scale s :offset [x y]
+/// :mapping w :reflections 1 :emission e). What is left out is as in the default material, but
+/// beside an ORM map roughness and metallic are factors, and 1.
 fn material(a: &mut Args) -> Result<Material> {
     let mut material = Material::default();
     if let Some(color) = a.option("color") {
@@ -1981,6 +1998,14 @@ fn material(a: &mut Args) -> Result<Material> {
             }
         };
     }
+    if let Some(orm) = a.option("orm") {
+        material.orm = match &orm {
+            Value::Text(path) if !path.trim().is_empty() => Some(path.to_string()),
+            _ => return Err("orm needs the path of an image in double quotes".into()),
+        };
+        (material.roughness, material.metallic) = (1.0, 1.0);
+    }
+    let textured = material.orm.is_some() || matches!(material.color, Color::Texture(_));
     if let Some(roughness) = a.option("roughness") {
         material.roughness = share(&roughness, "roughness")?;
     }
@@ -1993,7 +2018,7 @@ fn material(a: &mut Args) -> Result<Material> {
             "offset needs [x y], the point of the image to start at, from 0 to 1".to_owned()
         })?;
         material.offset = [place[0], place[1]];
-        if matches!(material.color, Color::Rgb(_)) {
+        if !textured {
             return Err("offset is for a texture. Give :color the path of an image".into());
         }
     }
@@ -2006,12 +2031,19 @@ fn material(a: &mut Args) -> Result<Material> {
                 )
             }
         };
-        if matches!(material.color, Color::Rgb(_)) {
+        if !textured {
             return Err("mapping is for a texture. Give :color the path of an image".into());
         }
     }
     if let Some(metallic) = a.option("metallic") {
         material.metallic = share(&metallic, "metallic")?;
+    }
+    if let Some(reflections) = a.option("reflections") {
+        material.reflections = match reflections.scalar()? {
+            0.0 => false,
+            1.0 => true,
+            x => return Err(format!("reflections is 1 for on or 0 for off, not {x}")),
+        };
     }
     if let Some(emission) = a.option("emission") {
         let rgb = emission

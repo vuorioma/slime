@@ -20,14 +20,10 @@ pub(super) enum Task {
     /// The buffers that the mesh view draws.
     Show,
     /// A file.
-    Export {
-        out: PathBuf,
-        grade: Grade,
-        keep_images: bool,
-    },
+    Export { out: PathBuf, keep_images: bool },
 }
 
-/// The objects for the mesh view, and what they came to, in words.
+/// The mesh for the mesh view, and what it came to, in words.
 pub(super) struct Shown {
     pub mesh: Option<MeshBuffers>,
     pub meshed: String,
@@ -39,12 +35,12 @@ pub(super) enum Made {
     Exported(Result<String, String>),
 }
 
-/// The objects of the last program that was meshed. Baking them again, or
+/// The mesh of the last program. Baking it again, or
 /// exporting what is shown, needs no meshing.
 struct Kept {
     program: Arc<Program>,
     resolution: u32,
-    pieces: Vec<Meshed>,
+    mesh: Mesh,
     summary: String,
 }
 
@@ -53,15 +49,14 @@ struct Bench {
     field: field::Field,
     device: wgpu::Device,
     queue: wgpu::Queue,
-    /// The pipeline that lights the mesh, and the Grade it reads.
+    /// The pipeline that lights the mesh.
     lit: wgpu::RenderPipeline,
-    grade: wgpu::Buffer,
     kept: Option<Kept>,
 }
 
 impl Bench {
-    /// The objects of the program, meshed now unless they are the last ones.
-    fn pieces(&mut self, order: &Order) -> Result<&Kept, String> {
+    /// The mesh of the program, made now unless it is the last one.
+    fn mesh(&mut self, order: &Order) -> Result<&Kept, String> {
         let same = |kept: &Kept| {
             Arc::ptr_eq(&kept.program, &order.program) && kept.resolution == order.resolution
         };
@@ -70,19 +65,13 @@ impl Bench {
         } else {
             let started = Instant::now();
             let (device, queue) = (&self.device, &self.queue);
-            let pieces = pieces(&self.field, device, queue, &order.program, order.resolution)?;
-            let triangles = |(mesh, _): &Meshed| mesh.indices.len() / 3;
-            let drawn = |m: &Meshed| triangles(m) * m.1.len();
-            let summary = format!(
-                "{} triangles meshed in {:.0?}, {} drawn",
-                pieces.iter().map(triangles).sum::<usize>(),
-                started.elapsed(),
-                pieces.iter().map(drawn).sum::<usize>()
-            );
+            let mesh = whole(&self.field, device, queue, &order.program, order.resolution)?;
+            let triangles = mesh.indices.len() / 3;
+            let summary = format!("{triangles} triangles meshed in {:.0?}", started.elapsed());
             self.kept = Some(Kept {
                 program: order.program.clone(),
                 resolution: order.resolution,
-                pieces,
+                mesh,
                 summary,
             });
         }
@@ -90,14 +79,14 @@ impl Bench {
     }
 
     fn show(&mut self, order: &Order) -> Result<Shown, String> {
-        self.pieces(order)?;
+        self.mesh(order)?;
         let kept = self.kept.as_ref().ok_or("There is no mesh")?;
         let (field, device, queue) = (&self.field, &self.device, &self.queue);
         let (program, side) = (&order.program, order.side);
-        let baked = Baked::new(field, device, queue, program, &kept.pieces, side, true)?;
+        let baked = Baked::new(field, device, queue, program, &kept.mesh, side)?;
         field.progress.step("sending to the GPU", 0.95, 1.0)?;
         Ok(Shown {
-            mesh: mesh_buffers(device, queue, &self.lit, &baked, &self.grade),
+            mesh: mesh_buffers(device, queue, &self.lit, &baked),
             meshed: kept.summary.clone(),
             baked: baked.summary,
         })
@@ -107,19 +96,17 @@ impl Bench {
         &mut self,
         order: &Order,
         out: &std::path::Path,
-        grade: Grade,
         keep_images: bool,
     ) -> Result<String, String> {
-        self.pieces(order)?;
+        self.mesh(order)?;
         let kept = self.kept.as_ref().ok_or("There is no mesh")?;
         let skinned = skinned(
             &self.field,
             &self.device,
             &self.queue,
             &order.program,
-            &kept.pieces,
+            &kept.mesh,
             order.side,
-            grade,
             keep_images,
         )?;
         self.field.progress.step("writing the file", 0.95, 1.0)?;
@@ -145,14 +132,12 @@ impl Worker {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         lit: &wgpu::RenderPipeline,
-        grade: &wgpu::Buffer,
     ) -> std::io::Result<Self> {
         let mut bench = Bench {
             field: field::Field::new(device),
             device: device.clone(),
             queue: queue.clone(),
             lit: lit.clone(),
-            grade: grade.clone(),
             kept: None,
         };
         let (orders, ordered) = channel::<(Order, Ticket)>();
@@ -165,11 +150,9 @@ impl Worker {
                 bench.field.progress = ticket.clone();
                 let made = match &order.task {
                     Task::Show => Made::Shown(bench.show(&order)),
-                    Task::Export {
-                        out,
-                        grade,
-                        keep_images,
-                    } => Made::Exported(bench.export(&order, out, *grade, *keep_images)),
+                    Task::Export { out, keep_images } => {
+                        Made::Exported(bench.export(&order, out, *keep_images))
+                    }
                 };
                 if sender.send((made, ticket)).is_err() {
                     break;

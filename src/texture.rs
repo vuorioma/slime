@@ -18,6 +18,17 @@ pub struct Image {
     pub rgba: Vec<u8>,
 }
 
+impl Image {
+    /// One bright green pixel, in the place of an image that is not there.
+    pub fn missing() -> Self {
+        Self {
+            width: 1,
+            height: 1,
+            rgba: vec![80, 249, 48, 255],
+        }
+    }
+}
+
 impl std::fmt::Debug for Image {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Image({} x {})", self.width, self.height)

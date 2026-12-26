@@ -50,6 +50,7 @@ impl Cards {
         queue: &wgpu::Queue,
         program: &Program,
         frame: &wgpu::Buffer,
+        sky: &sky::Sky,
         shows: Shows,
         last: Option<&Self>,
     ) -> Option<Self> {
@@ -89,27 +90,32 @@ impl Cards {
             anisotropy_clamp: 4,
             ..Default::default()
         });
+        let mut entries = vec![
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: frame.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 10,
+                resource: data.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 11,
+                resource: wgpu::BindingResource::TextureView(&images),
+            },
+            wgpu::BindGroupEntry {
+                binding: 12,
+                resource: wgpu::BindingResource::Sampler(&smoothly),
+            },
+        ];
+        // The shape is not lit.
+        if shows == Shows::Colour {
+            entries.extend(sky.soft_entries());
+        }
         let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Cards"),
             layout: &pipeline.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: frame.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 10,
-                    resource: data.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 11,
-                    resource: wgpu::BindingResource::TextureView(&images),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 12,
-                    resource: wgpu::BindingResource::Sampler(&smoothly),
-                },
-            ],
+            entries: &entries,
         });
         Some(Self {
             pipeline,

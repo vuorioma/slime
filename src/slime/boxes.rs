@@ -2,6 +2,7 @@
 //! of one of the file's functions made. Construction tags the shapes with
 //! their calls, but only for this: a program is built without tags.
 use super::bounds::{placed, ring_turn};
+use super::memory::Memory;
 use super::*;
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -295,9 +296,8 @@ pub fn boxes(
     names: &str,
 ) -> Result<String> {
     let wanted = Wanted::new(names)?;
-    let forms = syntax::parse(source)?;
-    let model = eval::construct(&forms, entry, chosen, folder, Some(&wanted))?;
-    let (whole, params) = (model.0, model.1);
+    let mut memory = Memory::new(source, folder)?;
+    let (whole, params) = eval::construct(&mut memory, entry, chosen, Some(&wanted))?;
     if let Some(set) = chosen
         .iter()
         .find(|c| params.iter().all(|p| p.name != c.name))

@@ -6,7 +6,7 @@
 // gets the functions in displace.wgsl. Those marked taper, or taper uv, are for
 // a model with a TAPERED, and taper.wgsl goes with them.
 // src/slime/measure.rs is distance_within in Rust: change both together.
-// INSTRUCTION.md explains the records.
+// INSTRUCT.md explains the records.
 //
 // Beside each distance, surface_within keeps a place of three numbers:
 //   solid    u and v, the texture coordinates, in units of length.

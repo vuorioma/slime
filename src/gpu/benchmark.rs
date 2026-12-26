@@ -36,7 +36,7 @@ impl Bench {
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
-            sky: sky::Sky::new(&device, &queue),
+            sky: sky::Sky::new(&device, &queue, None),
             materials: None,
             cards: None,
             adapter: format!("{} ({:?})", info.name, info.backend),
@@ -69,8 +69,8 @@ impl Bench {
 
     /// Does what the viewer does with a reloaded program in the SDF view,
     /// and returns when the picture is finished: how long drawing it took,
-    /// without sending the program and its images to the GPU. Nothing casts a
-    /// shadow, as in the viewer before the shadow map is finished.
+    /// without sending the program and its images to the GPU. The
+    /// shading is plain, as in the viewer before anything is chosen.
     pub fn show(
         &mut self,
         program: &Program,
@@ -81,18 +81,17 @@ impl Bench {
         let materials = Materials::new(device, queue, program, self.materials.as_ref());
         let pipeline = self.tracers.of(device, program);
         let (code, sky) = (Records::new(device, program), &self.sky);
-        let shadow = Shadow::none(device);
-        let bindings = bind(
-            device,
-            &pipeline,
-            &self.frame,
-            &code,
-            &materials,
-            sky,
-            &shadow,
-        );
+        let bindings = bind(device, &pipeline, &self.frame, &code, &materials, sky);
         let last = self.cards.as_ref();
-        let mut cards = Cards::new(device, queue, program, &self.frame, Shows::Colour, last);
+        let mut cards = Cards::new(
+            device,
+            queue,
+            program,
+            &self.frame,
+            sky,
+            Shows::Colour,
+            last,
+        );
         let began = Instant::now();
         let (width, height) = (picture.width(), picture.height());
         let view = picture.create_view(&Default::default());
@@ -131,7 +130,7 @@ impl Bench {
         if !carded {
             own = without(&own, &["// cards"]);
         }
-        let tracer = tracer(extras, carded, false).replace("fn fs(", "fn fs_traced(");
+        let tracer = tracer(extras, carded, false, false).replace("fn fs(", "fn fs_traced(");
         let format = wgpu::TextureFormat::Rgba32Float;
         let pipeline = fullscreen(device, format, &format!("{tracer}\n{own}"), "Shape");
         let code = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -159,7 +158,15 @@ impl Bench {
         Overlay::None.write(&mut values);
         camera.write(&mut values);
         queue.write_buffer(&self.frame, 0, bytemuck::cast_slice(&values));
-        let mut cards = Cards::new(device, queue, program, &self.frame, Shows::Shape, None);
+        let mut cards = Cards::new(
+            device,
+            queue,
+            program,
+            &self.frame,
+            &self.sky,
+            Shows::Shape,
+            None,
+        );
         if let Some(cards) = &mut cards {
             cards.draw(device, queue, &pipeline, size);
         }
