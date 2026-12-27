@@ -1,7 +1,7 @@
 """Scores the shapes in Slime's pictures against photos, whatever the light.
 
     pip install numpy opencv-python onnxruntime
-    cargo run -- --benchmark             draws the pictures
+    cargo run --release -- --benchmark             draws the pictures
     python benchmark/benchmark.py        scores every scene that is not drawn exactly
     python benchmark/benchmark.py helens scores one scene
 
@@ -227,7 +227,7 @@ def main():
         picture = cv2.imread(str(PICTURES / f"{name}.png"))
         shape = PICTURES / f"{name}_shape.npy"
         if picture is None or not shape.exists():
-            sys.exit(f"no picture of {name} with its shape. Run cargo run -- --benchmark first")
+            sys.exit(f"no picture of {name} with its shape. Run cargo run --release -- --benchmark first")
         small = cv2.resize(photo, picture.shape[1::-1], interpolation=cv2.INTER_AREA)
         if np.array_equal(small, picture):
             print(f"{name:<12}{'identical':>9}")

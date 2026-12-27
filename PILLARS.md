@@ -9,7 +9,7 @@ Shapes authored in Slime should match the geometry of the real world. This cover
 
 **How to measure correctness after a language change**: 
 
-- Draw every scene in `benchmark` with `cargo run -- --benchmark`, before and after the change. Each run overwrites the pictures in `target/benchmark`, so copy the first ones elsewhere.
+- Draw every scene in `benchmark` with `cargo run --release -- --benchmark`, before and after the change. Each run overwrites the pictures in `target/benchmark`, so copy the first ones elsewhere.
 - **The change should not alter shapes:** the pictures should be identical to those from before. Sanctum and Skyhaven are compared with Slime's own earlier picture, so they should say `identical`. For a scene with a photo, compare the pictures from before and after yourself.
 - **The change should make better shapes possible:** make the same scene with and without it, with equal effort, and compare both with the photo. Run `python benchmark/benchmark.py`, which gives an **overall match** from 0 to 100 and the four scores it is made of:
   - **Normals**, 40%: whether surfaces face the same way. It ignores light and colour, and how far away a surface is.
@@ -25,7 +25,7 @@ A code change should appear on screen fast. This not only covers rendering time,
 
 **How to measure speed after a language change**:
 
-- Run `cargo run -- --benchmark`. For each scene it gives the milliseconds from code to screen, and those of drawing alone.
+- Run `cargo run --release -- --benchmark`. For each scene it gives the milliseconds from code to screen, and those of drawing alone.
 - The interpreter is warm: leave out compiling the shader, and the first time after it, which also loads the images.
 - Look at each scene, not only the total, and compare with a fixed baseline, `benchmark/baseline.txt`. Many small losses add up.
 - Runs of the same code differ by up to about 4%, and by more when something else uses the graphics card. Close other viewers, and run the old and the new version in turns before believing a small change.
@@ -37,7 +37,7 @@ Everything an agent needs to write Slime is contained in `web/slime.html` and th
 
 **How to measure compactness after a language change**:
 
-- Count the amount of lines contained within `web/slime.html` and the `examples`. `cargo run -- --benchmark` prints both.
+- Count the amount of lines contained within `web/slime.html` and the `examples`. `cargo run --release -- --benchmark` prints both.
 - Count lines as they are usually laid out. Making them longer saves nothing.
 - If lines were added, name what they bought: the points of overall match, the milliseconds, or the questions answered right.
 

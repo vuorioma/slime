@@ -245,7 +245,7 @@ The image is 768 pixels square, or as large as `--size 1280x720` says, and holds
 ### Measure the benchmark
 
 ```powershell
-cargo run -- --benchmark
+cargo run --release -- --benchmark
 ```
 
 This measures every scene in `benchmark` as [PILLARS.md](PILLARS.md) says: how close the picture is to the scene's reference, the lines of code, and the milliseconds from code to screen. It shows how each number changed from the baseline in `benchmark/baseline.txt`, which changes only with `--save-baseline`. Closeness is the PSNR, in decibels: higher is closer, and `identical` means that no pixel differs. Code to screen is the time a change to the code takes to appear in the SDF view: read and encode the file, send it to the GPU and draw it. Drawing is also timed by itself, and the rest is preparation. A time is the middle of five, after a first that warms up the interpreter, loads the images and does not count. It leaves out the up to 200 ms until the viewer notices that a file was saved. Times are compared only with a baseline from the same graphics card and the same kind of build.
