@@ -1,5 +1,6 @@
 //! The records that the interpreter runs, as INSTRUCTION.md lays them out,
 //! and the writer that packs several steps into one of them.
+use super::eval::Quickly;
 use super::*;
 
 // The instructions of the interpreter: 33 in total.
@@ -268,22 +269,72 @@ fn product(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
     ]
 }
 
+/// What the records of a shape in a SKIP depend on: its address, whether they
+/// restore the position, and whether its distance counts beyond its sign.
+pub type Key = (usize, bool, bool);
+
+/// A shape's SKIP and all that it jumps over. Neither what is before nor what
+/// comes after it changes these records, and all jumps in them are relative,
+/// so they can be copied to another place.
+#[derive(Clone)]
+pub struct Block {
+    key: Key,
+    /// Its address must not be used for anything else.
+    _shape: Shape,
+    start: usize,
+    len: usize,
+    /// How many of the blocks right before this one are inside it.
+    inside: usize,
+}
+
+/// A program and where its shapes are in it, for the next build to copy.
+pub struct Written {
+    ops: Arc<Vec<Instruction>>,
+    /// In the order that they end.
+    blocks: Vec<Block>,
+    places: Quickly<Key, usize>,
+}
+
+impl Written {
+    pub fn new(ops: Arc<Vec<Instruction>>, blocks: Vec<Block>) -> Self {
+        let places = blocks.iter().enumerate().map(|(i, b)| (b.key, i));
+        let places = places.collect();
+        Self {
+            ops,
+            blocks,
+            places,
+        }
+    }
+}
+
 /// Packs steps into records while they are written. A push waits for the
 /// next instruction. Paint, a combine and a pop go into the last one, or into
 /// a NOTHING if that has no place for them.
 #[derive(Default)]
-pub struct Writer {
+pub struct Writer<'a> {
     ops: Vec<Instruction>,
     push: bool,
     /// The last instruction, unless something can jump over it that may not
     /// jump over the next step.
     last: Option<usize>,
+    /// What the last build wrote, and the parts of this one to keep.
+    old: Option<&'a Written>,
+    blocks: Vec<Block>,
 }
 
-impl Writer {
-    pub fn finish(mut self) -> Vec<Instruction> {
+impl<'a> Writer<'a> {
+    pub fn new(old: Option<&'a Written>) -> Self {
+        // A little more than last time, so that it rarely has to grow.
+        let room = old.map_or(0, |old| old.ops.len() + old.ops.len() / 64);
+        Self {
+            ops: Vec::with_capacity(room),
+            old,
+            ..Self::default()
+        }
+    }
+    pub fn finish(mut self) -> (Vec<Instruction>, Vec<Block>) {
         self.flush();
-        self.ops
+        (self.ops, self.blocks)
     }
     pub fn len(&self) -> usize {
         self.ops.len()
@@ -380,18 +431,61 @@ impl Writer {
     }
 
     /// Finishes the SKIP that `guard` started, or removes it when the run it
-    /// would jump over turned out too short to be worth a test.
-    pub fn close(&mut self, start: usize) {
+    /// would jump over turned out too short to be worth a test. Says whether
+    /// it stays.
+    pub fn close(&mut self, start: usize) -> bool {
         self.flush();
         let run = self.ops.len() - start;
         if (MIN_SKIPPED..=MAX_JUMP).contains(&run) {
             self.ops[start - 2][0] |= (run as u32) << 6;
             // What comes next is not part of the run.
             self.last = None;
+            true
         } else {
             self.ops.drain(start - 2..start);
             self.last = self.last.map(|at| at - 2);
+            let inside = |block: &&mut Block| block.start >= start;
+            for block in self.blocks.iter_mut().rev().take_while(inside) {
+                block.start -= 2;
+            }
+            false
         }
+    }
+
+    /// Copies what the last build wrote for this shape, its SKIP included.
+    /// False if there is nothing to copy.
+    pub fn again(&mut self, key: &Key) -> bool {
+        let Some((old, at)) = self.old.and_then(|old| Some((old, *old.places.get(key)?))) else {
+            return false;
+        };
+        self.flush();
+        let block = &old.blocks[at];
+        let start = self.ops.len();
+        self.ops
+            .extend_from_slice(&old.ops[block.start..block.start + block.len]);
+        self.last = None;
+        // The next build may need only a part of it.
+        let inside = old.blocks[at - block.inside..=at].iter();
+        self.blocks.extend(inside.map(|inner| Block {
+            start: inner.start - block.start + start,
+            ..inner.clone()
+        }));
+        true
+    }
+    /// How many blocks there are so far.
+    pub fn blocks(&self) -> usize {
+        self.blocks.len()
+    }
+    /// Remembers the SKIP that has just been closed and all it jumps over.
+    /// `before` is how many blocks there were when it started.
+    pub fn keep(&mut self, key: Key, shape: &Shape, start: usize, before: usize) {
+        self.blocks.push(Block {
+            key,
+            _shape: shape.clone(),
+            start: start - 2,
+            len: self.ops.len() + 2 - start,
+            inside: self.blocks.len() - before,
+        });
     }
 
     /// Starts the records that measure a region for this paint.

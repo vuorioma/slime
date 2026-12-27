@@ -82,6 +82,8 @@ struct App {
     /// What the panel shows in red: why the last reload or parameter change
     /// failed.
     message: Option<String>,
+    /// The parameter that runs through its slider, and when it last moved.
+    playing: Option<(String, Instant)>,
     /// How long the last frame took to draw.
     frame_time: Duration,
     /// What the sides of the traced picture are divided by. More than 1 if a
@@ -176,6 +178,11 @@ fn export(out: &std::path::Path, skinned: &gpu::Skinned) -> Result<String, Strin
 const POLL: Duration = Duration::from_millis(200);
 /// How often the window is drawn while the mesher works, to show how far it is.
 const TICK: Duration = Duration::from_millis(50);
+/// The most that a playing parameter moves between two pictures. It moves by
+/// one a second, or slower if the pictures take longer than this.
+const STEP: Duration = Duration::from_nanos(1_000_000_000 / 12);
+/// The least time between two of those pictures.
+const FRAME: Duration = Duration::from_nanos(1_000_000_000 / 60);
 
 /// Says how far the work is, as in `meshing 40%`.
 fn percent(what: &str, done: f32) -> String {
@@ -245,13 +252,27 @@ struct Requests {
     export: bool,
 }
 
-/// The slider's span for a parameter: from zero to twice its default. A
-/// value typed into the box may go past it.
-fn span(default: f32) -> std::ops::RangeInclusive<f32> {
-    if default == 0.0 {
+/// The slider's span for a parameter: its :range, or without one from zero to
+/// twice its default. A value typed into the box may go past it.
+fn span(p: &slime::Parameter) -> std::ops::RangeInclusive<f32> {
+    let default = p.default;
+    if let Some([low, high]) = p.range {
+        low..=high
+    } else if default == 0.0 {
         -1.0..=1.0
     } else {
         (2.0 * default).min(0.0)..=(2.0 * default).max(0.0)
+    }
+}
+
+/// Where a playing value goes next. It stops at the end of its slider for one
+/// picture, and then starts again.
+fn onward(value: f32, span: std::ops::RangeInclusive<f32>, by: Duration) -> f32 {
+    let (low, high) = span.into_inner();
+    if value < low || value >= high {
+        low
+    } else {
+        (value + by.as_secs_f32()).min(high)
     }
 }
 
@@ -326,6 +347,7 @@ impl App {
         self.shape = None;
         self.exported = None;
         self.box_depth = None;
+        self.playing = None;
         self.reload(true);
     }
 
@@ -348,7 +370,8 @@ impl App {
             .show(ctx, |ui| {
                 for p in &mut self.program.params {
                     ui.horizontal(|ui| {
-                        let slider = egui::Slider::new(&mut p.value, span(p.default))
+                        let span = span(p);
+                        let slider = egui::Slider::new(&mut p.value, span)
                             .clamping(egui::SliderClamping::Never)
                             .text(&p.name);
                         if ui.add(slider).changed() {
@@ -359,6 +382,12 @@ impl App {
                             p.value = p.default;
                             self.unapplied = true;
                             self.moved.clone_from(&p.name);
+                        }
+                        let plays = self.playing.as_ref().is_some_and(|(n, _)| *n == p.name);
+                        let play = ui.small_button(if plays { "stop" } else { "play" });
+                        let play = play.on_hover_text("Run through the slider, one unit a second");
+                        if play.clicked() {
+                            self.playing = (!plays).then(|| (p.name.clone(), Instant::now()));
                         }
                     });
                 }
@@ -589,6 +618,30 @@ impl App {
         }
     }
 
+    /// Moves the parameter that plays, once the picture of where it was is
+    /// finished. Says whether it did.
+    fn play(&mut self) -> bool {
+        let done = match &self.renderer {
+            Some(gpu) if self.view.traced() => gpu.sharp(),
+            _ => !self.view.meshed() || !self.mesh_stale && !self.working(),
+        };
+        let Some((name, last)) = self.playing.as_mut().filter(|_| done) else {
+            return false;
+        };
+        let Some(p) = self.program.params.iter_mut().find(|p| p.name == *name) else {
+            self.playing = None;
+            return false;
+        };
+        let now = Instant::now();
+        if now - *last < FRAME {
+            return false;
+        }
+        p.value = onward(p.value, span(p), (now - *last).min(STEP));
+        *last = now;
+        self.moved.clone_from(name);
+        true
+    }
+
     /// Whether the mesher has something to do.
     fn working(&self) -> bool {
         let gpu = self.renderer.as_ref();
@@ -617,6 +670,18 @@ impl ApplicationHandler<PathBuf> for App {
         let mut next = self.last_poll + POLL;
         if self.working() {
             next = next.min(self.last_tick + TICK);
+        }
+        // While the mesher works, its progress is drawn now and then.
+        if let (Some((_, last)), false, Some(gpu)) = (
+            &self.playing,
+            self.minimized || self.working(),
+            &self.renderer,
+        ) {
+            if now - *last >= FRAME {
+                gpu.window.request_redraw();
+            } else {
+                next = next.min(*last + FRAME);
+            }
         }
         events.set_control_flow(ControlFlow::WaitUntil(next));
     }
@@ -721,7 +786,9 @@ impl ApplicationHandler<PathBuf> for App {
                 let raw = input.take_egui_input(&gpu.window);
                 let ctx = self.gui.clone();
                 let mut asked = Requests::default();
+                let played = self.play();
                 let output = ctx.run(raw, |ctx| asked = self.panel(ctx));
+                asked.refresh |= played;
                 let (Some(gpu), Some(input)) = (self.renderer.as_mut(), self.input.as_mut()) else {
                     return;
                 };
@@ -735,7 +802,10 @@ impl ApplicationHandler<PathBuf> for App {
                             self.message = None;
                             self.mesh_stale = true;
                         }
-                        Err(e) => self.message = Some(format!("{e}. The last valid shape stays.")),
+                        Err(e) => {
+                            self.message = Some(format!("{e}. The last valid shape stays."));
+                            self.playing = None;
+                        }
                     }
                     self.paces.insert(self.moved.clone(), began.elapsed());
                 }
@@ -858,6 +928,7 @@ fn setting(pair: &str) -> Result<slime::Parameter, String> {
         name: name.to_owned(),
         value,
         default: value,
+        range: None,
     })
 }
 
@@ -1292,6 +1363,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         gui: gui(),
         camera: gpu::Camera::default(),
         message: None,
+        playing: None,
         frame_time: Duration::ZERO,
         divisor: 1,
         refined: None,
@@ -1331,6 +1403,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_value_plays_from_one_end_to_the_other_and_again() {
+        let step = |value| onward(value, 2.0..=4.0, Duration::from_millis(750));
+        let mut value = 3.0;
+        let seen = [(); 5].map(|()| {
+            value = step(value);
+            value
+        });
+        assert_eq!(seen, [3.75, 4.0, 2.0, 2.75, 3.5]);
+        // One that was typed in beside the slider comes back to it.
+        assert_eq!((step(-7.0), step(9.0)), (2.0, 2.0));
+    }
 
     #[test]
     fn a_line_is_a_picture() {

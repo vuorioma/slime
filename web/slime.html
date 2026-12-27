@@ -38,6 +38,15 @@ section:last-child{margin-bottom:12px}
 <body><main id="top">
 <header><h1>Slime <span>Language reference</span></h1></header>
 <div id="construction">
+<section id="types"><h2>Data types</h2><table aria-label="Data types"><thead><tr><th scope="col">Type</th><th scope="col">Meaning</th></tr></thead><tbody>
+<tr><th scope="row"><code>0.5</code></th><td>Number. Also the answer of a test: 1 is true and 0 is false.</td></tr>
+<tr><th scope="row"><code>[x y]  [x y z]</code></th><td>Vector of two or three numbers: a point, a direction, a size or a colour.</td></tr>
+<tr><th scope="row"><code>[a b …]</code></th><td>List of anything, also of other lists. A vector is a list of numbers.</td></tr>
+<tr><th scope="row"><code>"wood.png"</code></th><td>Text, such as the path of an image.</td></tr>
+<tr><th scope="row"><code>(sphere)  (circle)</code></th><td>Shape: a solid in 3D or a profile in 2D.</td></tr>
+<tr><th scope="row"><code>(path …)</code></th><td>Curve: a list of points that remembers its arcs.</td></tr>
+<tr><th scope="row"><code>(material …)</code></th><td>Material, for <code>paint</code>.</td></tr>
+</tbody></table></section>
 <section><h2>Construction</h2><table aria-label="Form"><thead><tr><th scope="col">Form</th><th scope="col">Meaning</th></tr></thead><tbody>
 <tr><th scope="row"><code>(def n 6)</code></th><td>Bind a global value.</td></tr>
 <tr><th scope="row"><code>(defn ball [r] (sphere :radius r))</code></th><td>Define a function with one body expression.</td></tr>
@@ -48,23 +57,28 @@ section:last-child{margin-bottom:12px}
 <tr><th scope="row"><code>(if (&lt; i 3) a b)</code></th><td><code>a</code> when the test is not 0, otherwise <code>b</code>. Only that branch is evaluated, so a function can call itself. Without <code>b</code> the result is an empty list, which adds nothing to a union.</td></tr>
 <tr><th scope="row"><code>(range 1 7 2)</code></th><td>Produces <code>[1 3 5]</code>. Stop is exclusive. Start defaults to 0, step to 1.</td></tr>
 <tr><th scope="row"><code>(nth items 2)</code></th><td>One item of a list, counted from 0. It can be anything: a number, a vector, a material or a shape.</td></tr>
+<tr><th scope="row"><code>(count items)</code></th><td>How many items a list has.</td></tr>
+<tr><th scope="row"><code>(interpolate [[0 a] [2 b] [5 c]] x)</code></th><td>The value at the number <code>x</code>: <code>a</code> up to 0, <code>c</code> from 5 on, and in between a blend of the two around it. The values are numbers, vectors or lists of the same shape, and their numbers go up. Two values at the same number make a jump. <code>:ease "smooth"</code> starts and stops gently at each value.</td></tr>
 </tbody></table><p>Write <code>(r 0.5)</code> in a parameter list for a default. An argument that has a default is given by name, as <code>:r 0.4</code>, or left out. One without a default is required and is given by position. Commas count as spaces. <code>;</code> starts a line comment.</p></section>
 <section id="math"><h2>Math &amp; vectors</h2><table aria-label="Vocabulary"><thead><tr><th scope="col">Vocabulary</th><th scope="col">Use</th></tr></thead><tbody>
-<tr><th scope="row"><code>[x y]  [x y z]</code></th><td>Vectors, also <code>(vec2 x y)</code> and <code>(vec3 x y z)</code>.</td></tr>
-<tr><th scope="row"><code>+  -  *  /  min  max</code></th><td>Componentwise. Scalars broadcast across vectors.</td></tr>
+<tr><th scope="row"><code>+  -  *  /  min  max</code></th><td>Componentwise, on numbers, vectors and lists of them. A number goes with every component, and a vector with every vector of a list: <code>(+ points [0 1 0])</code> moves them all. Lists of the same shape go item by item, so <code>(+ a (* (- b a) 0.5))</code> is halfway from <code>a</code> to <code>b</code>.</td></tr>
 <tr><th scope="row"><code>abs  sqrt  sin  cos</code></th><td>Apply to each component. Angles use radians.</td></tr>
 <tr><th scope="row"><code>floor  mod</code></th><td>Round down, and what is left after whole steps: <code>(mod 7 3)</code> is 1 and <code>(mod -1 3)</code> is 2. Componentwise.</td></tr>
 <tr><th scope="row"><code>&lt;  &gt;  &lt;=  &gt;=  =</code></th><td>Compare two numbers. 1 when true, 0 when not.</td></tr>
 <tr><th scope="row"><code>(randf seed)</code></th><td>A random number from 0 up to 1. The same seed, a number or a list like <code>[i 2]</code>, always gives the same number.</td></tr>
 <tr><th scope="row"><code>(randn 1 6 seed)</code></th><td>A random whole number from 1 to 6, both included.</td></tr>
 <tr><th scope="row"><code>dot  cross</code></th><td>Dot product or 3D cross product.</td></tr>
-<tr><th scope="row"><code>length  normalize</code></th><td>Magnitude or unit vector.</td></tr>
+<tr><th scope="row"><code>length  normalize</code></th><td>Magnitude or unit vector. These four take lists of vectors too, and give one result for each.</td></tr>
+<tr><th scope="row"><code>(reach target 2 points)</code></th><td>The same list of points with the one at 2, counted from 0, moved to <code>target</code>, as a hand or a foot is. The first point stays. The others bend along, and the distances between neighbours stay the same. All bends of the list open or close by the same factor, and then the whole turns to face the target. Points after the one that is moved go along with it. If the target is too far away, the points end up in a straight line toward it.</td></tr>
+<tr><th scope="row"><code>(let [[x y z] (axes d)] …)</code></th><td>The unit vectors that <code>look-at</code> with the direction <code>d</code> turns X, Y and Z into: right, up and back, as the front faces −Z. <code>(+ (* 2 x) (* 3 y))</code> is 2 to the right and 3 up from there, and <code>(dot (axes d) p)</code> is a point as seen from there. <code>:up [0 0 1]</code> keeps another way up than Y.</td></tr>
+<tr><th scope="row"><code>(rotate [x y z] p)</code></th><td>Turn a point about the origin the way <code>rotate</code> turns a shape: about X, then Y, then Z. A 2D point takes one angle. <code>p</code> can also be a list of points.</td></tr>
 <tr><th scope="row"><code>pi  tau</code></th><td>Half turn and full turn.</td></tr>
 </tbody></table></section>
 <section id="parameters"><h2>Parameters</h2><table aria-label="Parameters"><thead><tr><th scope="col">Declaration</th><th scope="col">Meaning</th></tr></thead><tbody>
 <tr><th scope="row"><code>[]</code></th><td>No arguments.</td></tr>
 <tr><th scope="row"><code>[size]</code></th><td>Required. Given by position. The function being drawn cannot have one.</td></tr>
 <tr><th scope="row"><code>[(r 0.2)]</code></th><td>Numeric default. Pass <code>:r 0.5</code>, or omit the argument to use 0.2.</td></tr>
+<tr><th scope="row"><code>[(legs :default 3 :range [0 5])]</code></th><td>Numeric default, and the lowest and highest value that make sense, such as the seconds that an animation lasts. It is no limit: a call can pass any value.</td></tr>
 <tr><th scope="row"><code>[(label "Brass ring")]</code></th><td>String default. Use double quotes for text.</td></tr>
 <tr><th scope="row"><code>[(size [1 2 3])]</code></th><td>Vector default. Pass <code>:size [2 2 2]</code> to override it.</td></tr>
 </tbody></table></section>
@@ -144,13 +158,13 @@ section:last-child{margin-bottom:12px}
 <tr><th scope="row"><code>:roughness 0.4</code></th><td>From 0, a mirror, to 1, matte. Default 0.5.</td></tr>
 <tr><th scope="row"><code>:metallic 1</code></th><td>From 0, not a metal, to 1, a metal. Default 0.</td></tr>
 <tr><th scope="row"><code>:orm "floor_orm.png"</code></th><td>An ORM map: an image with occlusion in red, roughness in green and metalness in blue. It lies as the colour image does. <code>:roughness</code> and <code>:metallic</code> then multiply it, and are 1 unless given.</td></tr>
-<tr><th scope="row"><code>:reflections 1</code></th><td>A smooth surface reflects the model, not only the sky, when <b>reflections</b> is on in the <b>Display</b> window. For a polished floor or a mirror. Default 0, off.</td></tr>
+<tr><th scope="row"><code>:reflections 1</code></th><td>A smooth surface reflects the model, not only the sky. For a polished floor or a mirror. Default 0, off.</td></tr>
 <tr><th scope="row"><code>:emission [1 0.9 0.6]</code></th><td>Light that the surface gives off by itself, red, green and blue from 0 to 1, for a lamp or a screen. It does not light other shapes. Default <code>[0 0 0]</code>.</td></tr>
 <tr><th scope="row"><code>:scale 8</code></th><td>How many units wide and high the image is on the surface. Default 1.</td></tr>
 <tr><th scope="row"><code>:offset [0.5 0.5]</code></th><td>The point of the image that goes where its upper left corner would be, such as the middle of a box’s face: from 0 to 1, to the right and down. <code>[0.5 0.5]</code> centres the image. On a sheet of 4 by 4 labels, <code>:scale 4 :offset [0.375 0.125]</code> centres the second label of the top row, one unit wide. Paint it with <code>:region</code> to hide the others. Default <code>[0 0]</code>.</td></tr>
 <tr><th scope="row"><code>:mapping "triplanar"</code></th><td>Lay the image straight through the world along X, Y and Z, mixed by the way the surface faces. Use it for rock and ground, where the usual mapping swirls around a <code>sphere</code> or smears. The image stays put when the shape moves or grows, so leave it out for parts that move and for wood grain.</td></tr>
 <tr><th scope="row"><code>(def gold (material :color [1 0.8 0.3] :metallic 1))</code></th><td>Name a material to use it in several places.</td></tr>
 <tr><th scope="row"><code>(paint gold (sphere))</code></th><td>Paint with it. The inner paint wins: <code>(paint a (union (paint b s) t))</code> leaves <code>s</code> in <code>b</code>.</td></tr>
-</tbody></table><p>What nothing paints gets the default material, which is <code>(material)</code>. A model can use 4,094 materials besides the default, with 256 different images. Materials with the same image share it. Images are drawn at 1024 by 1024 pixels. What an image that is not there was for is bright green. The <b>SDF</b> and <b>Mesh</b> views and <code>--render out.png</code> draw them.</p></section>
+</tbody></table><p>What nothing paints gets the default material, which is <code>(material)</code>. A model can use 4,094 materials besides the default, with 256 different images. Materials with the same image share it. Images are drawn at 1024 by 1024 pixels. What an image that is not there was for is bright green.</p></section>
 </div>
 </main></body></html>

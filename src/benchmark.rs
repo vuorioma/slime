@@ -262,6 +262,7 @@ pub fn run(root: &Path, save: bool) -> Result<()> {
         let mut _last = None;
         for run in 0..=RUNS {
             let began = Instant::now();
+            slime::forget();
             let source = std::fs::read_to_string(file)?;
             let program = slime::encode_with(&source, &crate::entry(file), &[], folder)
                 .map_err(|e| format!("{}: {e}", file.display()))?;

@@ -45,6 +45,37 @@ impl Form {
         }
         Err("expected a nonempty call".into())
     }
+    /// Whether it says the same, on whatever line.
+    pub fn same(&self, other: &Form) -> bool {
+        match (&self.expr, &other.expr) {
+            (Expr::Atom(a, _), Expr::Atom(b, _)) | (Expr::Text(a), Expr::Text(b)) => a == b,
+            (Expr::Call(a), Expr::Call(b)) | (Expr::Vector(a), Expr::Vector(b)) => {
+                a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.same(b))
+            }
+            _ => false,
+        }
+    }
+    /// Calls `found` with every word in it that could be a name.
+    pub fn words<'a>(&'a self, found: &mut impl FnMut(&'a str)) {
+        match &self.expr {
+            Expr::Atom(s, _) => {
+                if s.starts_with(|c: char| c.is_alphabetic() || c == '_') {
+                    found(s)
+                }
+            }
+            Expr::Text(_) => {}
+            Expr::Call(items) | Expr::Vector(items) => items.iter().for_each(|x| x.words(found)),
+        }
+    }
+    /// What a definition is called, and what it is the name of: the value of
+    /// a def or the body of a defn.
+    pub fn definition(&self) -> Option<(&str, &Form)> {
+        match self.call().ok()? {
+            ("def", [name, value]) => Some((name.atom().ok()?, value)),
+            ("defn", [name, _, body]) => Some((name.atom().ok()?, body)),
+            _ => None,
+        }
+    }
 }
 
 fn string_literal(chars: &mut impl Iterator<Item = char>, line: usize) -> Result<String> {
@@ -67,9 +98,14 @@ fn string_literal(chars: &mut impl Iterator<Item = char>, line: usize) -> Result
 
 // A frame per delimiter avoids recursing on malformed source.
 pub fn parse(source: &str) -> Result<Vec<Form>> {
+    parse_from(1, source)
+}
+
+/// The same for a part of a file that starts on this line.
+pub fn parse_from(first: usize, source: &str) -> Result<Vec<Form>> {
     let mut stack = vec![('\0', 0, Vec::<Form>::new())];
     for (index, text) in source.trim_start_matches('\u{feff}').lines().enumerate() {
-        let line = index + 1;
+        let line = index + first;
         let mut chars = text.chars().peekable();
         while let Some(token) = chars.next() {
             let form = match token {
@@ -124,8 +160,65 @@ pub fn parse(source: &str) -> Result<Vec<Form>> {
     Ok(forms)
 }
 
+/// Where each outermost (...) of a source is, and the line it starts on. This
+/// takes a fraction of the time of parsing. None if there is anything else
+/// between them, or a bracket or a quote is left open.
+pub fn pieces(source: &str) -> Option<Vec<(Range<usize>, usize)>> {
+    let bytes = source.as_bytes();
+    let mut found = Vec::new();
+    let mut at = source.len() - source.trim_start_matches('\u{feff}').len();
+    let (mut depth, mut line, mut start) = (0usize, 1, (0, 1));
+    while let Some(byte) = bytes.get(at) {
+        match byte {
+            b'\n' => line += 1,
+            b';' => {
+                // The end of the line is counted next.
+                at += source[at..].find('\n').unwrap_or(source.len() - at);
+                continue;
+            }
+            b'(' | b'[' => {
+                if depth == 0 {
+                    if *byte == b'[' {
+                        return None;
+                    }
+                    start = (at, line);
+                }
+                depth += 1;
+            }
+            b')' | b']' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    found.push((start.0..at + 1, start.1));
+                }
+            }
+            b' ' | b'\t' | b'\r' | b',' => {}
+            _ if depth == 0 => return None,
+            // A string ends on the line it starts on.
+            b'"' => loop {
+                at += 1;
+                match bytes.get(at)? {
+                    b'"' => break,
+                    b'\\' => at += 1,
+                    b'\n' => return None,
+                    _ => {}
+                }
+            },
+            _ => {}
+        }
+        at += 1;
+    }
+    (depth == 0).then_some(found)
+}
+
+/// The name that the text of a definition gives.
+pub fn title(text: &str) -> Option<&str> {
+    let mut words = tokens(text).map(|(_, word)| word);
+    let head = [words.next()?, words.next()?];
+    matches!(head, ["(", "def" | "defn"]).then(|| words.next())?
+}
+
 /// Each word, string and bracket of a source that parses, and where it is.
-fn tokens(source: &str) -> impl Iterator<Item = (Range<usize>, &str)> {
+pub fn tokens(source: &str) -> impl Iterator<Item = (Range<usize>, &str)> {
     let mut at = 0;
     std::iter::from_fn(move || loop {
         let rest = &source[at..];
@@ -175,7 +268,8 @@ pub fn defaults<'a>(source: &'a str, function: &str) -> Vec<(&'a str, Range<usiz
     // In the list, a parameter with a default is a name and a form in
     // brackets: the list is at depth 1, and they are at depth 2.
     let (mut depth, mut name) = (0, None);
-    let mut from = None;
+    // What a :range says is not a default.
+    let (mut from, mut key) = (None, ":default");
     for (place, token) in tokens {
         let closes = matches!(token, ")" | "]");
         depth -= closes as usize;
@@ -183,16 +277,17 @@ pub fn defaults<'a>(source: &'a str, function: &str) -> Vec<(&'a str, Range<usiz
             break;
         }
         if depth == 1 && closes {
-            name = None;
+            (name, key) = (None, ":default");
         }
         if depth == 2 {
             match name {
                 None => name = Some(token),
+                Some(_) if token.starts_with(':') => key = token,
                 Some(name) => {
                     let start = from.take().unwrap_or(place.start);
                     if matches!(token, "(" | "[") {
                         from = Some(start);
-                    } else {
+                    } else if key == ":default" {
                         found.push((name, start..place.end));
                     }
                 }

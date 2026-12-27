@@ -11,6 +11,8 @@ use super::*;
 /// A shape with fewer records than this is measured by itself and then
 /// merged. A larger one starts from a copy of the best distance so far.
 const MIN_SEEDED: usize = 16;
+/// The records of a shape with fewer than this are not kept for the next build.
+const MIN_KEPT: usize = 128;
 /// A rotation gets its own test when the box around the turned shape
 /// is this many times larger than the shape's own box.
 const LOOSE: f32 = 1.5;
@@ -66,6 +68,16 @@ fn combine(
     };
     // Every operand of an intersection counts, however far away it is.
     let cull = !boxed && op[0] != INTERSECTION && CULL.load(Ordering::Relaxed);
+    let key = match shapes {
+        [shape] if cull && op[0] == UNION && shape.records >= MIN_KEPT => {
+            Some((Rc::as_ptr(shape) as usize, preserve, strict))
+        }
+        _ => None,
+    };
+    if key.is_some_and(|key| ops.again(&key)) {
+        return Node::room(ops);
+    }
+    let before = ops.blocks();
     let start = cull.then(|| ops.guard(&bound, op));
     match shapes {
         [shape] if op[0] == UNION => shape.merge(ops, preserve, true, strict)?,
@@ -80,7 +92,10 @@ fn combine(
         }
     }
     if let Some(start) = start {
-        ops.close(start);
+        let stays = ops.close(start);
+        if let (true, Some(key)) = (stays, key) {
+            ops.keep(key, &shapes[0], start, before);
+        }
     }
     Ok(())
 }
@@ -121,7 +136,16 @@ impl Single<'_> {
 impl Node {
     /// The records of a whole model.
     pub(super) fn program(&self) -> Result<Vec<Instruction>> {
-        let mut ops = Writer::default();
+        Ok(self.program_after(None)?.0)
+    }
+
+    /// The same, but copies what it can from the last build. Also returns what
+    /// the next one can copy from this.
+    pub(super) fn program_after(
+        &self,
+        old: Option<&Written>,
+    ) -> Result<(Vec<Instruction>, Vec<Block>)> {
+        let mut ops = Writer::new(old);
         self.merge(&mut ops, false, true, false)?;
         Ok(ops.finish())
     }

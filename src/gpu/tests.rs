@@ -202,7 +202,7 @@ fn dx12_distances() {
     ] {
         let culled = crate::slime::encode(&format!("(defn myshape [] {scene})")).unwrap();
         let mut plain = crate::slime::encode(&format!("(defn myshape [] {scene})")).unwrap();
-        plain.ops = crate::slime::without_skips(&plain.ops);
+        plain.ops = crate::slime::without_skips(&plain.ops).into();
         assert!(plain.ops.len() + 4 <= culled.ops.len(), "{culled}");
         assert_eq!(measure(&culled), measure(&plain), "{culled}");
     }
@@ -1066,7 +1066,7 @@ fn skipping_changes_nothing() {
     for source in [hard, &soft] {
         let culled = crate::slime::encode(source).unwrap();
         let mut plain = crate::slime::encode(source).unwrap();
-        plain.ops = crate::slime::without_skips(&plain.ops);
+        plain.ops = crate::slime::without_skips(&plain.ops).into();
         assert!(plain.ops.len() + 200 < culled.ops.len());
         let find = |program: &Program| {
             let found = probe

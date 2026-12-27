@@ -1147,7 +1147,7 @@
 (defn tavern-grid [nx dx ny dy s] (array :count ny :axis dy (array :count nx :axis dx s)))
 ; a timber between two points of a wall that faces -z
 (defn tavern-beam [p q w d]
-  (let [u (normalize (- q p)) n (* (/ w 2) (vec2 (- (dot u [0 1])) (dot u [1 0])))]
+  (let [u (normalize (- q p)) n (* (/ w 2) [(- (dot u [0 1])) (dot u [1 0])])]
     (extrude d (polygon [(+ p n) (+ q n) (- q n) (- p n)]))))
 ; an inverted V of timber: feet at x +-w, top at y h
 (defn tavern-chevron [w h t]
@@ -1310,8 +1310,8 @@
       (tavern-block [3.5 0.18 0.18] [0 1.72 0])
       (tavern-block [1.7 0.16 0.18] [0 3.1 0])
       (for [s [-1 1]] (tavern-block [0.17 1.6 0.16] [(* s 0.75) 0.9 0]))
-      (for [s [-1 1]] (tavern-beam (vec2 (* s 2.3) 0.1) (vec2 (* s 0.85) 1.65) 0.15 0.14))
-      (for [s [-1 1]] (tavern-beam (vec2 (* s 1.3) 1.75) (vec2 (* s 0.5) 3.05) 0.14 0.14))
+      (for [s [-1 1]] (tavern-beam [(* s 2.3) 0.1] [(* s 0.85) 1.65] 0.15 0.14))
+      (for [s [-1 1]] (tavern-beam [(* s 1.3) 1.75] [(* s 0.5) 3.05] 0.14 0.14))
       (tavern-block [0.15 1.3 0.16] [0 3.7 0])))
     (translate [0 0.9 0] (tavern-pane 0.95 1.05 4 4 m-glow))
     (translate [0 2.42 0] (union
@@ -1411,7 +1411,7 @@
       (paint m-rock (union (for [s [-1 1]] (tavern-block [0.42 0.6 0.42] [(* s 1.18) 0.25 0]))))
       (paint m-timber (union
         (for [s [-1 1]] (tavern-block [0.22 2.7 0.22] [(* s 1.18) 1.6 0]))
-        (for [s [-1 1]] (tavern-beam (vec2 (* s 1.18) 2.1) (vec2 (* s 0.56) 2.95) 0.15 0.15)))))))
+        (for [s [-1 1]] (tavern-beam [(* s 1.18) 2.1] [(* s 0.56) 2.95] 0.15 0.15)))))))
 
 ; --- sign on the front left corner ---
 (defn tavern-sign []

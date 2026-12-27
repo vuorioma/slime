@@ -774,7 +774,7 @@ impl Measure {
 #[cfg(test)]
 pub fn distances(program: &Program, points: &[Point]) -> Vec<f32> {
     let measure = Measure {
-        ops: program.ops.clone(),
+        ops: program.ops.to_vec(),
         maps: program.heights.clone(),
     };
     points.iter().map(|p| measure.distance(*p)).collect()

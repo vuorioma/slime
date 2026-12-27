@@ -14,6 +14,9 @@ pub struct Parameter {
     pub name: String,
     pub value: f32,
     pub default: f32,
+    /// Where its slider starts and ends, if the file says so. A value can lie
+    /// outside of it.
+    pub range: Option<[f32; 2]>,
 }
 pub fn apply(op: &str, x: f32, y: f32) -> Result<f32> {
     let n = match op {

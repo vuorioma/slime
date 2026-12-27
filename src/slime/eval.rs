@@ -68,6 +68,22 @@ impl Value {
             _ => false,
         }
     }
+    /// Whether it is a number or a list with one in it.
+    fn has_number(&self) -> bool {
+        match self {
+            Self::Num(_) => true,
+            Self::List(items) => items.iter().any(Self::has_number),
+            _ => false,
+        }
+    }
+    /// How many lists are inside each other: 0 for a number, 1 for a vector
+    /// and 2 for a list of vectors.
+    fn depth(&self) -> usize {
+        match self {
+            Self::List(items) => 1 + items.iter().map(Self::depth).max().unwrap_or(0),
+            _ => 0,
+        }
+    }
     fn items(&self) -> Result<&[Value]> {
         match self {
             Self::List(v) => Ok(v),
@@ -226,10 +242,12 @@ pub(super) const BUILT_IN: &[&str] = &[
     "length",
     "normalize",
     "cross",
-    "vec2",
-    "vec3",
     "range",
     "nth",
+    "count",
+    "interpolate",
+    "reach",
+    "axes",
     "path",
     "line",
     "arc",
@@ -587,7 +605,7 @@ pub fn construct(
     chosen: &[Parameter],
     wanted: Option<&boxes::Wanted>,
 ) -> Result<(Shape, Vec<Parameter>)> {
-    let forms = memory.forms.clone();
+    let parts = memory.parts.clone();
     let mut vm = Eval {
         globals: Default::default(),
         funcs: Default::default(),
@@ -601,7 +619,7 @@ pub fn construct(
     for (key, n) in [("pi", std::f32::consts::PI), ("tau", std::f32::consts::TAU)] {
         vm.globals.insert(key, Value::num(n));
     }
-    for form in &*forms {
+    for form in parts.iter().map(|part| &part.form) {
         located(form.line, vm.define(form))?
     }
     for name in wanted.iter().flat_map(|wanted| wanted.names()) {
@@ -619,15 +637,21 @@ pub fn construct(
     })?;
     let (params, written, body) = (f.params.clone(), f.written, f.body);
     let mut env = Env::default();
-    for ((name, spec), form) in params.iter().copied().zip(written) {
+    for ((name, spec), written) in params.iter().copied().zip(written) {
         // Nothing calls this function, so nothing can give it an argument.
         let Some(form) = spec else {
             return Err(format!(
                 "line {}: {entry} cannot be drawn by itself: its parameter {name} has no default. Write ({name} 1)",
-                form.line
+                written.line
             ));
         };
         let default = vm.eval(form, &Env::default())?;
+        let range = param_parts(written)?.2;
+        let range = range.map(|form| {
+            let range = vm.eval(form, &Env::default())?;
+            located(form.line, slider(name, &default, &range))
+        });
+        let range = range.transpose()?;
         // Only numbers are adjustable in the viewer.
         let Value::Num(default) = default else {
             env.insert(name, default);
@@ -641,6 +665,7 @@ pub fn construct(
             name: name.into(),
             value,
             default,
+            range,
         });
         env.insert(name, Value::Num(value));
     }
@@ -685,7 +710,9 @@ impl<'a> Eval<'a> {
                     ));
                 }
                 let written = params.vector()?;
-                let params = written.iter().map(param_parts);
+                let params = written
+                    .iter()
+                    .map(|p| param_parts(p).map(|(n, d, _)| (n, d)));
                 let params = params.collect::<Result<Rc<[_]>>>()?;
                 for (i, (n, _)) in params.iter().enumerate() {
                     if params[..i].iter().any(|(known, _)| known == n) {
@@ -857,9 +884,17 @@ impl<'a> Eval<'a> {
         }
         let value = match name {
             "+" | "-" | "*" | "/" | "min" | "max" | "sqrt" | "abs" | "sin" | "cos" | "dot"
-            | "length" | "normalize" | "cross" | "vec2" | "vec3" | "range" | "mod" | "floor"
-            | "<" | ">" | "<=" | ">=" | "=" | "randf" | "randn" => self.numeric(name, &mut args)?,
+            | "length" | "normalize" | "cross" | "range" | "mod" | "floor" | "<" | ">" | "<="
+            | ">=" | "=" | "randf" | "randn" => self.numeric(name, &mut args)?,
             "nth" => nth(&mut args)?,
+            "count" => match args.need("list")?.items() {
+                Ok(items) => Value::num(items.len() as f32),
+                Err(_) => return Err("count needs a list".into()),
+            },
+            "interpolate" => self.interpolate(&mut args)?,
+            "reach" => self.reach(&mut args)?,
+            "axes" => axes(&mut args)?,
+            "rotate" => self.rotate(&mut args)?,
             "path" => self.path(&mut args)?,
             "line" | "arc" | "bezier" => Value::Segment(Rc::new(segment(name, &mut args)?)),
             "material" => Value::Material(Rc::new(material(&mut args)?)),
@@ -900,24 +935,137 @@ impl<'a> Eval<'a> {
     }
 
     fn binary(&mut self, op: &str, a: &Value, b: &Value) -> Result<Value> {
-        let one = |x: &Value, y: &Value| apply(op, x.scalar()?, y.scalar()?).map(Value::Num);
-        let len = match (a, b) {
-            (Value::List(x), Value::List(y)) if x.len() != y.len() => {
-                return Err("vector lengths differ".into())
-            }
-            (Value::List(v), _) | (_, Value::List(v)) => v.len(),
-            _ => return one(a, b),
-        };
+        self.each(0, a, b, &|_, x, y| {
+            apply(op, x.scalar()?, y.scalar()?).map(Value::Num)
+        })
+    }
+    /// Calls `f` with what is `depth` lists deep in a and b: 0 for their
+    /// numbers, 1 for their vectors. Lists as deep as each other go item by
+    /// item. Otherwise the shallower one goes with every item of the deeper.
+    fn each(
+        &mut self,
+        depth: usize,
+        a: &Value,
+        b: &Value,
+        f: &dyn Fn(&mut Self, &Value, &Value) -> Result<Value>,
+    ) -> Result<Value> {
+        let (x, y) = (a.depth(), b.depth());
+        if x.max(y) <= depth {
+            return f(self, a, b);
+        }
+        let xs = if x >= y { Some(a.items()?) } else { None };
+        let ys = if y >= x { Some(b.items()?) } else { None };
+        if xs.zip(ys).is_some_and(|(xs, ys)| xs.len() != ys.len()) {
+            return Err("vector or list lengths differ".into());
+        }
+        let len = xs.or(ys).map_or(0, <[Value]>::len);
         self.tick(len)?;
-        let at = |v: &Value, i: usize| match v {
-            Value::List(xs) => xs[i].clone(),
-            _ => v.clone(),
-        };
         (0..len)
-            .map(|i| one(&at(a, i), &at(b, i)))
+            .map(|i| self.each(depth, xs.map_or(a, |v| &v[i]), ys.map_or(b, |v| &v[i]), f))
             .collect::<Result<Vec<_>>>()
             .map(Value::list)
     }
+    /// A shape, a point or a list of points, turned about the origin.
+    fn rotate(&mut self, a: &mut Args) -> Result<Value> {
+        let angle = a.need("angle|angles|rotation")?;
+        let value = a.need("shape")?;
+        if value.has_number() {
+            return self.each(1, &value, &value, &|_, p, _| turned(p, &angle));
+        }
+        let s = self.solid(value)?;
+        let angles = angles(&angle, s.dim as usize)?;
+        Ok(Value::Shape(Node::new(
+            s.dim,
+            s.radius,
+            Kind::Transform(instruction(ROTATE, &angles), s),
+        )?))
+    }
+    /// A list of points with one of them moved, and the rest bent to follow.
+    fn reach(&mut self, a: &mut Args) -> Result<Value> {
+        let target = a.need("target")?;
+        let index = a.need("index")?.scalar()?;
+        let list = a.need("points")?;
+        let list = list.items()?;
+        let dim = match list.first() {
+            Some(Value::List(point)) if matches!(point.len(), 2 | 3) => point.len(),
+            _ => return Err("reach needs a list of points, as (reach target index points)".into()),
+        };
+        let point = |p: &Value| -> Result<[f64; 3]> {
+            let mut p = p
+                .vector(dim)
+                .map_err(|_| format!("reach needs a target and points of {dim} numbers each"))?;
+            p.resize(3, 0.0);
+            Ok([0, 1, 2].map(|i| p[i] as f64))
+        };
+        let points = list.iter().map(point).collect::<Result<Vec<_>>>()?;
+        let last = points.len() - 1;
+        if index.fract() != 0.0 || index < 1.0 || index > last as f32 {
+            return Err(format!(
+                "the index of reach is a whole number from 1 to {last} here, not {index}. \
+                 The point at 0 stays where it is"
+            ));
+        }
+        // About as much work as so many steps of the search.
+        self.tick(points.len() * 100)?;
+        let moved = reach::reach(point(&target)?, index as usize, &points)?;
+        let number = |x: &f64| {
+            let x = *x as f32;
+            x.is_finite()
+                .then_some(Value::Num(x))
+                .ok_or_else(|| "reach made a number that is too large".to_string())
+        };
+        let vector = |p: &[f64; 3]| p[..dim].iter().map(number).collect::<Result<_>>();
+        let moved = moved.iter().map(|p| vector(p).map(Value::list));
+        moved.collect::<Result<_>>().map(Value::list)
+    }
+    /// The value at a number, from a list of numbers and the values there.
+    fn interpolate(&mut self, a: &mut Args) -> Result<Value> {
+        let list = a.need("list")?;
+        let at = a.need("at")?.scalar()?;
+        let smooth = match a.option("ease") {
+            None => false,
+            Some(Value::Text(name)) if &*name == "linear" => false,
+            Some(Value::Text(name)) if &*name == "smooth" => true,
+            Some(_) => return Err("ease can be \"linear\" or \"smooth\"".into()),
+        };
+        let mut stops: Vec<(f32, &Value)> = Vec::new();
+        for item in list.items()? {
+            let Value::List(pair) = item else {
+                return Err("interpolate needs a list of [number value]".into());
+            };
+            let [Value::Num(x), value] = &pair[..] else {
+                return Err("interpolate needs a list of [number value]".into());
+            };
+            // All of them, or a mistake would only show at some numbers.
+            let (last, first) = *stops.last().unwrap_or(&(*x, value));
+            if *x < last {
+                return Err(format!(
+                    "the numbers of interpolate go up, but {x} is after {last}"
+                ));
+            }
+            let size = alike(first, value).ok_or_else(|| {
+                format!("the value at {x} is not made of numbers in the same way as the others")
+            })?;
+            self.tick(size)?;
+            stops.push((*x, value));
+        }
+        // How many are not past it. Where two are at the same number, the
+        // value jumps to the later one.
+        let past = stops.partition_point(|(x, _)| *x <= at);
+        let (Some(before), Some(after)) = (
+            stops.get(past.saturating_sub(1)),
+            stops.get(past).or(stops.last()),
+        ) else {
+            return Err("interpolate needs at least one [number value]".into());
+        };
+        if past == 0 || past == stops.len() {
+            return Ok(before.1.clone());
+        }
+        let u = (at - before.0) / (after.0 - before.0);
+        let u = if smooth { u * u * (3.0 - 2.0 * u) } else { u };
+        between(before.1, after.1, u)
+    }
+    /// The dot product of two vectors.
     fn dot(&mut self, x: &Value, y: &Value) -> Result<Value> {
         let len = x.items()?.len();
         if len == 0 || len != y.items()?.len() {
@@ -959,11 +1107,6 @@ impl<'a> Eval<'a> {
             self.tick(items.len())?;
             return Ok(Value::list(items));
         }
-        if name == "vec2" || name == "vec3" {
-            let v = Value::list(a.pos.drain(..).collect());
-            v.vector(if name == "vec2" { 2 } else { 3 })?;
-            return Ok(v);
-        }
         if name == "randf" || name == "randn" {
             let bounds = if name == "randn" {
                 Some((a.need("from")?.scalar()?, a.need("to")?.scalar()?))
@@ -989,20 +1132,20 @@ impl<'a> Eval<'a> {
         let x = a.need("x")?;
         match name {
             "abs" | "sqrt" | "sin" | "cos" | "floor" => self.binary(name, &x, &Value::num(0.)),
-            "length" | "normalize" => {
-                let dot = self.dot(&x, &x)?;
-                let len = self.binary("sqrt", &dot, &Value::num(0.))?;
+            "length" | "normalize" => self.each(1, &x, &x, &|vm, x, _| {
+                let dot = vm.dot(x, x)?;
+                let len = vm.binary("sqrt", &dot, &Value::num(0.))?;
                 if name == "length" {
                     Ok(len)
                 } else {
-                    self.binary("/", &x, &len)
+                    vm.binary("/", x, &len)
                 }
-            }
+            }),
             "mod" | "<" | ">" | "<=" | ">=" | "=" => self.binary(name, &x, &a.need("y")?),
-            "dot" => self.dot(&x, &a.need("y")?),
-            "cross" => {
+            "dot" => self.each(1, &x, &a.need("y")?, &Self::dot),
+            "cross" => self.each(1, &x, &a.need("y")?, &|_, x, y| {
                 let u = x.vector(3)?;
-                let v = a.need("y")?.vector(3)?;
+                let v = y.vector(3)?;
                 let mut out = Vec::new();
                 for (j, k) in [(1, 2), (2, 0), (0, 1)] {
                     let p = apply("*", u[j], v[k])?;
@@ -1010,7 +1153,7 @@ impl<'a> Eval<'a> {
                     out.push(Value::Num(apply("-", p, q)?));
                 }
                 Ok(Value::list(out))
-            }
+            }),
             "-" if a.pos.is_empty() => self.binary("-", &Value::num(0.), &x),
             "/" if a.pos.is_empty() => self.binary("/", &Value::num(1.), &x),
             _ => a
@@ -1666,26 +1809,15 @@ impl<'a> Eval<'a> {
                 }
                 fold(opcode, k, shapes)
             }
-            "translate" | "rotate" => {
-                let v = a.need(if name == "translate" {
-                    "offset"
-                } else {
-                    "angle|angles|rotation"
-                })?;
+            "translate" => {
+                let v = a.need("offset")?;
                 let s = self.shape(a, "shape")?;
-                let (op, xyz, extra) = if name == "translate" {
-                    let xy = v.vector(s.dim as usize)?;
-                    let extent = xy.iter().fold(0.0_f32, |acc, x| acc.hypot(*x));
-                    (TRANSLATE, xy, extent)
-                } else if s.dim == 2 {
-                    (ROTATE, vec![zero, zero, v.scalar()?], 0.)
-                } else {
-                    (ROTATE, v.vector(3)?, 0.)
-                };
+                let xy = v.vector(s.dim as usize)?;
+                let extent = xy.iter().fold(0.0_f32, |acc, x| acc.hypot(*x));
                 Node::new(
                     s.dim,
-                    s.radius + extra,
-                    Kind::Transform(instruction(op, &xyz), s),
+                    s.radius + extent,
+                    Kind::Transform(instruction(TRANSLATE, &xy), s),
                 )
             }
             "scale" | "offset" | "shell" => {
@@ -1906,6 +2038,81 @@ fn bind<'a>(target: &'a Form, value: &Value, env: &mut Env<'a>) -> Result<()> {
     pairs.try_for_each(|(name, item)| bind(name, item, env))
 }
 
+/// The turns about x, y and z that an angle in this many dimensions stands for.
+fn angles(angle: &Value, dim: usize) -> Result<[f32; 3]> {
+    match (dim, angle) {
+        (2, Value::Num(z)) => Ok([0.0, 0.0, *z]),
+        (2, _) => Err("in 2D, rotate takes one angle, as (rotate 0.5 …)".into()),
+        (_, Value::Num(_)) => {
+            Err("in 3D, rotate takes three angles, as (rotate [0 0.5 0] …)".into())
+        }
+        _ => Ok(angle.vector(3)?.try_into().unwrap()),
+    }
+}
+
+/// (axes direction): where look-at in this direction puts x, y and z.
+fn axes(a: &mut Args) -> Result<Value> {
+    let way = direction(&a.need("direction")?, 3)?;
+    let up = a.option("up").map(|up| direction(&up, 3)).transpose()?;
+    let x = curve::cross(way, up.unwrap_or([0.0, 1.0, 0.0]));
+    let size = distance(x, [0.0; 3]);
+    let x = if size >= 1e-6 {
+        x.map(|x| x / size)
+    } else if up.is_some() {
+        return Err("the direction of axes and its :up are in one line".into());
+    } else {
+        // Straight up or down. A whole number, as the turns are right angles.
+        bounds::rotated([1.0, 0.0, 0.0], from_front(way)).map(f32::round)
+    };
+    let y = curve::cross(x, way);
+    // Without this, 0 would become -0.
+    let z = way.map(|x| 0.0 - x);
+    let vector = |v: [f32; 3]| Value::list(v.map(Value::Num).to_vec());
+    Ok(Value::list([x, y, z].map(vector).to_vec()))
+}
+
+/// A point turned the way that `rotate` turns a shape.
+fn turned(p: &Value, angle: &Value) -> Result<Value> {
+    let (Value::List(_), Ok(mut p)) = (p, p.numbers()) else {
+        return Err("rotate needs a shape, a point or a list of points".into());
+    };
+    let dim = p.len();
+    if !matches!(dim, 2 | 3) {
+        return Err(format!("rotate needs points of 2 or 3 numbers, not {dim}"));
+    }
+    let angles = angles(angle, dim)?;
+    p.resize(3, 0.0);
+    let q = bounds::rotated([p[0], p[1], p[2]], angles);
+    if q.iter().any(|x| !x.is_finite()) {
+        return Err("rotate made a number that is too large".into());
+    }
+    Ok(Value::list(
+        q[..dim].iter().copied().map(Value::Num).collect(),
+    ))
+}
+
+/// How many numbers are in both, if they are made of nothing else and in the
+/// same way.
+fn alike(a: &Value, b: &Value) -> Option<usize> {
+    match (a, b) {
+        (Value::Num(_), Value::Num(_)) => Some(1),
+        (Value::List(a), Value::List(b)) if a.len() == b.len() => {
+            a.iter().zip(&**b).map(|(a, b)| alike(a, b)).sum()
+        }
+        _ => None,
+    }
+}
+
+/// From a at 0 to b at 1, for two values that are alike.
+fn between(a: &Value, b: &Value, u: f32) -> Result<Value> {
+    if let (Value::Num(a), Value::Num(b)) = (a, b) {
+        return apply("+", *a, apply("*", apply("-", *b, *a)?, u)?).map(Value::Num);
+    }
+    let items = a.items()?.iter().zip(b.items()?);
+    let items = items.map(|(a, b)| between(a, b, u));
+    items.collect::<Result<_>>().map(Value::list)
+}
+
 /// (nth list index), from 0. An item can be anything.
 fn nth(a: &mut Args) -> Result<Value> {
     let list = a.need("list")?;
@@ -2056,12 +2263,50 @@ fn material(a: &mut Args) -> Result<Material> {
     Ok(material)
 }
 
-fn param_parts(p: &Form) -> Result<(&str, Option<&Form>)> {
+/// A parameter's name, its default and the range of its slider: r, (r 1) or
+/// (r :default 1 :range [0 2]).
+fn param_parts(p: &Form) -> Result<(&str, Option<&Form>, Option<&Form>)> {
     let Expr::Call(forms) = &p.expr else {
-        return Ok((p.name()?, None));
+        return Ok((p.name()?, None, None));
     };
-    let [name, default] = forms.as_slice() else {
-        return Err("expected a parameter name or (name default)".into());
-    };
-    Ok((name.name()?, Some(default)))
+    let wrong =
+        || "expected a parameter: name, (name default) or (name :default 1 :range [0 2])".into();
+    let (name, rest) = forms.split_first().ok_or_else(wrong)?;
+    let name = name.name()?;
+    if let [default] = rest {
+        return Ok((name, Some(default), None));
+    }
+    let (mut default, mut range) = (None, None);
+    for pair in rest.chunks(2) {
+        let [key, value] = pair else {
+            return Err(wrong());
+        };
+        let place = match key.atom() {
+            Ok(":default") => &mut default,
+            Ok(":range") => &mut range,
+            _ => return Err(wrong()),
+        };
+        if place.replace(value).is_some() {
+            return Err(wrong());
+        }
+    }
+    if default.is_none() {
+        return Err(wrong());
+    }
+    Ok((name, default, range))
+}
+
+/// The two ends of a parameter's slider.
+fn slider(name: &str, default: &Value, range: &Value) -> Result<[f32; 2]> {
+    if !matches!(default, Value::Num(_)) {
+        return Err(format!(
+            "{name} has a :range, but its default is not a number"
+        ));
+    }
+    match range.numbers().as_deref() {
+        Ok([low, high]) if low < high => Ok([*low, *high]),
+        _ => Err(format!(
+            "the :range of {name} is two numbers, the lower one first, as in [0 5]"
+        )),
+    }
 }

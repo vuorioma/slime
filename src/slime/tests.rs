@@ -79,12 +79,64 @@ fn defaults_have_no_parameter_bounds() {
 }
 
 #[test]
+fn a_range_is_for_the_slider_only() {
+    let source = "(def most 5)
+        (defn table [(legs :default 3 :range [0 most]) (h :range [-1 (* 2 most)] :default 2)] (box :size [legs h 1]))
+        (defn myshape [(legs :default 3 :range [0 5]) (h 2) (size [1 2 3])
+            (t :range [0 10] :default (- 1 1))] (union (table) (table :legs 9 :h 20) (translate [t legs h] (box :size size))))";
+    let p = encode(source).unwrap();
+    let ranges: Vec<_> = p.params.iter().map(|p| (p.default, p.range)).collect();
+    let range = |a, b| Some([a, b]);
+    assert_eq!(
+        ranges,
+        [(3., range(0., 5.)), (2., None), (0., range(0., 10.))]
+    );
+    let table = encode_with(source, "table", &[], Path::new("")).unwrap();
+    assert_eq!(table.params[1].range, range(-1., 10.));
+    // It changes nothing about the shape, and a value can lie outside.
+    let plain = source.replace(":default 3 :range [0 5]", "3");
+    assert!(encode(&plain).unwrap().ops == p.ops);
+    let mut p = encode(source).unwrap();
+    p.params[0].value = 7.0;
+    p.params[2].value = -4.5;
+    p.refresh().unwrap();
+    assert_eq!(p.params[0].range, range(0., 5.));
+    // Save writes the default and leaves the range.
+    let saved = p.with_defaults(source).unwrap();
+    let start = source.find("(defn myshape").unwrap();
+    let expected = source[start..]
+        .replace(":default 3", ":default 7")
+        .replace("(- 1 1)", "-4.5");
+    assert_eq!(saved, format!("{}{expected}", &source[..start]));
+    assert_eq!(encode(&saved).unwrap().params[0].default, 7.0);
+    for (wrong, says) in [
+        ("(r :default 1 :range 5)", "lower one first"),
+        ("(r :default 1 :range [5 0])", "lower one first"),
+        ("(r :default 1 :range [0 1 2])", "lower one first"),
+        ("(r :default [1 2] :range [0 1])", "not a number"),
+        ("(r :range [0 1])", "expected a parameter"),
+        ("(r 1 :range [0 1])", "expected a parameter"),
+        ("(r :default 1 :default 2)", "expected a parameter"),
+        ("(r :default 1 :step 2)", "expected a parameter"),
+        ("(r :default 1 :range)", "expected a parameter"),
+        ("()", "expected a parameter"),
+    ] {
+        let error = encode(&format!("(defn myshape [{wrong}] (box))")).unwrap_err();
+        assert!(
+            error.starts_with("line 1: ") && error.contains(says),
+            "{wrong}: {error}"
+        );
+    }
+}
+
+#[test]
 fn chosen_values_replace_defaults_by_name() {
     let source = "(defn myshape [(r 2) (lift 1)] (translate [0 lift 0] (sphere :radius r)))";
     let chosen = [Parameter {
         name: "lift".into(),
         value: 3.,
         default: 0.,
+        range: None,
     }];
     let p = encode_with(source, "myshape", &chosen, Path::new("")).unwrap();
     assert_eq!(steps(&p)[0], [TRANSLATE, 0, 3f32.to_bits(), 0]);
@@ -241,6 +293,355 @@ fn vector_math_and_named_calls() {
 }
 
 #[test]
+fn math_reaches_into_lists_of_vectors() {
+    // Both make a sphere at each point, so the points must be the same.
+    let same = |new: &str, old: &str| {
+        let ops = |points: &str| {
+            let source = format!("(for [p {points}] (translate p (sphere)))");
+            body(&source)
+                .unwrap_or_else(|e| panic!("{points}: {e}"))
+                .ops
+        };
+        assert_eq!(ops(new), ops(old), "{new}");
+    };
+    // Lists of the same shape go item by item, whatever is in them.
+    same(
+        "(+ [[1 2 3] [4 5 6]] [[1 1 1] [2 2 2]])",
+        "[[2 3 4] [6 7 8]]",
+    );
+    same("(nth (* [[[1 2 3]] 4] [[[2 2 2]] 1]) 0)", "[[2 4 6]]");
+    // A number goes everywhere, and a vector to every vector, also when
+    // there are as many vectors as it has numbers.
+    same("(* 2 [[1 2 3] [4 5 6]])", "[[2 4 6] [8 10 12]]");
+    same("(- [[1 2 3] [4 5 6]])", "[[-1 -2 -3] [-4 -5 -6]]");
+    same("(abs [[-1 2 -3]])", "[[1 2 3]]");
+    let three = "[[1 2 3] [4 5 6] [7 8 9]]";
+    same(
+        &format!("(+ {three} [10 0 0])"),
+        "[[11 2 3] [14 5 6] [17 8 9]]",
+    );
+    same(
+        &format!("(- [10 0 0] {three})"),
+        "[[9 -2 -3] [6 -5 -6] [3 -8 -9]]",
+    );
+    // From one pose to another.
+    same(
+        "(let [a [[0 0 0] [2 2 2]] b [[4 0 0] [2 6 2]]] (+ a (* (- b a) 0.5)))",
+        "[[2 0 0] [2 4 2]]",
+    );
+    // What takes vectors takes each of them.
+    same("(normalize [[0 5 0] [0 0 -2]])", "[[0 1 0] [0 0 -1]]");
+    same("(cross [[1 0 0] [0 1 0]] [0 0 1])", "[[0 -1 0] [1 0 0]]");
+    same("[(length [[3 4] [0 2] [1 0]])]", "[[5 2 1]]");
+    same("[(dot [[1 2 3] [4 5 6] [0 0 1]] [1 0 2])]", "[[7 16 2]]");
+    for wrong in [
+        "(+ [[1 2 3] [4 5 6]] [[1 1 1]])",
+        "(+ [[1 2 3]] [1 2])",
+        "(dot [[1 2 3]] 2)",
+        "(+ [[1 2 3]] (sphere))",
+    ] {
+        assert!(
+            body(&format!("(for [p {wrong}] (translate p (sphere)))")).is_err(),
+            "{wrong}"
+        );
+    }
+}
+
+#[test]
+fn rotate_turns_points_like_shapes() {
+    let place = |source: &str| {
+        let p = body(source).unwrap_or_else(|e| panic!("{source}: {e}"));
+        let at = steps(&p)
+            .into_iter()
+            .find(|op| op[0] == TRANSLATE)
+            .unwrap_or_else(|| panic!("{source}"));
+        [1, 2, 3].map(|i| f32::from_bits(at[i]))
+    };
+    let near = |new: &str, old: &str| {
+        let (a, b) = (place(new), place(old));
+        assert!(
+            (0..3).all(|i| (a[i] - b[i]).abs() < 1e-5),
+            "{new}: {a:?}, but {old}: {b:?}"
+        );
+    };
+    // A sphere at a turned point is where the turned sphere at the point is.
+    for turn in ["[0.7 0 0]", "[0 0.7 0]", "[0 0 0.7]", "[0.4 -1.1 2.5]"] {
+        near(
+            &format!("(translate (rotate {turn} [1 2 3]) (sphere))"),
+            &format!("(rotate {turn} (translate [1 2 3] (sphere)))"),
+        );
+    }
+    near(
+        "(extrude 1 (translate (rotate 0.7 [1 2]) (circle)))",
+        "(extrude 1 (rotate 0.7 (translate [1 2] (circle))))",
+    );
+    let at = |p: &str| format!("(translate {p} (sphere))");
+    near(&at("(rotate [0 0 (/ pi 2)] [1 2 3])"), &at("[-2 1 3]"));
+    // Lists of points, however deep.
+    let deep = "(rotate [(/ pi 2) 0 0] [[[1 2 3] [4 5 6]] [7 8 9]])";
+    near(&at(&format!("(nth (nth {deep} 0) 1)")), &at("[4 -6 5]"));
+    near(&at(&format!("(nth {deep} 1)")), &at("[7 -9 8]"));
+    for (wrong, why) in [
+        ("(rotate 1 [1 2 3])", "three angles"),
+        ("(rotate 1 (sphere))", "three angles"),
+        ("(rotate [0 1 0] [1 2])", "one angle"),
+        ("(rotate [0 1 0] (circle))", "one angle"),
+        ("(rotate [0 1 0] 5)", "a point"),
+        ("(rotate [0 1 0] [[1 2 3] 5])", "a point"),
+        ("(rotate [0 1 0] [[1 2 3] (sphere)])", "a point"),
+        ("(rotate [0 1 0] [1 2 3 4])", "not 4"),
+        ("(rotate [0 1 0] [])", "no shapes"),
+        ("(rotate [0 1 0])", "missing argument"),
+    ] {
+        let error = body(&at(wrong)).err().unwrap();
+        assert!(error.contains(why), "{wrong}: {error}");
+    }
+}
+
+#[test]
+fn axes_are_where_look_at_puts_x_y_and_z() {
+    let place = |source: &str| {
+        let p = body(source).unwrap_or_else(|e| panic!("{source}: {e}"));
+        let at = steps(&p).into_iter().find(|op| op[0] == TRANSLATE);
+        at.map_or([0.0; 3], |at| [1, 2, 3].map(|i| f32::from_bits(at[i])))
+    };
+    let near = |a: &str, b: &str| {
+        let (p, q) = (place(a), place(b));
+        let same = (0..3).all(|i| (p[i] - q[i]).abs() < 1e-5);
+        assert!(same, "{a}: {p:?}, but {b}: {q:?}");
+    };
+    // Also straight up and down, where up says nothing.
+    for way in [
+        "[0 0 -1]",
+        "[0 0 1]",
+        "[1 0 0]",
+        "[-2 0 0]",
+        "[0 3 0]",
+        "[0 -3 0]",
+        "[0.3 -0.8 0.5]",
+        "[-4 7 -2]",
+        "[0.001 -1 0]",
+    ] {
+        let put = "(+ (* 1 x) (* 2 y) (* 3 z))";
+        let look = format!("(look-at {way} (translate [1 2 3] (sphere)))");
+        near(
+            &format!("(let [[x y z] (axes {way})] (translate {put} (sphere)))"),
+            &look,
+        );
+        // dot goes the other way.
+        near(
+            &format!("(let [a (axes {way}) [x y z] a] (translate (dot a {put}) (sphere)))"),
+            "(translate [1 2 3] (sphere))",
+        );
+    }
+    let at = |list: &str| body(&format!("(for [p {list}] (translate p (sphere)))"));
+    let ops = |list: &str| at(list).unwrap_or_else(|e| panic!("{list}: {e}")).ops;
+    for (new, old) in [
+        ("(axes [0 0 -5])", "[[1 0 0] [0 1 0] [0 0 1]]"),
+        ("(axes [2 0 0])", "[[0 0 1] [0 1 0] [-1 0 0]]"),
+        ("(axes :up [1 0 0] [0 0 -1])", "[[0 -1 0] [1 0 0] [0 0 1]]"),
+    ] {
+        assert_eq!(ops(new), ops(old), "{new}");
+    }
+    for (wrong, why) in [
+        ("(axes [0 0 0])", "the length"),
+        ("(axes [1 0])", "3 vector components"),
+        ("(axes :up [0 2 0] [0 1 0])", "in one line"),
+    ] {
+        let error = at(wrong).err().unwrap();
+        assert!(error.contains(why), "{wrong}: {error}");
+    }
+}
+
+#[test]
+fn count_is_the_size_of_a_list() {
+    let sphere = |x: &str| body(&format!("(translate [0 {x} 0] (sphere))"));
+    for (list, size) in [
+        ("[]", "0"),
+        ("[7 8 9]", "3"),
+        ("[[1 2 3] [4 5 6]]", "2"),
+        ("[(sphere) [] 1]", "3"),
+        ("(range 5)", "5"),
+        ("(path [0 0] (line [1 0] [1 1]))", "3"),
+    ] {
+        let ops = |x: &str| sphere(x).unwrap_or_else(|e| panic!("{x}: {e}")).ops;
+        assert_eq!(ops(&format!("(count {list})")), ops(size), "{list}");
+    }
+    for wrong in [
+        "(count 5)",
+        "(count (sphere))",
+        "(count)",
+        "(count [1] [2])",
+    ] {
+        assert!(sphere(wrong).is_err(), "{wrong}");
+    }
+}
+
+#[test]
+fn reach_moves_a_point_and_bends_the_rest() {
+    use super::reach::reach;
+    type Points = Vec<[f64; 3]>;
+    let distance = |a: [f64; 3], b: [f64; 3]| {
+        let square = |i: usize| (a[i] - b[i]) * (a[i] - b[i]);
+        (square(0) + square(1) + square(2)).sqrt()
+    };
+    let near = |a: &Points, b: &Points, what: &str| {
+        assert_eq!(a.len(), b.len());
+        let same = a.iter().zip(b).all(|(a, b)| distance(*a, *b) < 1e-6);
+        assert!(same, "{what}: {a:?} and {b:?}");
+    };
+    // A leg that bends both ways, with toes, one that bends evenly and one
+    // that is not flat.
+    let zigzag = vec![
+        [0.0, 0.6, 0.38],
+        [0.0, 0.4, 0.24],
+        [0.0, 0.22, 0.5],
+        [0.0, 0.045, 0.42],
+        [0.0, 0.035, 0.35],
+    ];
+    let arch = vec![
+        [0.0, 0.0, 0.0],
+        [0.4, 0.5, 0.0],
+        [1.0, 0.5, 0.0],
+        [1.2, 0.0, 0.0],
+    ];
+    let twisted = vec![
+        [0.1, 0.2, 0.3],
+        [0.5, 0.4, 0.3],
+        [0.7, 0.4, 0.8],
+        [0.9, 0.9, 0.9],
+    ];
+    for points in [&zigzag, &arch, &twisted] {
+        let end = points[3];
+        near(&reach(end, 3, points).unwrap(), points, "already there");
+        let size = distance(points[0], end);
+        // Round in small steps, nearer and farther.
+        let target = |i: usize| {
+            let turn = i as f64 * std::f64::consts::TAU / 2000.0;
+            let d = 0.15 * size;
+            [
+                end[0] + d * turn.sin(),
+                end[1] + d * (2.0 * turn).sin(),
+                end[2] + d * turn.cos(),
+            ]
+        };
+        let mut before = reach(target(0), 3, points).unwrap();
+        for i in 1..=2000 {
+            let moved = reach(target(i), 3, points).unwrap();
+            assert_eq!(moved[0], points[0]);
+            assert!(distance(moved[3], target(i)) < 1e-9, "{i}: {moved:?}");
+            for k in 1..points.len() {
+                let (old, new) = (
+                    distance(points[k - 1], points[k]),
+                    distance(moved[k - 1], moved[k]),
+                );
+                assert!((old - new).abs() < 1e-9, "{i}: bone {k}");
+                let jump = distance(before[k], moved[k]);
+                assert!(jump < 0.02 * size, "{i}: point {k} jumped {jump}");
+            }
+            before = moved;
+        }
+    }
+    // Too far: straight, toward the target. Too near: as near as it gets.
+    let elbow = vec![[0.0; 3], [2.0, 0.1, 0.0], [2.5, 0.0, 0.0]];
+    let (a, b) = (distance(elbow[0], elbow[1]), distance(elbow[1], elbow[2]));
+    let far = reach([0.0, 0.0, 9.0], 2, &elbow).unwrap();
+    near(
+        &far,
+        &vec![[0.0; 3], [0.0, 0.0, a], [0.0, 0.0, a + b]],
+        "far",
+    );
+    let close = reach([0.0, 0.0, 0.1], 2, &elbow).unwrap();
+    assert!((distance(close[0], close[2]) - (a - b)).abs() < 1e-6);
+    // One bone only turns, also straight back.
+    let bone = vec![[0.0; 3], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]];
+    let back = reach([-3.0, 0.0, 0.0], 1, &bone).unwrap();
+    near(
+        &back,
+        &vec![[0.0; 3], [-1.0, 0.0, 0.0], [-1.0, 1.0, 0.0]],
+        "back",
+    );
+
+    let at = |list: &str| body(&format!("(for [p {list}] (translate p (sphere)))"));
+    let ops = |list: &str| at(list).unwrap_or_else(|e| panic!("{list}: {e}")).ops;
+    assert_eq!(
+        ops("(reach [0 2 0] 1 [[0 0 0] [1 0 0] [1 0 1]])"),
+        ops("[[0 0 0] [0 1 0] [0 1 1]]")
+    );
+    // In 2D the points stay in 2D.
+    body("(extrude 1 (stroke (reach [0 1] 2 [[0 0] [1 0.2] [2 0]])))").unwrap();
+    for (wrong, why) in [
+        ("(reach [0 1 0] 0 [[0 0 0] [1 0 0]])", "from 1 to 1"),
+        ("(reach [0 1 0] 2 [[0 0 0] [1 0 0]])", "from 1 to 1"),
+        ("(reach [0 1 0] 0.5 [[0 0 0] [1 0 0]])", "whole number"),
+        ("(reach [0 1 0] 1 [])", "list of points"),
+        ("(reach [0 1 0] 1 [1 2 3])", "list of points"),
+        ("(reach [0 1] 1 [[0 0 0] [1 0 0]])", "3 numbers each"),
+        ("(reach [0 1 0] 1 [[0 0 0] [1 0]])", "3 numbers each"),
+        (
+            "(reach [0 1 0] 2 [[0 0 0] [1 0 0] [2 0 0]])",
+            "straight line",
+        ),
+        ("(reach [0 1 0] 1)", "missing argument"),
+    ] {
+        let error = at(wrong).err().unwrap();
+        assert!(error.contains(why), "{wrong}: {error}");
+    }
+}
+
+#[test]
+fn interpolate_finds_the_values_between() {
+    let sphere = |x: &str| body(&format!("(translate [0 {x} 0] (sphere))"));
+    let same = |new: &str, old: &str| {
+        let ops = |x: &str| sphere(x).unwrap_or_else(|e| panic!("{x}: {e}")).ops;
+        assert_eq!(ops(new), ops(old), "{new}");
+    };
+    let table = "[[1 10] [2 20] [4 0]]";
+    // Before the first and after the last it stays the same.
+    for (x, y) in [(-5, 10), (1, 10), (2, 20), (3, 10), (4, 0), (9, 0)] {
+        same(&format!("(interpolate {table} {x})"), &y.to_string());
+    }
+    same(&format!("(interpolate {table} 1.25)"), "12.5");
+    same(
+        &format!("(interpolate :ease \"linear\" {table} 1.25)"),
+        "12.5",
+    );
+    same(
+        &format!("(interpolate :ease \"smooth\" {table} 1.25)"),
+        "11.5625",
+    );
+    same(&format!("(interpolate :ease \"smooth\" {table} 2)"), "20");
+    same("(interpolate [[3 7]] 0)", "7");
+    // Two at the same number are a jump.
+    let jump = "[[0 1] [1 1] [1 5] [2 5]]";
+    same(&format!("(interpolate {jump} 0.99)"), "1");
+    same(&format!("(interpolate {jump} 1)"), "5");
+    same("(interpolate [[0 1] [0 5]] 0)", "5");
+    // Whole lists, however deep.
+    let lists = "(interpolate [[0 [[0 0 0] 2]] [1 [[4 8 2] 6]]] 0.5)";
+    same(&format!("(nth (nth {lists} 0) 1)"), "4");
+    same(&format!("(nth {lists} 1)"), "4");
+    // A mistake shows at every number, also far from it.
+    for (wrong, why) in [
+        ("[]", "at least one"),
+        ("[1 2]", "[number value]"),
+        ("[[0 1 2]]", "[number value]"),
+        ("[[0 1] [2 1] [1 1]]", "1 is after 2"),
+        ("[[0 1] [1 1] [2 [1 2]]]", "the value at 2"),
+        ("[[0 1] [1 (sphere)]]", "the value at 1"),
+        ("[[0 (sphere)]]", "the value at 0"),
+    ] {
+        let error = sphere(&format!("(interpolate {wrong} 0)")).err().unwrap();
+        assert!(error.contains(why), "{wrong}: {error}");
+    }
+    let error = sphere("(interpolate :ease \"smoth\" [[0 1]] 0)")
+        .err()
+        .unwrap();
+    assert!(error.contains("ease can be"), "{error}");
+    assert!(sphere("(interpolate [[0 1]] [0 1])").is_err());
+}
+
+#[test]
 fn parameter_values_are_written_into_the_records() {
     let mut p = encode(
         "(defn myshape [(angle 1) (width 2) (factor 0.5) (count 2)]
@@ -348,7 +749,7 @@ fn what_a_jump_passes_over_belongs_to_its_run() {
     ))
     .unwrap();
     let plain = Program {
-        ops: without_skips(&p.ops),
+        ops: without_skips(&p.ops).into(),
         ..p.clone()
     };
     assert!(p.ops.len() > plain.ops.len() + 6);
@@ -445,7 +846,7 @@ fn sample_matches_gpu_layout() {
 #[test]
 fn nested_transforms_keep_outer_to_inner_order() {
     let both = "; hello\n(defn myshape [(a 1)]
-            (rotate (vec3 a, -1.5, a) (rotate [0 0 1] (translate [1 2 3] (sphere)))))";
+            (rotate [a, -1.5, a] (rotate [0 0 1] (translate [1 2 3] (sphere)))))";
     let p = encode(both).unwrap();
     let at = bounds::rotated(
         bounds::rotated([1.0, 2.0, 3.0], [0.0, 0.0, 1.0]),
@@ -2089,7 +2490,7 @@ fn tags_do_not_change_the_program() {
 
 /// The records without their material numbers, and those materials.
 fn painted(p: &Program) -> (Vec<Instruction>, Vec<Material>) {
-    let (mut ops, mut materials) = (p.ops.clone(), Vec::new());
+    let (mut ops, mut materials) = (p.ops.to_vec(), Vec::new());
     for (at, op) in instructions(&p.ops) {
         if let Some(slot) = Word(op[0]).material() {
             ops[at][0] &= !(0xfff << 6);
@@ -2097,6 +2498,229 @@ fn painted(p: &Program) -> (Vec<Instruction>, Vec<Material>) {
         }
     }
     (ops, materials)
+}
+
+/// The records of the last shape without copying any.
+fn written_anew() -> Vec<Instruction> {
+    MEMORY.with_borrow(|m| {
+        let (_, shape) = m.as_ref().unwrap().shape.as_ref().unwrap();
+        shape.program().unwrap()
+    })
+}
+
+/// Goes over to this source, and compares with a program built from nothing.
+/// Returns the work that was left to do and all there is, or the error.
+fn edited(source: &str, entry: &str, folder: &Path) -> Result<[usize; 2]> {
+    let quick = encode_with(source, entry, &[], folder);
+    // On another thread, so that the memory of this one stays.
+    let (anew, all) = std::thread::scope(|threads| {
+        let build = || (encode_with(source, entry, &[], folder), last_work());
+        threads.spawn(build).join().unwrap()
+    });
+    let (quick, anew) = match (quick, anew) {
+        (Ok(quick), Ok(anew)) => (quick, anew),
+        (quick, anew) => {
+            assert_eq!(quick.as_ref().err(), anew.as_ref().err());
+            return Err(anew.err().unwrap());
+        }
+    };
+    assert!(*quick.ops == written_anew());
+    assert!(painted(&quick) == painted(&anew), "{source}");
+    assert_eq!(quick.span, anew.span);
+    assert_eq!(quick.missing, anew.missing);
+    assert_eq!(quick.params.len(), anew.params.len());
+    let cards = |p: &Program| {
+        let card = |c: &cards::Card| {
+            let image = &p.card_images[c.image as usize];
+            (c.at, c.across, c.up, image.width, image.height)
+        };
+        p.cards.iter().map(card).collect::<Vec<_>>()
+    };
+    assert_eq!(cards(&quick), cards(&anew));
+    Ok([last_work(), all])
+}
+fn last_work() -> usize {
+    MEMORY.with_borrow(|m| m.as_ref().map_or(0, |m| m.made.last().unwrap().1))
+}
+
+#[test]
+fn an_edit_only_makes_what_it_reaches() {
+    let source = "(def red (material :color [1 0 0]))
+        (def size 0.4)
+        (defn ball [m] (paint m (sphere :r size)))
+        (defn wall [n] (for [i (range n)] (translate [i 0 0] (box))))
+        (defn walls [] (union (wall 3000) (translate [0 0 5] (wall 3001))))
+        (defn odd [n] (if (< n 1) (box) (even (- n 1))))
+        (defn even [n] (if (< n 1) (sphere) (odd (- n 1))))
+        (defn myshape [(a 1)] (union (walls) (translate [0 a 0] (ball red))
+            (translate [0 9 0] (odd 3)) (translate [0 5 0] (card \"no.png\"))))";
+    let here = Path::new("");
+    let go = |source: &str| edited(source, "myshape", here);
+    go(source).unwrap();
+    let quick = |source: &str| {
+        let [work, all] = go(source).unwrap();
+        assert!(work * 50 < all, "{work} of {all}");
+    };
+    // Lines and comments, a color, a value, a sub-shape's argument, one of
+    // two functions that call each other, a new function and one less.
+    quick(&format!(
+        "; hello\n\n{}",
+        source.replace("(def size", "; there\n (def size")
+    ));
+    quick(&source.replace("[1 0 0]))", "[0 1 0]))"));
+    quick(&source.replace("size 0.4", "size 0.5"));
+    quick(&source.replace("(odd 3)", "(odd 2)"));
+    quick(&source.replace("(< n 1) (sphere)", "(< n 1) (torus)"));
+    quick(
+        &source
+            .replace("(ball red)", "(more red)")
+            .replace("(defn odd", "(defn more [m] (ball m)) (defn odd"),
+    );
+    quick(&source.replace("no.png", "gone.png"));
+    quick(&source.replace("(card \"no.png\")", "(box)"));
+    quick(source);
+    // What is far down reaches up through all that uses it.
+    let [work, all] = go(&source.replace("0 0] (box)", "0 0] (sphere)")).unwrap();
+    assert!(work * 10 > all * 9, "{work} of {all}");
+    go(source).unwrap();
+    // Errors are those of the whole file, also where nothing has changed, and
+    // the memory outlives them.
+    for (from, to) in [
+        ("(def size 0.4)", ""),
+        ("(def size 0.4)", "(def size (wall))"),
+        ("(def size 0.4)", "(def size (first 1)) (defn first [x] x)"),
+        ("(def size 0.4)", "(def size 0.4) (def size 0.4)"),
+        ("(defn wall [n]", "(defn wall [n m]"),
+        ("(ball red)", "(ball blue)"),
+        ("(odd 3)", "(odd 3"),
+    ] {
+        let wrong = source.replace(from, to);
+        assert_ne!(wrong, source);
+        go(&wrong).unwrap_err();
+        go(source).unwrap();
+    }
+    go(&source.replace("(ball red)", "(ball blue)")).unwrap_err();
+    quick(source);
+    // A def that comes before what it needs is wrong, though it was right.
+    let two = "(defn f [x] (g x)) (defn g [x] x) (def r (f 1)) (defn myshape [] (sphere :r r))";
+    go(two).unwrap();
+    go("(defn f [x] (g x)) (def r (f 1)) (defn g [x] x) (defn myshape [] (sphere :r r))")
+        .unwrap_err();
+    go(two).unwrap();
+}
+
+#[test]
+fn a_file_is_read_in_pieces_as_it_is_whole() {
+    let whole = |source: &str| {
+        let forms = syntax::parse(source).ok()?;
+        Some(forms.into_iter().map(|f| (f.line, f)).collect::<Vec<_>>())
+    };
+    let apart = |source: &str| {
+        let pieces = syntax::pieces(source)?.into_iter();
+        let read = |(place, line): (std::ops::Range<usize>, usize)| {
+            let mut forms = syntax::parse_from(line, &source[place]).ok()?;
+            assert_eq!(forms.len(), 1);
+            forms.pop().map(|f| (f.line, f))
+        };
+        pieces.map(read).collect::<Option<Vec<_>>>()
+    };
+    fn alike(a: &syntax::Form, b: &syntax::Form) -> bool {
+        use syntax::Expr::{Call, Vector};
+        let below = match (&a.expr, &b.expr) {
+            (Call(a), Call(b)) | (Vector(a), Vector(b)) => {
+                a.iter().zip(b).all(|(a, b)| alike(a, b))
+            }
+            _ => true,
+        };
+        a.line == b.line && a.same(b) && below
+    }
+    let check = |source: &str, simple: bool| {
+        let (whole, apart) = (whole(source), apart(source));
+        assert!(!simple || apart.is_some(), "{source}");
+        if let Some(apart) = apart {
+            let whole = whole.expect(source);
+            assert_eq!(whole.len(), apart.len(), "{source}");
+            assert!(
+                whole.iter().zip(&apart).all(|(a, b)| alike(&a.1, &b.1)),
+                "{source}"
+            );
+        }
+    };
+    for source in [
+        "",
+        "\u{feff}(def a 1)\r\n; (\r\n, (def b \"(;\\\"é\\\\\") ; \"\n(def c [1 ; )\n 2])(def d é)",
+        "(def a 1) ; ends here (",
+    ] {
+        check(source, true);
+    }
+    for source in [
+        "a (b)",
+        "(a))",
+        "(a",
+        "(a]",
+        "[a]",
+        "(a \"b\n\")",
+        "(a \"b\\",
+        "\"(\" (a)",
+        "(a \"\\q\")",
+        "\u{a0}(a)",
+        "(a \"\\\n\")",
+    ] {
+        check(source, false);
+    }
+    for (source, _) in examples().1 {
+        check(&source, true);
+    }
+}
+
+/// The files in examples and the functions they draw.
+fn examples() -> (PathBuf, Vec<(String, String)>) {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+    let files = std::fs::read_dir(&folder)
+        .unwrap()
+        .map(|f| f.unwrap().path());
+    let files = files.filter(|path| path.extension().is_some_and(|e| e == "slime"));
+    let files = files.map(|path| {
+        let source = std::fs::read_to_string(&path).unwrap();
+        let name = path
+            .file_stem()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .replace('_', "-");
+        let own = source.contains(&format!("(defn {name} "));
+        (source, if own { name } else { "myshape".into() })
+    });
+    let files = files.collect();
+    (folder, files)
+}
+
+#[test]
+fn an_edited_example_is_as_if_built_anew() {
+    let (folder, files) = examples();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let one = || {
+        while let Some((source, entry)) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
+            edited(source, entry, &folder).unwrap();
+            let number = |(place, word): (std::ops::Range<usize>, &str)| {
+                Some((place, word.parse::<f32>().ok()?))
+            };
+            let numbers: Vec<_> = syntax::tokens(source).filter_map(number).collect();
+            // Each edit is made to the file that the one before has left.
+            let mut source = source.clone();
+            let step = numbers.len().div_ceil(8);
+            for (place, x) in numbers.iter().step_by(step).rev() {
+                source.replace_range(place.clone(), &(x * 0.75).to_string());
+                // Some numbers must be whole, or not below others.
+                let _ = edited(&source, entry, &folder);
+            }
+        }
+    };
+    std::thread::scope(|threads| {
+        for _ in 0..4 {
+            threads.spawn(one);
+        }
+    });
 }
 
 /// Moves each parameter there and back, and compares with a program that is
@@ -2118,6 +2742,7 @@ fn same_as_anew(source: &str, entry: &str, folder: &Path) {
                 continue;
             };
             quick.unwrap();
+            assert!(*p.ops == written_anew(), "{entry} {}", p.params[i].name);
             assert!(
                 painted(&p) == painted(&anew),
                 "{entry} {}",
@@ -2144,24 +2769,52 @@ fn a_quick_refresh_gives_what_building_anew_does() {
             (field 5)
             (translate [0 9 0] (field (floor (* 9 h))))))";
     same_as_anew(source, "myshape", Path::new(""));
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
-    for file in std::fs::read_dir(&folder).unwrap() {
-        let path = file.unwrap().path();
-        if path.extension().is_some_and(|e| e == "slime") {
-            let source = std::fs::read_to_string(&path).unwrap();
-            let name = path
-                .file_stem()
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .replace('_', "-");
-            let entry = if source.contains(&format!("(defn {name} ")) {
-                &name
-            } else {
-                "myshape"
-            };
-            same_as_anew(&source, entry, &folder);
+    let (folder, files) = examples();
+    for (source, entry) in files {
+        same_as_anew(&source, &entry, &folder);
+    }
+}
+
+#[test]
+fn records_are_copied_wherever_a_shape_comes_back() {
+    // The block has walls in it. What is around them changes: a move, a
+    // paint, a blend, a cutter and how many shapes come before.
+    let source =
+        "(defn wall [n] (for [i (range n)] (translate [(* i i) 0 0] (rotate [0 i 0] (box)))))
+        (defn block [a] (union (translate [0 0 9] (wall 90)) (translate [0 0 20] (wall 91))
+            (translate [0 a 40] (sphere))))
+        (defn myshape [(a 1) (b 1) (n 1)] (union
+            (for [i (range n)] (translate [0 0 (* -3 (+ i 1))] (torus)))
+            (block a)
+            (translate [0 b 100] (paint (material :color [(* 0.1 b) 0 0]) (block 1)))
+            (translate [0 0 200] (union :smooth (* 0.1 b) (block a) (sphere)))
+            (translate [0 0 300] (difference (block a) (scale (+ 1 b) (wall 92))))
+            (translate [0 0 400] (mirror [1 0 0] (block a)))))";
+    let mut p = encode(source).unwrap();
+    let values = [
+        [1, 1, 1],
+        [2, 1, 1],
+        [2, 2, 1],
+        [2, 2, 9],
+        [1, 2, 0],
+        [1, 1, 1],
+    ];
+    for (i, value) in values.into_iter().cycle().take(18).enumerate() {
+        for (p, value) in p.params.iter_mut().zip(value) {
+            p.value = value as _;
         }
+        p.refresh().unwrap();
+        assert!(*p.ops == written_anew(), "{i}");
+        // All that is remembered is where it says.
+        let copied = MEMORY.with_borrow(|m| {
+            let m = m.as_ref().unwrap();
+            let (_, shape) = m.shape.as_ref().unwrap();
+            let written = m.written.as_ref().unwrap();
+            let (ops, blocks) = shape.program_after(Some(written)).unwrap();
+            assert!(ops == *p.ops);
+            blocks.len()
+        });
+        assert!(copied > 8, "{copied}");
     }
 }
 

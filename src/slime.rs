@@ -13,6 +13,7 @@ pub mod measure;
 mod measure;
 mod memory;
 mod params;
+mod reach;
 mod syntax;
 #[cfg(test)]
 mod tests;
@@ -122,7 +123,8 @@ const FEW_BOXES: usize = 5000;
 
 #[derive(Debug, Clone)]
 pub struct Program {
-    pub ops: Vec<Instruction>,
+    /// Shared with the memory of the last build, which copies from it.
+    pub ops: Arc<Vec<Instruction>>,
     pub positions: usize,
     pub distances: usize,
     /// A box around the whole model. None without culling.
@@ -231,33 +233,8 @@ impl Program {
     /// function calls that a changed value reaches are worked out again. On an
     /// error the program is left as it was.
     pub fn refresh(&mut self) -> Result<()> {
-        let old = MEMORY.take();
-        let mut old = old.filter(|m| m.source == self.source && m.folder == self.folder);
-        if let Some(memory) = &mut old {
-            if memory.next() {
-                if let Ok(program) = build(memory, &self.entry, &self.params) {
-                    MEMORY.set(old);
-                    *self = program;
-                    return Ok(());
-                }
-            } else {
-                old = None;
-            }
-        }
-        // What is out of use can be in the way, so an error only counts if
-        // it comes without a memory too.
-        let mut memory = Memory::new(&self.source, &self.folder)?;
-        match build(&mut memory, &self.entry, &self.params) {
-            Ok(program) => {
-                MEMORY.set(Some(memory));
-                *self = program;
-                Ok(())
-            }
-            Err(e) => {
-                MEMORY.set(old);
-                Err(e)
-            }
-        }
+        *self = encode_with(&self.source, &self.entry, &self.params, &self.folder)?;
+        Ok(())
     }
 
     /// Finds the boxes to draw, if that has not been done.
@@ -491,21 +468,56 @@ pub fn encode(source: &str) -> Result<Program> {
     encode_with(source, "myshape", &[], Path::new(""))
 }
 
+/// Forgets what building the last program has left, so that the next one is
+/// built from nothing.
+pub fn forget() {
+    MEMORY.set(None);
+}
+
 /// Encodes the solid that the function named `entry` returns. A parameter
 /// of that function takes its value from the one in `chosen` that has its
 /// name, if there is one. The paths of textures start at `folder`.
+/// What the last call worked out is used again as far as it still holds,
+/// also when the source has been edited.
 pub fn encode_with(
     source: &str,
     entry: &str,
     chosen: &[Parameter],
     folder: &Path,
 ) -> Result<Program> {
-    // Two models at a time could be too much to have in memory.
-    MEMORY.set(None);
-    let mut memory = Memory::new(source, folder)?;
-    let program = build(&mut memory, entry, chosen)?;
-    MEMORY.set(Some(memory));
-    Ok(program)
+    let mut old = MEMORY.take().filter(|m| m.folder == folder);
+    if let Some(memory) = &mut old {
+        match memory.edit(source) {
+            Ok(true) if memory.next() => {
+                if let Ok(program) = build(memory, entry, chosen) {
+                    MEMORY.set(old);
+                    return Ok(program);
+                }
+            }
+            // Two models at a time could be too much to have in memory.
+            Ok(_) => old = None,
+            Err(e) => {
+                MEMORY.set(old);
+                return Err(e);
+            }
+        }
+    }
+    // What is out of use can be in the way, so an error only counts if it
+    // comes without a memory too.
+    let built = Memory::new(source, folder).and_then(|mut memory| {
+        let program = build(&mut memory, entry, chosen)?;
+        Ok((program, memory))
+    });
+    match built {
+        Ok((program, memory)) => {
+            MEMORY.set(Some(memory));
+            Ok(program)
+        }
+        Err(e) => {
+            MEMORY.set(old);
+            Err(e)
+        }
+    }
 }
 
 fn build(memory: &mut Memory, entry: &str, chosen: &[Parameter]) -> Result<Program> {
@@ -518,7 +530,8 @@ fn build(memory: &mut Memory, entry: &str, chosen: &[Parameter]) -> Result<Progr
     }
     let solid = cards::solids(&whole)?;
     let shape = solid.map_or_else(cards::nothing, Ok)?;
-    let ops = shape.program()?;
+    let (ops, blocks) = shape.program_after(memory.written.as_ref())?;
+    let ops = Arc::new(ops);
     let (positions, distances) = stack_depths(&ops)?;
     let mut materials = memory.materials.clone();
     if memory.now > 0 {
@@ -536,9 +549,9 @@ fn build(memory: &mut Memory, entry: &str, chosen: &[Parameter]) -> Result<Progr
     let folder = &memory.folder;
     // Each file is looked up once, however many materials show a part of it.
     let mut known: HashMap<String, Arc<Image>> = HashMap::new();
-    let mut missing = Vec::new();
+    let mut missing: Vec<String> = Vec::new();
     // None for one that is not there. One that cannot be read is an error.
-    let mut load = |path: &str| -> Result<Option<Arc<Image>>> {
+    let mut load = |path: &str, missing: &mut Vec<String>| -> Result<Option<Arc<Image>>> {
         if let Some(image) = known.get(path) {
             return Ok(Some(image.clone()));
         }
@@ -557,11 +570,11 @@ fn build(memory: &mut Memory, entry: &str, chosen: &[Parameter]) -> Result<Progr
     let mut orms = Vec::with_capacity(materials.len());
     for material in &mut materials {
         let image = match &material.color {
-            Color::Texture(path) => load(path)?,
+            Color::Texture(path) => load(path, &mut missing)?,
             Color::Rgb(_) => None,
         };
         let orm = match &material.orm {
-            Some(path) => load(path)?,
+            Some(path) => load(path, &mut missing)?,
             None => None,
         };
         let whole = image.is_some() == matches!(material.color, Color::Texture(_))
@@ -596,15 +609,26 @@ fn build(memory: &mut Memory, entry: &str, chosen: &[Parameter]) -> Result<Progr
             heights::MAX_PIXELS
         ));
     }
+    let others = missing.len();
     let pictures = memory
         .pictures
         .iter()
-        .map(|path| Ok(load(path)?.unwrap_or_else(|| Arc::new(Image::missing()))));
+        .map(|path| Ok(load(path, &mut missing)?.unwrap_or_else(|| Arc::new(Image::missing()))));
     let card_images = pictures.collect::<Result<Vec<_>>>()?;
     let aspect = |image: &Arc<Image>| image.width as f32 / image.height as f32;
     let aspects: Vec<f32> = card_images.iter().map(aspect).collect();
     let mut cards = Vec::new();
     cards::collect(&whole, Placement::WORLD, &aspects, &mut cards)?;
+    if memory.now > 0 {
+        // A card that only an earlier build had is not missed.
+        let used = |path: &String| {
+            cards
+                .iter()
+                .any(|c| *memory.pictures[c.image as usize] == **path)
+        };
+        let more = missing.split_off(others);
+        missing.extend(more.into_iter().filter(used));
+    }
     let cull = CULL.load(Ordering::Relaxed);
     // Under a rotation of the whole model, the box of what is turned fits
     // better than a box around the turned shape.
@@ -620,6 +644,7 @@ fn build(memory: &mut Memory, entry: &str, chosen: &[Parameter]) -> Result<Progr
     let span = [shape.bound.min, shape.bound.max];
     let number = BUILT.fetch_add(1, Ordering::Relaxed);
     memory.shape = Some((number, shape));
+    memory.written = Some(Written::new(ops.clone(), blocks));
     Ok(Program {
         ops,
         positions,

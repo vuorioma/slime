@@ -1437,6 +1437,11 @@ impl Renderer {
         self.level.map_or(1, |(divisor, _)| divisor)
     }
 
+    /// Whether the traced picture is as sharp as the window.
+    pub fn sharp(&self) -> bool {
+        self.finished
+    }
+
     /// How much of the sharp picture has been traced tile by tile, in
     /// percent, while that goes on.
     pub fn refined(&self) -> Option<u32> {
