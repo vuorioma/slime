@@ -35,6 +35,8 @@ enum Step {
     Rough,
     Metal,
     Lay,
+    Lean,
+    Relief,
 }
 
 /// A number that differs over the surface, by how it comes about.
@@ -85,6 +87,15 @@ pub fn combined(op: &str, x: Term, y: Term) -> Result<Rc<Field>> {
     Ok(Rc::new(Field::Of(name, x, y)))
 }
 
+/// The same where both may be numbers, for a sum or a product.
+fn joined(op: &str, x: Term, y: Term) -> Result<Term> {
+    Ok(match (x, y) {
+        (Term::Number(x), Term::Number(y)) if op == "+" => Term::Number(x + y),
+        (Term::Number(x), Term::Number(y)) => Term::Number(x * y),
+        (x, y) => Term::Field(combined(op, x, y)?),
+    })
+}
+
 /// A part of a material: one with numbers of its own, what replaces those of them that
 /// are fields, and how much of the whole it is.
 #[derive(Clone)]
@@ -94,6 +105,8 @@ pub struct Layer {
     pub color: Option<[Term; 3]>,
     pub roughness: Option<Term>,
     pub metallic: Option<Term>,
+    /// How far it stands out, for its shading only.
+    pub bump: Option<Term>,
 }
 
 /// What `material` makes, and `interpolate` of materials.
@@ -125,6 +138,7 @@ impl Layers {
                 && l.color.is_none()
                 && l.roughness.is_none()
                 && l.metallic.is_none()
+                && l.bump.is_none()
         };
         if let [layer] = &self.layers[..] {
             if plain(layer) {
@@ -139,6 +153,20 @@ impl Layers {
             return Err("the clear materials in a mix need the same :ior".into());
         }
         let mut writer = Writer::default();
+        // The height of the whole mix, so that one material can stand out from another.
+        let mut height: Option<Term> = None;
+        for layer in &self.layers {
+            if let Some(bump) = &layer.bump {
+                let part = joined("*", layer.weight.clone(), bump.clone())?;
+                height = Some(match height {
+                    Some(sum) => joined("+", sum, part)?,
+                    None => part,
+                });
+            }
+        }
+        if let Some(height @ Term::Field(_)) = &height {
+            writer.relief(height)?;
+        }
         for layer in &self.layers {
             let mut made = layer.made.clone();
             made.ior = ior.unwrap_or(made.ior);
@@ -203,6 +231,8 @@ struct Writer {
     known: HashMap<*const Field, usize>,
     /// And of each step, for those that are written alike.
     alike: HashMap<(u8, Vec<usize>, [u32; 3]), usize>,
+    /// The steps that run three times, and the first number that they make.
+    again: Option<(std::ops::Range<usize>, usize)>,
 }
 
 impl Writer {
@@ -212,6 +242,53 @@ impl Writer {
             self.leaves.push(made.clone());
             self.leaves.len() - 1
         }) as f32
+    }
+
+    /// Works out how a height leans, from what it is here and at two places beside. How
+    /// far that is from an edge or a corner takes many distances, so it comes first and
+    /// counts as the same at all three.
+    fn relief(&mut self, height: &Term) -> Result<()> {
+        self.probes(height, &mut std::collections::HashSet::new())?;
+        self.act(Step::Lean, &[], 0.0);
+        let (start, made) = (self.drafts.len(), self.made);
+        let height = self.term(height);
+        let end = self.drafts.len();
+        self.act(Step::Relief, &[height], (end - start) as f32);
+        self.again = Some((start..end, made));
+        Ok(())
+    }
+
+    fn probes(
+        &mut self,
+        term: &Term,
+        seen: &mut std::collections::HashSet<*const Field>,
+    ) -> Result<()> {
+        let Term::Field(field) = term else {
+            return Ok(());
+        };
+        if !seen.insert(Rc::as_ptr(field)) {
+            return Ok(());
+        }
+        match &**field {
+            Field::Edge(_) | Field::Cavity(_) => {
+                self.term(term);
+            }
+            Field::Image(shown, None, _) if !shown.triplanar => {
+                return Err("an image in a :bump needs :mapping \"triplanar\" or an :at".into())
+            }
+            Field::Place(6..) => return Err("a :bump cannot go by uv. Use position".into()),
+            Field::Image(_, Some([u, v]), _) => {
+                self.probes(u, seen)?;
+                self.probes(v, seen)?;
+            }
+            Field::Of(_, x, y) => {
+                self.probes(x, seen)?;
+                self.probes(y, seen)?;
+            }
+            Field::Ramp(x, ..) => self.probes(x, seen)?,
+            Field::Image(..) | Field::Place(_) => {}
+        }
+        Ok(())
     }
 
     /// A step that makes nothing to go on with.
@@ -291,7 +368,13 @@ impl Writer {
     fn finish(self) -> Result<Fields> {
         let mut last = vec![0; self.made];
         for (i, draft) in self.drafts.iter().enumerate() {
-            draft.takes.iter().for_each(|x| last[*x] = i);
+            for x in &draft.takes {
+                last[*x] = last[*x].max(match &self.again {
+                    // It is taken again when the steps run again.
+                    Some((steps, made)) if steps.contains(&i) && x < made => steps.end,
+                    _ => i,
+                });
+            }
         }
         let mut kept: [Option<usize>; REGISTERS] = [None; REGISTERS];
         let mut place = vec![0; self.made];
@@ -393,6 +476,28 @@ mod tests {
         // At a stop there is only that one.
         let one = "(interpolate [[0 (material :color [1 0 0])] [1 (material)]] 0)";
         assert_eq!(fields(one).unwrap_err(), "it is plain");
+    }
+
+    #[test]
+    fn a_bump_runs_its_height_again_but_not_its_distances() {
+        let pits = "(nth (image \"no.png\" :mapping \"triplanar\") 0)";
+        let bumped = format!("(material :bump (* 0.01 (+ (edge 0.1) {pits})))");
+        let steps = fields(&bumped).unwrap().steps;
+        let at = |step| {
+            let same = |s: &[f32; 4]| s[0] as u32 & 31 == step as u32;
+            steps.iter().position(same).unwrap()
+        };
+        assert!(at(Step::Edge) < at(Step::Lean) && at(Step::Lean) < at(Step::Image));
+        let relief = at(Step::Relief);
+        assert_eq!(relief - steps[relief][1] as usize, at(Step::Lean) + 1);
+        // A mix has one height, and one that is the same everywhere has no slope.
+        let mix = "(interpolate [[0 (material :bump 0.01)] [1 (material)]] (edge 0.1))";
+        assert_eq!(count(mix, Step::Relief), 1);
+        assert_eq!(count("(material :roughness (edge 1) :bump 1)", Step::Relief), 0);
+        for wrong in ["(nth uv 0)", "(nth (image \"no.png\") 0)"] {
+            let err = fields(&format!("(material :bump {wrong})")).unwrap_err();
+            assert!(err.contains(":bump"), "{err}");
+        }
     }
 
     #[test]

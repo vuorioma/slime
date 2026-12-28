@@ -105,9 +105,15 @@ fn path_tracer(extras: Extras, triplanar: bool, orm: bool, [lamps, glass, mixed]
     let shared = TRACE.split("@fragment").next().unwrap_or(TRACE);
     let marks: &[&str] = match (lamps, glass) {
         (true, true) => &[],
-        (true, false) => &["// glass", "// lamps glass"],
+        (true, false) => &["// glass", "// lamps glass", "// glass fields"],
         (false, true) => &["// lamps", "// lamps glass", "// lamps fields"],
-        (false, false) => &["// lamps", "// glass", "// lamps glass", "// lamps fields"],
+        (false, false) => &[
+            "// lamps",
+            "// glass",
+            "// lamps glass",
+            "// lamps fields",
+            "// glass fields",
+        ],
     };
     let path = without(PATH, marks);
     let path = without(&path, &[if glass && mixed { "// single" } else { "// mixed" }]);
@@ -148,7 +154,7 @@ fn assembled(trace: &str, extras: Extras, carded: bool, triplanar: bool, orm: bo
     let trace = if extras.graded {
         trace
     } else {
-        without(&trace, &["// fields", "// lamps fields"])
+        without(&trace, &["// fields", "// lamps fields", "// glass fields"])
     };
     let (interpreter, taper) = if extras.tapered {
         (INTERPRETER.to_owned(), TAPER)
@@ -255,7 +261,7 @@ fn fs_mesh(lit: Lit) -> @location(0) vec4f {
     let eye = frame.look_at.xyz + orbit(vec3f(0.0, 0.0, -frame.camera.z));
     let to_eye = normalize(eye - lit.world);
     let normal = normalize(lit.normal);
-    let material = material_at(Surface(vec3f(lit.uv, 0.0), 0.0, mat2x4f(lit.paint0, lit.paint1)), lit.world, normal);
+    let material = material_at(Surface(vec3f(lit.uv, 0.0), 0.0, mat2x4f(lit.paint0, lit.paint1)), lit.world, normal, 0.001);
     let base = material.colour.rgb;
     let roughness = clamp(material.finish.x, 0.0, 1.0);
     let metal = clamp(material.finish.y, 0.0, 1.0);

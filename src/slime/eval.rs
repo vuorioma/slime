@@ -2806,6 +2806,10 @@ fn material(a: &mut Args) -> Result<Layer> {
             *to = *from;
         }
     }
+    let bump = match a.option("bump") {
+        Some(bump) => Some(bump.term()?),
+        None => None,
+    };
     let (color, roughness, metallic) = fields;
     Ok(Layer {
         weight: Term::Number(1.0),
@@ -2813,6 +2817,7 @@ fn material(a: &mut Args) -> Result<Layer> {
         color,
         roughness,
         metallic,
+        bump,
     })
 }
 

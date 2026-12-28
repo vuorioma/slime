@@ -1,58 +1,72 @@
-; A shader ball: a cut shell around a core on a stand, which shows a material on round, flat,
-; sharp and hollow places. This one has two: paint, and rusty metal where the edges have worn.
-(def paint-coat (material :color "textures/paint.png" :orm "textures/paint_orm.png" :roughness 0.6 :mapping "triplanar"))
-(def rust (material :color (* [5 4 3] (image "textures/rust.png" :mapping "triplanar")) :orm "textures/rust_orm.png" :mapping "triplanar"))
-(def metal (material :color [0.68 0.66 0.63] :orm "textures/steel_orm.png" :mapping "triplanar"))
+; A shader ball in a dark studio: worn paint over rusty metal. Noise masks place the rust
+; and the grime, edge takes the paint off, and :bump gives pits and paint some depth.
+(def steel (material :color [0.5 0.49 0.47] :orm "textures/steel_orm.png" :mapping "triplanar"))
+; A noise from 0 to 1. The root undoes how images store light.
+(defn noise [path size] (sqrt (nth (image path :scale size :mapping "triplanar") 0)))
+(def pits (noise "textures/pits.png" 0.75))
+(def grime (noise "textures/wear.png" 1.9))
+(def patches (noise "textures/wear.png" 0.83))
+(def grain (noise "textures/rock.png" 0.35))
 
-; An image serves as noise, from about 0 to 0.5.
-(defn noise [size] (nth (image "textures/rock.png" :scale size :mapping "triplanar") 0))
+; The image is dark, so it is made brighter, and more so in places.
+(def rust-colour (* [5 2.1 1.1] (+ 0.35 patches) (image "textures/rust.png" :scale 0.6 :mapping "triplanar")))
 
-; Metal with patches of rust where the noise is high.
+; Steel with patches of rust, which is rough and stands out a little.
 (defn rusty-metal [rusty]
-  (let [least (- 0.45 (* 0.45 rusty))]
-    (interpolate [[least metal] [(+ least 0.05) rust]] (noise 0.7))))
+  (let [rust (material :color rust-colour :roughness 0.9 :bump (* 0.003 (+ patches grain)))]
+    ; Water stays in the pits, so they rust before the rest.
+    (interpolate [[(- 0.8 rusty) steel] [(- 1.1 rusty) rust]] (max patches (* 0.8 pits)) :ease "smooth")))
 
-; Paint that has come off near the edges, and fades into the metal. The middle of the fade
-; is where edge reaches a level, and noise raises and lowers that level.
-(defn worn-paint [wear rusty fade uneven]
-  (let [level (- 1.1 (* 0.8 wear))
-        middle (* level (+ 1 (* uneven (- 0.2 (noise 1)))))]
-    (interpolate [[(* -0.5 fade) paint-coat] [(* 0.5 fade) (rusty-metal rusty)]]
-      (- (edge 0.07) middle) :ease "smooth")))
+; Pale paint, darker where grime lies: in patches and in the corners.
+(defn paint-coat [dirty]
+  (let [dirt (min 1 (+ (* dirty grime grime) (cavity 0.12)))]
+    (material :color (interpolate [[0 [0.6 0.61 0.61]] [1 [0.07 0.065 0.06]]] dirt)
+              :roughness (+ 0.35 (* 0.35 grime))
+              :bump (+ 0.004 (* 0.002 grain)))))
+
+(defn worn-paint [wear rusty dirty]
+  (let [; Edges lose their paint first, more so in some places, and pits go through it.
+        bare (+ (* (edge 0.11) (+ 0.25 grime (* 0.4 patches))) (* 0.3 patches grime) (* 0.9 pits))
+        level (- 1.1 (* 0.8 wear))]
+    (interpolate [[(- level 0.06) (paint-coat dirty)] [(+ level 0.06) (rusty-metal rusty)]] bare :ease "smooth")))
+
+; The ball is turned on a lathe. Each part is an outline: arcs around the middle, by their
+; radius and by angles from the top, and straight lines between them.
+(defn at [r angle] [(* r (sin (/ (* pi angle) 180))) (* r (cos (/ (* pi angle) 180)))])
+(defn bow [r from to] (arc (at r from) (at r to) :through (at r (/ (+ from to) 2))))
 
 (defn ball []
-  (difference
-    (shell 0.14 (sphere :r 0.93))
-    ; a groove around the middle
-    (revolve (translate [1 -0.25] (rectangle :size [0.16 0.14])))
-    ; the piece that is cut out
-    (translate [0.75 0.8 -0.75] (box :size 1.5))))
+  (offset 0.008
+    (union
+      ; the body, with a neck for the rest
+      (revolve (fill (join (bow 1 74 180) (polyline [(at 1 180) [-0.05 -1] [-0.05 0.2] [0.88 0.2] (at 1 74)]))))
+      (cylinder :r 0.8 :from [0 0 0] :to [0 0.36 0])
+      ; the flange, with three notches
+      (difference
+        (revolve (fill (join (bow 1 51 70) (polyline [(at 1 70) (at 0.8 70) (at 0.8 51) (at 1 51)]))))
+        (ring :count 3 (translate [1 0.5 0] (box :size [0.3 0.2 0.16]))))
+      ; the hub and its cap
+      (revolve (fill (join (bow 0.98 31 38) (polyline [(at 0.98 38) [0.56 0.55] [0.56 0.2] [-0.05 0.2] [-0.05 0.72] [0.47 0.72] (at 0.98 31)]))))
+      (revolve (fill (join (bow 1 -3 26.3) (polyline [(at 1 26.3) [0.443 0.7] [-0.05 0.7] (at 1 -3)])))))))
 
-(defn stand []
-  (revolve (polygon [[-0.1 0] [0.95 0] [0.95 0.16] [0.65 0.16] [0.65 0.32] [0.42 0.32] [0.42 0.6] [-0.1 0.6]])))
-
-; Open at the front, with a wide lamp in the ceiling for the Render view.
-(def plaster (material :color [0.62 0.6 0.56] :roughness 0.9))
-(def planks (material :color "textures/planks.png" :scale 2.5 :roughness 0.6))
-(def light (material :color [1 1 1] :emission [7 6.4 5.6]))
+(def walls (material :color [0.06 0.06 0.065] :roughness 0.8))
+(def lamp (material :color [1 1 1] :emission [9 9 9.5]))
 (defn room []
   (union
-    (paint planks (translate [0 -0.1 0] (box :size [7 0.2 7])))
-    (paint plaster (union
-      (translate [0 2.2 3.4] (box :size [7 4.6 0.2]))
-      (for [x [-3.4 3.4]] (translate [x 2.2 0] (box :size [0.2 4.6 7])))
-      (translate [0 4.5 0] (box :size [7 0.2 7]))
-      (translate [0 0.1 3.28] (box :size [6.7 0.2 0.08]))
-      (for [x [-3.28 3.28]] (translate [x 0.1 0] (box :size [0.08 0.2 6.9])))))
-    (paint light (translate [0 4.38 -0.6] (box :size [3 0.08 2])))))
+    (paint walls (union
+      (translate [0 -0.1 0] (box :size [9 0.2 9]))
+      (translate [0 1.8 4.4] (box :size [9 4 0.2]))
+      (for [x [-4.4 4.4]] (translate [x 1.8 0] (box :size [0.2 4 9])))
+      (translate [0 3.8 0] (box :size [9 0.2 9]))))
+    (paint lamp (union
+      (translate [1.2 3.66 -1.4] (box :size [2.4 0.08 1.6]))
+      (translate [-4.26 1.9 -1] (box :size [0.08 2.6 1.2]))))))
 
-(defn shader-ball [[wear :default 0.75 :range [0 1]] [rusty :default 0.75 :range [0 1]]
-                   [fade :default 0.4 :range [0 1]] [uneven :default 1 :range [0 3]] [turn :default 0.35 :range [-3.14 3.14]]]
+(defn shader-ball [[wear :default 0.6 :range [0 1]] [rusty :default 0.5 :range [0 1]] [dirty :default 0.8 :range [0 1]]
+                   [turn :default -0.6 :range [-3.14 3.14]]]
   (union
     (room)
-    (rotate [0 turn 0]
-      (paint (worn-paint wear rusty fade uneven)
-        (union
-          (translate [0 1.35 0] (union (ball) (sphere :r 0.6)
-            (cylinder :r 0.12 :from [0 -0.9 0] :to [0 0 0])))
-          (stand))))))
+    (paint (worn-paint wear rusty dirty)
+      (union
+        (translate [0 1.3 0] (rotate [-0.8 turn 0] (ball)))
+        (offset 0.01 (revolve (polygon [[0.3 0.02] [0.75 0.02] [0.75 0.1] [0.6 0.4] [0.5 0.4] [0.3 0.1]])))))))

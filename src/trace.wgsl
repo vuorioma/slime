@@ -605,7 +605,10 @@ fn as_stored(light: vec3f) -> vec3f {
 // Lines marked triplanar are only there for a model with such a material: the
 // tracer takes a third longer with them, even where nothing uses them. Those
 // marked orm are for a model with an ORM map.
-fn material_at(surface: Surface, p: vec3f, normal: vec3f) -> Material {
+//
+// `beside` is how far apart two points are that a pixel can tell apart, for the bumps.
+fn material_at(surface: Surface, p: vec3f, normal: vec3f, beside: f32) -> Material {
+    tilt = vec3f(0.0); // fields
     let at = vec2f(surface.place.x, -surface.place.y);
     var ids = surface.paint[0];
     var weights = surface.paint[1];
@@ -613,12 +616,23 @@ fn material_at(surface: Surface, p: vec3f, normal: vec3f) -> Material {
     for (var i = 0u; i < 4u; i++) {
         if weights[i] <= 0.0 { continue; }
         let material = materials[u32(ids[i])];
-        if material.map.z < -1.5 { run_fields(&sums, material, weights[i], at, p, normal); continue; } // fields
+        if material.map.z < -1.5 { run_fields(&sums, material, weights[i], at, p, normal, beside); continue; } // fields
         lay(&sums, material, weights[i], at, p, normal);
     }
     let all = max(painted_share(surface.paint), 0.000001);
+    tilt /= all; // fields
     return Material(sums.colour / all, sums.finish / all, sums.emission / all, sums.map / all);
 }
+
+// Which way the bumps of the last material rise and how steeply, for `leaning`.
+var<private> tilt: vec3f; // fields
+
+// The normal with the bumps, kept on the side that is seen along the ray.
+fn leaning(normal: vec3f, ray: vec3f) -> vec3f { // fields
+    if all(tilt == vec3f(0.0)) { return normal; } // fields
+    let bent = normalize(normal - tilt * min(1.0, 3.0 / max(length(tilt), 0.001))); // fields
+    return normalize(bent - ray * max(dot(bent, ray) + 0.02, 0.0) * 1.02); // fields
+} // fields
 
 // Adds so much of a material to the sums.
 fn lay(sums: ptr<function, Material>, material: Material, weight: f32, at: vec2f, p: vec3f, normal: vec3f) {
@@ -677,11 +691,18 @@ fn nearby(p: vec3f, normal: vec3f, r: f32, cavity: bool) -> f32 { // fields
 // Works out a material that differs over the surface, and adds so much of it to the
 // sums. fields.rs writes the steps, and has their numbers in `Step`. Each has up to two
 // numbers to work with, and a place for what it makes.
-fn run_fields(sums: ptr<function, Material>, whole: Material, weight: f32, at: vec2f, p: vec3f, normal: vec3f) { // fields
+fn run_fields(sums: ptr<function, Material>, whole: Material, weight: f32, at: vec2f, p: vec3f, normal: vec3f, beside: f32) { // fields
     var kept: array<f32, 64>; // fields
     var leaf = whole; // fields
     let start = u32(-whole.map.z - 2.0); // fields
     let first_leaf = u32(whole.map.y); // fields
+    // For a bump the steps between the last two cases run three times: at a point to
+    // one side, at one to the other, and then at p, for the steps that follow.
+    let a = normalize(cross(normal, select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(normal.y) > 0.9))); // fields
+    let b = cross(normal, a); // fields
+    var q = p; // fields
+    var heights_beside = vec2f(0.0); // fields
+    var round = 0; // fields
     for (var i = 0u; i < u32(whole.map.x); i++) { // fields
         let step = field_step(start + i); // fields
         let word = u32(step.x); // fields
@@ -698,7 +719,7 @@ fn run_fields(sums: ptr<function, Material>, whole: Material, weight: f32, at: v
         switch number { // fields
             case 0u: { made = step.y; } // fields
             case 1u: { // fields
-                var places = array<f32, 8>(p.x, p.y, p.z, normal.x, normal.y, normal.z, at.x, -at.y); // fields
+                var places = array<f32, 8>(q.x, q.y, q.z, normal.x, normal.y, normal.z, at.x, -at.y); // fields
                 made = places[u32(step.y)]; // fields
             } // fields
             case 2u: { made = x + y; } // fields
@@ -720,7 +741,7 @@ fn run_fields(sums: ptr<function, Material>, whole: Material, weight: f32, at: v
             case 15u, 16u: { // fields
                 let shown = materials[first_leaf + u32(step.y)]; // fields
                 var picture = Material(vec4f(0.0), vec4f(0.0), vec4f(0.0), vec4f(0.0)); // fields
-                lay(&picture, shown, 1.0, select(at, vec2f(x, -y), number == 16u), p, normal); // fields
+                lay(&picture, shown, 1.0, select(at, vec2f(x, -y), number == 16u), q, normal); // fields
                 kept[to + 1u] = picture.colour.g; // fields
                 kept[to + 2u] = picture.colour.b; // fields
                 made = picture.colour.r; // fields
@@ -730,7 +751,18 @@ fn run_fields(sums: ptr<function, Material>, whole: Material, weight: f32, at: v
             case 20u: { leaf.colour = vec4f(clamp(vec3f(kept[to], x, y), vec3f(0.0), vec3f(1.0)), -1.0); } // fields
             case 21u: { leaf.finish.x = clamp(x, 0.0, 1.0); } // fields
             case 22u: { leaf.finish.y = clamp(x, 0.0, 1.0); } // fields
-            default: { if x > 0.0 { lay(sums, leaf, weight * x, at, p, normal); } } // fields
+            case 23u: { if x > 0.0 { lay(sums, leaf, weight * x, at, p, normal); } } // fields
+            case 24u: { q = p + beside * a; } // fields
+            default: { // fields
+                if round < 2 { // fields
+                    heights_beside[round] = x; // fields
+                    q = p + select(vec3f(0.0), beside * b, round == 0); // fields
+                    round += 1; // fields
+                    i -= u32(step.y) + 1u; // fields
+                } else { // fields
+                    tilt += weight / beside * ((heights_beside.x - x) * a + (heights_beside.y - x) * b); // fields
+                } // fields
+            } // fields
         } // fields
         if number < 19u { kept[to] = made; } // fields
     } // fields
@@ -946,7 +978,7 @@ fn fs(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
         if d * held_back < enough { // displace
             let light = frame.light.xyz;
             let spread = max(grain(p), 0.0003 * t);
-            let normal = normal_at(p, d, spread);
+            var normal = normal_at(p, d, spread);
             // Onto the surface, for its paint.
             if last { p -= d * normal; }
             let lit = max(dot(normal, light), 0.0);
@@ -955,8 +987,10 @@ fn fs(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
             if frame.view.z > 0.5 {
                 color = daylight(normal, lit) * open * checker(surface.place.xy);
             } else {
-                let material = material_at(surface, p, normal);
-                color = finished(material, normal, light, -ray, lit, open);
+                let material = material_at(surface, p, normal, 3.0 * spread);
+                normal = leaning(normal, ray); // fields
+                let shone = max(dot(normal, light), 0.0);
+                color = finished(material, normal, light, -ray, shone, open);
             }
             break;
         }

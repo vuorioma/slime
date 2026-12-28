@@ -255,7 +255,7 @@ fn through_glass(start: vec3f, way: vec3f, far: f32, end: f32) -> Through {
         let spread = max(grain(p), 0.0003 * (far + met.t)); // glass
         let normal = normal_near(p, met.d, spread); // glass
         if met.found == 3 { records = glass.pieces[piece].xy; } // mixed
-        let material = material_at(surface_within(p, max(met.d, 0.0) + spread), p, normal); // glass
+        let material = material_at(surface_within(p, max(met.d, 0.0) + spread), p, normal, 3.0 * spread); // glass
         let clear = material.emission.w * (1.0 - clamp(material.finish.y, 0.0, 1.0)); // glass
         if met.found == 3 { // mixed
             all.left *= medium * tint(material) * clear; // mixed
@@ -438,7 +438,7 @@ fn aimed(finish: Finish, start: vec3f, axes: mat3x3f, far: f32, nearest: f32, pi
         let spread = max(grain(p), 0.0003 * (far + met.t)); // lamps
         var facing = -way; // lamps
         facing = normal_near(p, met.d, spread); // lamps fields
-        glow = material_at(surface_within(p, max(met.d, 0.0) + spread), p, facing).emission.rgb; // lamps
+        glow = material_at(surface_within(p, max(met.d, 0.0) + spread), p, facing, 3.0 * spread).emission.rgb; // lamps
     } // lamps
     var brought = vec3f(0.0); // lamps
     let halfway = normalize(there + finish.from_here); // lamps
@@ -523,9 +523,11 @@ fn followed(eye: vec3f, ray: vec3f, sample: u32, seed: u32) -> vec3f {
             let spread = max(grain(p), 0.0003 * (far + next.t)); // glass
             // Toward the side that the path comes from.
             let inward = next.found == 1; // glass
-            let normal = select(-1.0, 1.0, inward) * normal_near(p, next.d, spread); // glass
+            var normal = select(-1.0, 1.0, inward) * normal_near(p, next.d, spread); // glass
             if next.found == 3 { records = glass.pieces[piece].xy; } // mixed
-            var material = material_at(surface_within(p, max(next.d, 0.0) + spread), p, normal); // glass
+            var material = material_at(surface_within(p, max(next.d, 0.0) + spread), p, normal, 3.0 * spread); // glass
+            if !inward { tilt = -tilt; } // glass fields
+            normal = leaning(normal, way); // glass fields
             var slower = select(material.map.y, 1.0 / material.map.y, inward); // glass
             var before = vec3f(1.0); // glass
             if next.found == 3 { // mixed
@@ -605,8 +607,10 @@ fn followed(eye: vec3f, ray: vec3f, sample: u32, seed: u32) -> vec3f {
         far += met.t;
         let spread = max(grain(p), 0.0003 * far);
         var normal = normal_near(p, met.d, spread);
-        let material = material_at(surface_within(p, max(met.d, 0.0) + spread), p, normal);
+        let material = material_at(surface_within(p, max(met.d, 0.0) + spread), p, normal, 3.0 * spread);
         if flipped { normal = -normal; } // glass
+        if flipped { tilt = -tilt; } // glass fields
+        normal = leaning(normal, way); // fields
         // What is nearer than this to where the path goes on.
         var close = 4.0 * spread + 2.0 * grain(p);
         if in_glass { close = FAR; } // glass
