@@ -10,7 +10,7 @@
 ; Metal with patches of rust where the noise is high.
 (defn rusty-metal [rusty]
   (let [least (- 0.45 (* 0.45 rusty))]
-    (interpolate [[least metal] [(+ least 0.05) rust]] (noise 1.5))))
+    (interpolate [[least metal] [(+ least 0.05) rust]] (noise 0.7))))
 
 ; Paint that has come off near the edges, and fades into the metal. The middle of the fade
 ; is where edge reaches a level, and noise raises and lowers that level.
@@ -18,24 +18,41 @@
   (let [level (- 1.1 (* 0.8 wear))
         middle (* level (+ 1 (* uneven (- 0.2 (noise 1)))))]
     (interpolate [[(* -0.5 fade) paint-coat] [(* 0.5 fade) (rusty-metal rusty)]]
-      (- (edge 0.12) middle) :ease "smooth")))
+      (- (edge 0.07) middle) :ease "smooth")))
 
 (defn ball []
   (difference
     (shell 0.14 (sphere :r 0.93))
     ; a groove around the middle
-    (revolve (translate [1 -0.25] (rectangle :size [0.12 0.06])))
+    (revolve (translate [1 -0.25] (rectangle :size [0.16 0.14])))
     ; the piece that is cut out
     (translate [0.75 0.8 -0.75] (box :size 1.5))))
 
 (defn stand []
-  (revolve (polygon [[-0.1 0] [0.95 0] [0.95 0.1] [0.8 0.18] [0.62 0.18] [0.62 0.28] [0.42 0.36] [0.42 0.6] [-0.1 0.6]])))
+  (revolve (polygon [[-0.1 0] [0.95 0] [0.95 0.16] [0.65 0.16] [0.65 0.32] [0.42 0.32] [0.42 0.6] [-0.1 0.6]])))
 
-(defn shader-ball [[wear :default 0.6 :range [0 1]] [rusty :default 0.6 :range [0 1]]
+; Open at the front, with a wide lamp in the ceiling for the Render view.
+(def plaster (material :color [0.62 0.6 0.56] :roughness 0.9))
+(def planks (material :color "textures/planks.png" :scale 2.5 :roughness 0.6))
+(def light (material :color [1 1 1] :emission [7 6.4 5.6]))
+(defn room []
+  (union
+    (paint planks (translate [0 -0.1 0] (box :size [7 0.2 7])))
+    (paint plaster (union
+      (translate [0 2.2 3.4] (box :size [7 4.6 0.2]))
+      (for [x [-3.4 3.4]] (translate [x 2.2 0] (box :size [0.2 4.6 7])))
+      (translate [0 4.5 0] (box :size [7 0.2 7]))
+      (translate [0 0.1 3.28] (box :size [6.7 0.2 0.08]))
+      (for [x [-3.28 3.28]] (translate [x 0.1 0] (box :size [0.08 0.2 6.9])))))
+    (paint light (translate [0 4.38 -0.6] (box :size [3 0.08 2])))))
+
+(defn shader-ball [[wear :default 0.75 :range [0 1]] [rusty :default 0.75 :range [0 1]]
                    [fade :default 0.4 :range [0 1]] [uneven :default 1 :range [0 3]] [turn :default 0.35 :range [-3.14 3.14]]]
-  (rotate [0 turn 0]
-    (paint (worn-paint wear rusty fade uneven)
-      (union
-        (translate [0 1.35 0] (union (ball) (sphere :r 0.6)
-          (cylinder :r 0.12 :from [0 -0.9 0] :to [0 0 0])))
-        (stand)))))
+  (union
+    (room)
+    (rotate [0 turn 0]
+      (paint (worn-paint wear rusty fade uneven)
+        (union
+          (translate [0 1.35 0] (union (ball) (sphere :r 0.6)
+            (cylinder :r 0.12 :from [0 -0.9 0] :to [0 0 0])))
+          (stand))))))
