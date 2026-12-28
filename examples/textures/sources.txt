@@ -1,4 +1,4 @@
-Textures of the examples, resized to 1024x1024. All are CC0 except hills.png.
+Textures of the examples, resized to 1024x1024. All are CC0 except hills.png and peak.png.
 
 oak.png       Poly Haven, Oak Wood Planks
 pine.png      Poly Haven, Coated Pine
@@ -12,3 +12,4 @@ needles.png   A spray of spruce needles, drawn by a script. Its alpha cuts out t
 grass.png     Poly Haven, Grass Medium 02     https://polyhaven.com/a/grass_medium_02   Single blades arranged into a tuft and tinted by a script. A card of grass.slime.
 stalk.png     Poly Haven, Grass Bermuda 01    https://polyhaven.com/a/grass_bermuda_01  One stalk, cut out and brightened. A card of grass.slime.
 hills.png     Fractal clouds made with the grunge tool, 512x512 and 16 bits. The height map of landscape.slime.
+peak.png      Two smooth peaks with ridges, drawn by a script, 512x512 and 16 bits. The height map of mountain.slime.
