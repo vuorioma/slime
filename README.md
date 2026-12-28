@@ -5,7 +5,7 @@
 
 **A 3D modeling language built for LLM agents, based on signed distance fields and interpreted on the GPU.**
 
-**[Get started](#get-started) · [Language reference](web/slime.html) · [Examples](examples)**
+**[Get started](#get-started) · [Language reference](https://vuorioma.github.io/slime/) · [Examples](examples) · [SKILL.md](docs/SKILL.md)**
 
 </div>
 
