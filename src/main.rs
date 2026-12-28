@@ -453,13 +453,18 @@ impl App {
             .anchor(egui::Align2::LEFT_TOP, [8.0, 8.0])
             .resizable(false)
             .show(ctx, |ui| {
-                egui::ComboBox::from_id_salt("view mode")
-                    .selected_text(self.view.name())
-                    .show_ui(ui, |ui| {
-                        for view in gpu::View::ALL {
-                            ui.selectable_value(&mut self.view, view, view.name());
-                        }
-                    });
+                ui.horizontal(|ui| {
+                    egui::ComboBox::from_id_salt("view mode")
+                        .selected_text(self.view.name())
+                        .show_ui(ui, |ui| {
+                            for view in gpu::View::ALL {
+                                ui.selectable_value(&mut self.view, view, view.name());
+                            }
+                        });
+                    if self.renderer.as_ref().is_some_and(|gpu| gpu.preparing()) {
+                        ui.weak("Preparing Render...").on_hover_text("The graphics driver compiles its shader. This can take some seconds, once");
+                    }
+                });
                 if self.view == gpu::View::Boxes {
                     let depth = self.box_depth.unwrap_or(self.program.clear_depth());
                     let mut chosen = depth.min(self.program.deepest());

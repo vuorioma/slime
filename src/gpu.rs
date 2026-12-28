@@ -6,6 +6,8 @@ use crate::heights::HeightMap;
 use crate::mesh::{Grid, Mesh};
 use crate::skin::Skin;
 use crate::slime::{Color, Frame, Program};
+use std::collections::HashMap;
+use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use wgpu::util::DeviceExt;
@@ -720,6 +722,8 @@ pub struct Renderer {
     cards: Option<Cards>,
     /// What draws the traced picture when that is one of the render mode.
     paths: Option<paths::Paths>,
+    /// Whether the Render view waits for its shader.
+    preparing: bool,
     /// How many samples a pixel of it gets, and whether they are denoised.
     quality: Quality,
     /// None: nothing has been denoised yet.
@@ -1316,6 +1320,7 @@ impl Renderer {
             boxes,
             cards,
             paths: None,
+            preparing: false,
             quality: Quality::default(),
             denoiser: None,
             clean: None,
@@ -1496,7 +1501,16 @@ impl Renderer {
             self.boxes.choose(&self.device, program, depth);
         }
         let (width, height) = (self.config.width, self.config.height);
-        let render = view == View::Render && self.renders();
+        let wanted = view == View::Render && self.renders();
+        let window = self.window.clone();
+        let done = move || window.request_redraw();
+        // Until its shader is there, the fast picture stays.
+        let render = wanted && self.tracers.prepare(&self.device, program, done);
+        if self.preparing != (wanted && !render) {
+            self.preparing = !self.preparing;
+            // The panel says so in the next frame.
+            self.window.request_redraw();
+        }
         // The other views leave the traced picture as it is.
         if view.traced() && render != self.paths.is_some() {
             self.pending = None;
@@ -1551,6 +1565,11 @@ impl Renderer {
     /// Whether the window is small enough for the render mode on this GPU.
     pub fn renders(&self) -> bool {
         paths::fits(&self.device, [self.config.width, self.config.height]).is_ok()
+    }
+
+    /// Whether the Render view still shows the fast picture, as its shader is being made.
+    pub fn preparing(&self) -> bool {
+        self.preparing
     }
 
     /// How many samples a pixel of the sharp picture has in the render mode.
@@ -1956,9 +1975,15 @@ fn fits(device: &wgpu::Device, program: &Program) -> Result<(), String> {
 struct Tracers {
     format: wgpu::TextureFormat,
     made: [Option<wgpu::RenderPipeline>; TRACERS],
-    /// Those of the render mode, by the same places and whether there are lamps and glass.
-    paths: std::collections::HashMap<(usize, [bool; 3]), wgpu::RenderPipeline>,
+    /// Those of the render mode.
+    paths: HashMap<Lit, wgpu::RenderPipeline>,
+    /// Those that a thread is making.
+    coming: HashMap<Lit, Receiver<wgpu::RenderPipeline>>,
 }
+
+/// Which of the shaders of the render mode: the place of the tracer that it goes with,
+/// and whether there are lamps, glass, and glass of more than one index of refraction.
+type Lit = (usize, [bool; 3]);
 
 impl Tracers {
     fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
@@ -1969,6 +1994,7 @@ impl Tracers {
             format,
             made,
             paths: Default::default(),
+            coming: Default::default(),
         }
     }
 
@@ -1992,8 +2018,12 @@ impl Tracers {
             .clone()
     }
 
-    /// The one that draws this program in the render mode.
-    fn path(&mut self, device: &wgpu::Device, program: &Program) -> wgpu::RenderPipeline {
+    /// Which one draws this program in the render mode, and what makes it.
+    fn lit(
+        &self,
+        device: &wgpu::Device,
+        program: &Program,
+    ) -> (Lit, impl FnOnce() -> wgpu::RenderPipeline + Send + 'static) {
         let extras = Extras::of(program);
         let triplanar = program.materials.iter().any(|m| m.triplanar);
         let orm = program.materials.iter().any(|m| m.orm.is_some());
@@ -2003,14 +2033,51 @@ impl Tracers {
             glass.is_some(),
             glass.is_some_and(|glass| glass.pieces.len() > 1),
         ];
-        let make = || {
+        let (device, format) = (device.clone(), self.format);
+        let make = move || {
             let shader = path_tracer(extras, triplanar, orm, more);
-            fullscreen(device, self.format, &shader, "Path tracing")
+            fullscreen(&device, format, &shader, "Path tracing")
         };
-        self.paths
-            .entry((which_tracer(extras, false, triplanar, orm), more))
-            .or_insert_with(make)
-            .clone()
+        ((which_tracer(extras, false, triplanar, orm), more), make)
+    }
+
+    /// The one that draws this program in the render mode.
+    fn path(&mut self, device: &wgpu::Device, program: &Program) -> wgpu::RenderPipeline {
+        let (which, make) = self.lit(device, program);
+        self.paths.entry(which).or_insert_with(make).clone()
+    }
+
+    /// Whether `path` has it at once. If not, a thread makes it, since the driver can take
+    /// many seconds the first time, and calls `done`.
+    fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        program: &Program,
+        done: impl FnOnce() + Send + 'static,
+    ) -> bool {
+        let (which, make) = self.lit(device, program);
+        if self.paths.contains_key(&which) {
+            return true;
+        }
+        let Some(coming) = self.coming.get(&which) else {
+            let (tell, coming) = channel();
+            self.coming.insert(which, coming);
+            std::thread::spawn(move || {
+                let _ = tell.send(make());
+                done();
+            });
+            return false;
+        };
+        match coming.try_recv() {
+            Ok(made) => {
+                self.paths.insert(which, made);
+            }
+            Err(TryRecvError::Empty) => return false,
+            // The thread failed. `path` tries again, and fails where it is seen.
+            Err(TryRecvError::Disconnected) => {}
+        }
+        self.coming.remove(&which);
+        true
     }
 }
 
