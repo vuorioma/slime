@@ -4,7 +4,7 @@
 (defn fluke []
   (extrude 0.09 (polygon [[-0.16 -0.1] [0.16 -0.1] [0 0.34]])))
 
-(defn anchor [(spread 0.95)]
+(defn anchor [[spread :default 0.95]]
   (paint iron
     (union
       (cone :r 0.11 :top 0.07 :from [0 -1.3 0] :to [0 1.2 0])
@@ -13,9 +13,8 @@
       (translate [0 1.42 0] (rotate [(/ pi 2) 0 0] (torus :r 0.2 :tube 0.045)))
       ; the arms: a crescent between two arcs
       (extrude 0.16
-        (polygon
-          (path [(- spread) -0.5]
-            (arc [spread -0.5] :through [0 -1.5])
-            (arc [(- spread) -0.5] :through [0 -1.2]))))
+        (fill
+          (join (arc [(- spread) -0.5] [spread -0.5] :through [0 -1.5])
+            (arc [spread -0.5] [(- spread) -0.5] :through [0 -1.2]))))
       (mirror [1 0 0]
         (translate [(* 0.95 spread) -0.55 0] (rotate [0 0 0.45] (fluke)))))))

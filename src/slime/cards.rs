@@ -146,6 +146,7 @@ pub fn within(kind: &Kind) -> Result<bool> {
             INTERSECTION => refuse("intersection"),
             DIFFERENCE => refuse("difference"),
             SMOOTH => refuse("a smooth union"),
+            MORPH => refuse("interpolate"),
             _ => Ok(true),
         },
         Kind::Copies(_, s) if s.carded => refuse("a fold"),

@@ -101,7 +101,7 @@
 (defn k-oval [a b]
   (polygon (for [i (range 14)] [(* a 0.5 (cos (* i (/ tau 14)))) (* b 0.5 (sin (* i (/ tau 14))))])))
 ; Hang a flat thing on the left wall with its middle at height y and depth z, d in front of the wall.
-(defn k-left [z y (d 0) (turn 0) s]
+(defn k-left [z y [d :default 0] [turn :default 0] s]
   (translate [(+ -5.41 d) y z] (look-at [1 0 0] (rotate [0 0 turn] s))))
 ; Drawing pin or magnet of radius r at x, y on level n.
 (defn k-pin [x y r m] (translate [x y -0.004] (paint m (sphere :r r))))
@@ -255,13 +255,13 @@
 (def s-ue 70)
 (def s-oe 71)
 ; PROFILE of the n letters of the list, as in (k-text 3 [u-a l-b n-1] 0.02), h high and centred.
-(defn k-text [n letters h (pen 0.13) (pitch 0.68)]
+(defn k-text [n letters h [pen :default 0.13] [pitch :default 0.68]]
   (scale h
     (for [i (range n)]
       (translate [(- (* pitch (- i (/ n 2))) -0.06) -0.5]
-        (for [line (nth k-font (nth letters i))] (stroke :width pen line))))))
+        (for [line (nth k-font (nth letters i))] (stroke :width pen (polyline line)))))))
 ; Lines of handwriting too small to read: PROFILE of n rows w wide, step apart, from the top down.
-(defn k-scribble [w n step (seed 1)]
+(defn k-scribble [w n step [seed :default 1]]
   (for [i (range n)]
     (let [len (* w (- 1 (* 0.45 (randf [seed i]))))]
       (translate [(/ (- len w) 2) (* step (- (/ (- n 1) 2) i))]
@@ -303,7 +303,7 @@
     (polygon [[(* -0.1 h) (* 0.2 h)] [(* 0.1 h) (* 0.2 h)] [(* 0.17 h) (* -0.5 h)]
       [(* -0.17 h) (* -0.5 h)]])))
 ; Scratch or scuff along a line of points, on the front of a door.
-(defn room-scratch [m w line] (room-on 0 0 (k-layer 0 m (stroke :width w line))))
+(defn room-scratch [m w line] (room-on 0 0 (k-layer 0 m (stroke :width w (polyline line)))))
 
 ; walls
 ; Left wall, white, with its skirting and sockets.
@@ -362,7 +362,7 @@
     ; end cap at the pier, and the dent beside the joint
     (paint m-slate (k-block -5.41 -5.396 2.709 2.763 8.818 8.824))
     (translate [-5.402 2.75 4.29] (look-at [1 0 0]
-      (k-layer 0 m-slate (stroke :width 0.003 [[-0.012 0.002] [0 -0.004] [0.01 0.001]]))))))
+      (k-layer 0 m-slate (stroke :width 0.003 (polyline [[-0.012 0.002] [0 -0.004] [0.01 0.001]])))))))
 
 ; pier
 ; Projecting pier: lime green with a white band painted round the edge, and white on its right side.
@@ -385,8 +385,8 @@
       ; the white triangle
       (k-layer 1 m-wall (polygon [[-3.813 0.922] [-3.402 0.922] [-3.402 1.316]]))
       ; scuffs and stains low on the wall
-      (k-layer 1 m-lime-dark (stroke :width 0.004 [[-3.64 0.135] [-3.625 0.12]]))
-      (k-layer 1 m-lime-dark (stroke :width 0.003 [[-3.47 0.1] [-3.45 0.108] [-3.43 0.104]]))))
+      (k-layer 1 m-lime-dark (stroke :width 0.004 (polyline [[-3.64 0.135] [-3.625 0.12]])))
+      (k-layer 1 m-lime-dark (stroke :width 0.003 (polyline [[-3.47 0.1] [-3.45 0.108] [-3.43 0.104]])))))
     (room-trunking)
     (room-skirting-pier)
     ; worn corner bead of the pier, with two chips
@@ -455,7 +455,7 @@
 
 ; Crack along points [x z] of the ceiling, w wide.
 (defn room-crack [line w]
-  (paint m-ivory (translate [0 3 0] (extrude 0.004 :axis [0 1 0] (stroke :width w line)))))
+  (paint m-ivory (translate [0 3 0] (extrude 0.004 :axis [0 1 0] (stroke :width w (polyline line))))))
 
 ; lamps
 ; Recessed lamp for two tubes, 0.3 by 1.28, seen from below. The ceiling is y = 0.
@@ -479,8 +479,8 @@
 (defn room-lamp-trough []
   (union
     (paint room-m-louvre (for [s [-1 1]]
-      (extrude 1.268 (stroke :width 0.003 [[(* s 0.063) 0.001] [(* s 0.062) 0.02] [(* s 0.053) 0.038]
-        [(* s 0.04) 0.05]]))))
+      (extrude 1.268 (stroke :width 0.003 (polyline [[(* s 0.063) 0.001] [(* s 0.062) 0.02] [(* s 0.053) 0.038]
+        [(* s 0.04) 0.05]])))))
     (translate [0 0 -0.6] (array :count 17 :axis [0 0 0.075] (union
       ; each blade is a wedge with a hollow back, bright below and dark behind
       (paint room-m-louvre (translate [0 0.018 0] (rotate [0.25 0 0] (box :size [0.125 0.034 0.004]))))
@@ -573,13 +573,13 @@
       (polygon [[0.02 0] [0.36 -0.06] [0.4 -0.32] [0.2 -0.42] [0.04 -0.16]])))))
     (paint m-black (extrude 0.18 (mirror [1 0] (union
       (translate [0.42 0.36] (circle :r 0.06)) (translate [0.27 -0.24] (circle :r 0.05))
-      (stroke :width 0.03 [[0.01 0.28] [0.08 0.44] [0.15 0.5]])))))
-    (paint m-black (extrude 0.2 (stroke :width 0.07 [[0 -0.26] [0 0.26]])))))))))
+      (stroke :width 0.03 (polyline [[0.01 0.28] [0.08 0.44] [0.15 0.5]]))))))
+    (paint m-black (extrude 0.2 (stroke :width 0.07 (polyline [[0 -0.26] [0 0.26]]))))))))))
 ; Leaf spray on the rim at angle a.
 (defn room-clock-leaf [a s m]
   (rotate [0 0 (- a)] (translate [0 0.115 0] (scale s (union
     (paint m (extrude 0.1 (polygon [[-0.5 0] [-0.2 0.2] [0.3 0.22] [0.6 0] [0.2 -0.16] [-0.25 -0.18]])))
-    (paint m-green-deep (extrude 0.14 (stroke :width 0.04 [[-0.5 0] [0.05 0.02] [0.6 0]]))))))))
+    (paint m-green-deep (extrude 0.14 (stroke :width 0.04 (polyline [[-0.5 0] [0.05 0.02] [0.6 0]])))))))))
 (defn room-clock-rim []
   (union
     (room-butterfly -0.55 0.5 0.05 m-yellow-deep)
@@ -640,9 +640,9 @@
 (defn room-flame [w h n m]
   (k-layer 0 m (for [i (range n)]
     (let [k (/ (+ i 1) n) a (* 0.5 w k) t (* h (- (* 0.75 k) 0.3))]
-      (stroke :width 0.0035 [[(- a) (* -0.5 h)] [(* -0.8 a) (* -0.1 h)] [(* -0.35 a) (* 0.6 t)]
+      (stroke :width 0.0035 (polyline [[(- a) (* -0.5 h)] [(* -0.8 a) (* -0.1 h)] [(* -0.35 a) (* 0.6 t)]
         [0 (+ t (* 0.12 h))]
-        [(* 0.45 a) (* 0.55 t)] [(* 0.85 a) (* -0.15 h)] [a (* -0.5 h)]])))))
+        [(* 0.45 a) (* 0.55 t)] [(* 0.85 a) (* -0.15 h)] [a (* -0.5 h)]]))))))
 ; Writing board that pulls out between the doors of the first unit, with the dark slot under it.
 (defn room-pull-board []
   (union
@@ -666,7 +666,7 @@
   (room-on cx cy (k-layer 0 mg (for [i (range 9)]
     (let [x (* w (- (/ (+ i (randf [seed i])) 9) 0.5)) len (* h (+ 0.25 (* 0.6 (randf [seed i 1]))))
           y (* (- h len) (- (randf [seed i 2]) 0.5)) d (* 0.006 (- (randf [seed i 3]) 0.5))]
-      (stroke :width 0.003 [[x (- y (* 0.5 len))] [(+ x d) y] [x (+ y (* 0.5 len))]]))))))
+      (stroke :width 0.003 (polyline [[x (- y (* 0.5 len))] [(+ x d) y] [x (+ y (* 0.5 len))]])))))))
 ; fittings
 ; Door hinge of dark iron: barrel in three knuckles with a ball at both ends. The leaves lie in the gap.
 (defn room-hinge [x y side]
@@ -678,8 +678,8 @@
 (defn room-bow [h m]
   (union
     (paint m (extrude 0.011 :axis [1 0 0] (stroke :width 0.005
-      (path [0 (* -0.5 h)] (line [-0.012 (* -0.47 h)]) (arc [-0.012 (* 0.47 h)] :through [-0.026 0])
-        (line [0 (* 0.5 h)])))))
+      (join (polyline [[0 (* -0.5 h)] [-0.012 (* -0.47 h)]]) (arc [-0.012 (* -0.47 h)] [-0.012 (* 0.47 h)] :through [-0.026 0])
+        (polyline [[-0.012 (* 0.47 h)] [0 (* 0.5 h)]])))))
     (paint m-brown-dark (for [s [-1 1]] (translate [0 (* s 0.5 h) -0.001] (extrude 0.004 (circle :r 0.008)))))
     ; worn bright edge that catches the window
     (paint m-white (translate [0.0045 0 -0.0255] (box :size [0.003 (* 0.42 h) 0.002])))))
@@ -694,8 +694,8 @@
     (paint m-yellow-pale (translate [0.004 0.004 -0.0265] (box :size [0.002 (* 0.4 h) 0.002])))))
 ; Wire handle of the first lower door, once chromed.
 (defn room-wire-handle [h]
-  (paint m-tan (sweep (path [0 (* -0.5 h) 0.002] (line [0 (* -0.5 h) -0.02]) (line [0.002 (* -0.48 h) -0.026])
-    (line [0.002 (* 0.48 h) -0.026]) (line [0 (* 0.5 h) -0.02]) (line [0 (* 0.5 h) 0.002]))
+  (paint m-tan (sweep (polyline [[0 (* -0.5 h) 0.002] [0 (* -0.5 h) -0.02] [0.002 (* -0.48 h) -0.026]
+    [0.002 (* 0.48 h) -0.026] [0 (* 0.5 h) -0.02] [0 (* 0.5 h) 0.002]])
       (circle :r 0.0032))))
 ; Oval lock plate with a keyhole.
 (defn room-lock-oval [m]
@@ -922,10 +922,10 @@
     (k-layer 1 m-yellow-deep (difference (circle :r 0.037) (circle :r 0.034)))
     (k-layer 1 m-brown-dark (union
       (translate [-0.004 0.012] (k-oval 0.007 0.009)) (translate [0.012 0.003] (k-oval 0.007 0.009))
-      (stroke :width 0.0025 (path [-0.02 0.004] (arc [0.008 -0.017] :through [-0.014 -0.014])))
-      (stroke :width 0.0025 [[-0.024 0.007] [-0.017 0.003]])
-      (stroke :width 0.002 [[-0.007 0.02] [0 0.022]])
-      (stroke :width 0.002 [[0.014 0.012] [0.019 0.01]])))
+      (stroke :width 0.0025 (arc [-0.02 0.004] [0.008 -0.017] :through [-0.014 -0.014]))
+      (stroke :width 0.0025 (polyline [[-0.024 0.007] [-0.017 0.003]]))
+      (stroke :width 0.002 (polyline [[-0.007 0.02] [0 0.022]]))
+      (stroke :width 0.002 (polyline [[0.014 0.012] [0.019 0.01]]))))
     (k-layer 1 m-orange-pale (translate [-0.02 -0.006] (circle :r 0.004)))
     (paint m-paper (cylinder :r 0.0012 :from [0 0.036 -0.002] :to [0.002 0.056 0.012])))))
 
@@ -937,10 +937,10 @@
     ; front fall with its uneven hem
     (paint room-m-cloth (intersection
       (translate [0 1.04 0] (extrude 0.112 :axis [0 1 0]
-        (stroke :width 0.006 [[-1.955 9.468] [-1.9 9.459] [-1.84 9.464]
+        (stroke :width 0.006 (polyline [[-1.955 9.468] [-1.9 9.459] [-1.84 9.464]
         [-1.77 9.458] [-1.7 9.462] [-1.6 9.457] [-1.52 9.463] [-1.43 9.458] [-1.34 9.463] [-1.24 9.457]
           [-1.16 9.462]
-        [-1.1 9.455] [-1.06 9.46] [-1.04 9.468]])))
+        [-1.1 9.455] [-1.06 9.46] [-1.04 9.468]]))))
       (translate [0 0 9.46] (extrude 0.06 (polygon [[-1.955 1.093] [-1.04 1.093] [-1.04 0.99] [-1.075 0.988]
         [-1.13 1.003]
         [-1.18 0.999] [-1.29 1.006] [-1.42 1.002] [-1.53 1.006] [-1.66 1.0] [-1.76 1.008] [-1.83 1.004]
@@ -950,7 +950,7 @@
     (paint room-m-cloth (translate [0 0 9.456] (extrude 0.012
       (polygon [[-1.945 1.112] [-1.97 1.03] [-1.978 1.0] [-1.955 1.004] [-1.92 1.02] [-1.905 1.09]]))))
     (paint m-yellow-pale (translate [0 0 9.449] (extrude 0.004
-      (stroke :width 0.003 [[-1.945 1.11] [-1.968 1.04] [-1.977 1.002] [-1.958 1.005]]))))
+      (stroke :width 0.003 (polyline [[-1.945 1.11] [-1.968 1.04] [-1.977 1.002] [-1.958 1.005]])))))
     ; the right corner hangs as a bag
     (paint room-m-cloth (translate [0 0 9.452] (extrude 0.014
       (polygon [[-1.068 1.075] [-1.036 1.085] [-1.034 0.99] [-1.046 0.976] [-1.075 0.984] [-1.08 1.02]]))))
@@ -965,18 +965,18 @@
 (defn room-cloth-folds []
   (union
     (paint m-yellow-deep (extrude 0.004 (union
-      (stroke :width 0.004 [[-1.93 1.07] [-1.91 1.035] [-1.87 1.013]])
-      (stroke :width 0.003 [[-1.925 1.04] [-1.9 1.018]])
-      (stroke :width 0.003 [[-1.68 1.03] [-1.67 1.012] [-1.63 1.005]])
-      (stroke :width 0.003 [[-1.79 1.04] [-1.75 1.05] [-1.71 1.046]])
-      (stroke :width 0.002 [[-1.52 1.045] [-1.47 1.044]])
-      (stroke :width 0.002 [[-1.35 1.082] [-1.34 1.05] [-1.342 1.02]])
-      (stroke :width 0.004 [[-1.22 1.035] [-1.17 1.018] [-1.13 1.007]])
-      (stroke :width 0.003 [[-1.16 1.05] [-1.12 1.03]]))))
-    (paint m-orange (extrude 0.003 (stroke :width 0.0015 [[-1.5 1.05] [-1.45 1.049]])))
+      (stroke :width 0.004 (polyline [[-1.93 1.07] [-1.91 1.035] [-1.87 1.013]]))
+      (stroke :width 0.003 (polyline [[-1.925 1.04] [-1.9 1.018]]))
+      (stroke :width 0.003 (polyline [[-1.68 1.03] [-1.67 1.012] [-1.63 1.005]]))
+      (stroke :width 0.003 (polyline [[-1.79 1.04] [-1.75 1.05] [-1.71 1.046]]))
+      (stroke :width 0.002 (polyline [[-1.52 1.045] [-1.47 1.044]]))
+      (stroke :width 0.002 (polyline [[-1.35 1.082] [-1.34 1.05] [-1.342 1.02]]))
+      (stroke :width 0.004 (polyline [[-1.22 1.035] [-1.17 1.018] [-1.13 1.007]]))
+      (stroke :width 0.003 (polyline [[-1.16 1.05] [-1.12 1.03]])))))
+    (paint m-orange (extrude 0.003 (stroke :width 0.0015 (polyline [[-1.5 1.05] [-1.45 1.049]]))))
     (paint m-yellow-deep (translate [0 0 -0.008] (extrude 0.006 (union
-      (stroke :width 0.005 [[-1.072 1.06] [-1.08 1.02] [-1.07 0.988]])
-      (stroke :width 0.003 [[-1.055 1.03] [-1.06 1.0]])))))))
+      (stroke :width 0.005 (polyline [[-1.072 1.06] [-1.08 1.02] [-1.07 0.988]]))
+      (stroke :width 0.003 (polyline [[-1.055 1.03] [-1.06 1.0]]))))))))
 ; Little lidded box of clear grey plastic, 0.075 by 0.023 by 0.06, with a paper label.
 (defn room-tray [seed]
   (union
@@ -1026,7 +1026,7 @@
       (translate [-1.491 y 9.472] (k-layer 0 room-m-grain (for [i (range 5)]
         (let [v (* (- h 0.04) (- (/ (+ i (randf [seed i])) 5) 0.5)) u (* 0.5 (- (randf [seed i 1]) 0.5))
               l (+ 0.1 (* 0.2 (randf [seed i 2])))]
-          (stroke :width 0.0025 [[(- u l) v] [u (+ v (* 0.006 (randf [seed i 3])))] [(+ u l) v]])))))
+          (stroke :width 0.0025 (polyline [[(- u l) v] [u (+ v (* 0.006 (randf [seed i 3])))] [(+ u l) v]]))))))
       (paint m-beech-dark (union
         (for [x [-1.925 -1.057]] (translate [x y 9.625] (box :size [0.012 (- h 0.04) 0.25])))
         (translate [-1.491 y 9.745] (box :size [0.87 (- h 0.05) 0.012]))
@@ -1049,10 +1049,10 @@
       (k-layer 0 m-ash (translate [-1.188 0.408] (circle :r 0.005)))
       (k-layer 1 m-black (translate [-1.188 0.408] (circle :r 0.0025)))
       ; scratches on the second and third
-      (k-layer 0 m-tan (stroke :width 0.002 [[-1.72 0.739] [-1.55 0.741] [-1.41 0.739]]))
-      (k-layer 0 m-tan (stroke :width 0.002 [[-1.38 0.51] [-1.32 0.508]]))
-      (k-layer 0 m-tan (stroke :width 0.003 [[-1.06 0.72] [-1.053 0.717]]))
-      (k-layer 0 m-oak-light (stroke :width 0.002 [[-1.7 0.6] [-1.66 0.602]]))))
+      (k-layer 0 m-tan (stroke :width 0.002 (polyline [[-1.72 0.739] [-1.55 0.741] [-1.41 0.739]])))
+      (k-layer 0 m-tan (stroke :width 0.002 (polyline [[-1.38 0.51] [-1.32 0.508]])))
+      (k-layer 0 m-tan (stroke :width 0.003 (polyline [[-1.06 0.72] [-1.053 0.717]])))
+      (k-layer 0 m-oak-light (stroke :width 0.002 (polyline [[-1.7 0.6] [-1.66 0.602]])))))
     ; a green sheet caught in the third drawer
     (paint m-green (translate [-1.685 0.526 9.476] (rotate [0 0 -0.02] (box :size [0.085 0.004 0.03]))))
     (room-drawer-paper) (room-drawer-tools) (room-drawer-paints)))
@@ -1159,7 +1159,7 @@
     (translate [-0.176 -0.007 0] (capsule :r 0.0095 :from [0 0 -0.1] :to [0 0 0.1]))
     ; the bend, and the back with its grip hole
     (translate [0.165 0 0] (extrude 0.36 (stroke :width 0.011
-      (path [0 0] (arc [0.055 0.06] :r -0.06) (line [0.075 0.16])))))
+      (join (arc [0 0] [0.055 0.06] :r -0.06) (polyline [[0.055 0.06] [0.075 0.16]])))))
     (translate [0.265 0.27 0] (rotate [0 (/ pi 2) 0] (rotate [0.12 0 0]
       (extrude 0.011 (difference (k-round 0.38 0.25 0.07)
         (translate [0 0.055] (k-round 0.09 0.035 0.012))))))))))
@@ -1167,8 +1167,8 @@
 (defn room-chair-frame []
   (union
     (for [s [-1 1]] (union
-      (paint m-steel-paint (sweep (path [0.13 -0.012 (* s 0.14)] (line [0.03 -0.014 (* s 0.14)])
-          (line [0 -0.03 (* s 0.145)]) (line [-0.03 -0.05 (* s 0.15)])) (circle :r 0.01)))
+      (paint m-steel-paint (sweep (polyline [[0.13 -0.012 (* s 0.14)] [0.03 -0.014 (* s 0.14)]
+          [0 -0.03 (* s 0.145)] [-0.03 -0.05 (* s 0.15)]]) (circle :r 0.01)))
       (paint m-rubber (translate [-0.03 -0.05 (* s 0.15)] (sphere :r 0.013)))
       (paint m-steel (translate [0.06 -0.006 (* s 0.14)] (cylinder :r 0.007 :h 0.014)))))
     (paint m-steel-paint (cylinder :r 0.009 :from [0.1 -0.014 -0.14] :to [0.1 -0.014 0.14]))))
@@ -1271,7 +1271,7 @@
 ; Hang s with its middle where the camera sees y and z on the wall, though it is d in front of the wall.
 ; The drawings are some layers thick themselves, so 5 mm more are allowed for.
 ; s is in millimetres, as all the drawings are.
-(defn board-hang [z y d (turn 0) s]
+(defn board-hang [z y d [turn :default 0] s]
   (let [f (- 1 (/ (+ d 0.005) 5.41))]
     (k-left (* f z) (+ 1.64 (* f (- y 1.64))) :d d :turn turn (scale 0.001 s))))
 ; The PROFILE p as level n of a drawing, painted m: its front stands 2 mm before the wall for each level, as with
@@ -1285,15 +1285,15 @@
   (union (for [[n m pts] rows] (board-cut n m pts))
     (board-level 1 m-brown-dark (offset 1.1 (for [[n m pts] rows] (polygon pts))))))
 ; Pen line w millimetres wide along points.
-(defn board-pen [n m w pts] (board-level n m (stroke :width w pts)))
+(defn board-pen [n m w pts] (board-level n m (stroke :width w (polyline pts))))
 ; Several pen lines of one width and material.
-(defn board-pens [n m w lines] (board-level n m (for [pts lines] (stroke :width w pts))))
+(defn board-pens [n m w lines] (board-level n m (for [pts lines] (stroke :width w (polyline pts)))))
 ; The same points with x turned round when s is -1, for an animal that looks the other way.
 (defn board-flip [s pts] (for [[x y] pts] [(* s x) y]))
 (defn board-flips [s lines] (for [pts lines] (board-flip s pts)))
 ; Round dot of radius r and oval a by b, millimetres. Eight corners are enough for a small oval.
 (defn board-dot [n m x y r] (board-level n m (translate [x y] (circle :r r))))
-(defn board-spot [n m x y a b (turn 0) (corners 8)]
+(defn board-spot [n m x y a b [turn :default 0] [corners :default 8]]
   (board-level n m (translate [x y] (rotate turn
     (polygon (for [i (range corners)] [(* a 0.5 (cos (* i (/ tau corners)))) (* b 0.5 (sin (* i
       (/ tau corners))))]))))))
@@ -1495,13 +1495,13 @@
 (defn board-paper [m pts] (union (board-cut 1 m pts) (board-level 0 m-board-dark (translate [1.5 -2.5]
   (offset 1 (polygon pts))))))
 ; Line of print with its middle at x y, h high, both in millimetres.
-(defn board-print [n m x y h count letters (pen 0.085)]
+(defn board-print [n m x y h count letters [pen :default 0.085]]
   (translate [x y 0]
     (board-level n m (scale h
       (for [i (range count)]
         (if (= (nth letters i) s-blank) []
           (translate [(- (* 0.68 (- i (/ count 2))) -0.06) -0.5]
-            (for [line (nth k-font (nth letters i))] (stroke :width pen line)))))))))
+            (for [line (nth k-font (nth letters i))] (stroke :width pen (polyline line))))))))))
 ; "Wir gehören zusammen": lines of print in orange and green, and a yellow smiling face.
 (defn board-together []
   (union
@@ -1799,7 +1799,7 @@
     (board-pen 2 m-ash 1.2 [[25 70] [30 80] [33 92] [41 99] [53 104] [68 105] [83 102] [93 94] [96 85] [90 76]
       [78 70] [62 71] [48 75] [35 78] [25 70]])
     (translate [62.5 88 0] (rotate [0 0 0.09] (board-level 2 m-purple-pale (union (k-text 4
-      [u-m u-i u-s u-t] 12.5 :pen 0.12) (translate [20 0] (stroke :width 1.5 [[0 7] [0 -2]]))))))
+      [u-m u-i u-s u-t] 12.5 :pen 0.12) (translate [20 0] (stroke :width 1.5 (polyline [[0 7] [0 -2]])))))))
     (board-pens 2 m-purple 0.8 [[[38 81] [60 84] [80 86]] [[40 85] [62 87] [78 90]]])))
 (defn board-mist []
   (union (board-film-sheet 0 -2 190 224 0)
@@ -2246,7 +2246,7 @@
     ; the glued edge casts a hairline of shadow below and to the right
     (let [[a b c d] inner] (board-pens 1 m-ash 1 [[b c d]]))))
 ; Set a drawing of an animal at x y millimetres.
-(defn board-at [x y (turn 0) (size 1) s]
+(defn board-at [x y [turn :default 0] [size :default 1] s]
   (translate [x y 0] (rotate [0 0 turn] (scale size s))))
 
 ; 1: an elephant with a big blue pencil under its arm
@@ -2635,9 +2635,9 @@
   [-0.359 -0.262 -0.168 -0.073 0.014 0.112 0.205 0.298 0.389 0.482 0.579 0.678 0.77 0.855 0.952 1.048 1.15 1.243 1.335 1.43])
 (defn board-line-rule []
   (union
-    (k-layer 1 m-skin-dark (stroke :width 0.0013 [[-0.455 0.014] [0.3 0.012] [0.9 0.011] [1.452 0.01]]))
-    (k-layer 1 m-ash (for [x board-line-marks] (stroke :width 0.0018 [[x 0.024] [x 0.004]])))
-    (k-layer 1 m-ash (for [x [-0.455 0.482 1.43]] (stroke :width 0.0018 [[x 0.038] [x -0.012]])))))
+    (k-layer 1 m-skin-dark (stroke :width 0.0013 (polyline [[-0.455 0.014] [0.3 0.012] [0.9 0.011] [1.452 0.01]])))
+    (k-layer 1 m-ash (for [x board-line-marks] (stroke :width 0.0018 (polyline [[x 0.024] [x 0.004]]))))
+    (k-layer 1 m-ash (for [x [-0.455 0.482 1.43]] (stroke :width 0.0018 (polyline [[x 0.038] [x -0.012]]))))))
 ; Slip with its numeral of one or two digits, slate or red by turns of five.
 (defn board-line-slip [x tilt count digits m]
   (translate [x -0.0265 0] (rotate [0 0 tilt]
@@ -2708,15 +2708,15 @@
 
 ; tools
 ; A picture drawn in centimetres, with its middle at x, y in metres, on a sheet of level n - 1.
-(defn cork-picture [x y s (n 0)] (translate [x y (* -0.002 n)] (scale 0.01 s)))
+(defn cork-picture [x y s [n :default 0]] (translate [x y (* -0.002 n)] (scale 0.01 s)))
 ; k-layer for such a picture: the PROFILE p as level n.
 (defn cork-ink [n m p]
   (let [t (* 0.2 (+ n 1))]
     (paint m (translate [0 0 (/ t -2)] (extrude t p)))))
 ; A pen line w wide through the points.
-(defn cork-pen [n m w line] (cork-ink n m (stroke :width w line)))
+(defn cork-pen [n m w line] (cork-ink n m (stroke :width w (polyline line))))
 ; Several pen lines of one width and colour.
-(defn cork-pens [n m w lines] (cork-ink n m (for [line lines] (stroke :width w line))))
+(defn cork-pens [n m w lines] (cork-ink n m (for [line lines] (stroke :width w (polyline line)))))
 ; Round dots of radius r.
 (defn cork-dots [n m r points] (cork-ink n m (for [p points] (translate p (circle :r r)))))
 ; Round dots of the print, in metres: colons, umlauts.
@@ -2725,7 +2725,7 @@
 (defn cork-edged [n m edge t points]
   (union (cork-ink n edge (offset t (polygon points))) (cork-ink (+ n 1) m (polygon points))))
 ; An ellipse a wide and b high at p, turned.
-(defn cork-blob [n m p a b (turn 0)] (cork-ink n m (translate p (rotate turn (k-oval a b)))))
+(defn cork-blob [n m p a b [turn :default 0]] (cork-ink n m (translate p (rotate turn (k-oval a b)))))
 ; A sheet by its corners in metres, since none of them hangs quite straight.
 (defn cork-quad [n m corners] (k-layer n m (polygon corners)))
 ; Where the ink of each letter of k-font starts, and how wide it is.
@@ -2747,24 +2747,24 @@
 ; Printed word as level n, its middle at x, y: count letters h high, each as wide as it is, spaced so that the
 ; word is w wide.
 ; The points are moved, not the strokes, which saves a transform for each letter.
-(defn cork-print [n m x y count letters h w (pen 0.055)]
+(defn cork-print [n m x y count letters h w [pen :default 0.055]]
   (let [gap (/ (- (/ w h) (cork-ink-width count letters)) (max 1 (- count 1)))
         left (- x (/ w 2)) foot (- y (/ h 2))]
     (k-layer n m
       (for [i (range count)]
         (let [g (nth letters i) from (- (+ (cork-ink-width i letters) (* gap i)) (nth (nth cork-glyphs g) 0))]
           (for [line (nth k-font g)]
-            (stroke :width (* pen h) (for [p line] (+ [left foot] (* h (+ [from 0] p)))))))))))
+            (stroke :width (* pen h) (polyline (for [p line] (+ [left foot] (* h (+ [from 0] p))))))))))))
 ; Pin with a grip like a bobbin, stuck through a sheet on level n. It stands 2 cm off the board.
-(defn cork-pin [x y m (n 0)]
+(defn cork-pin [x y m [n :default 0]]
   (paint m (translate [x y (* -0.002 n)] (rotate [(/ pi -2) 0 0]
     (revolve (polygon [[-0.001 0] [0.0045 0] [0.0045 0.004] [0.0026 0.006] [0.0026 0.014] [0.005 0.017]
       [0.004 0.02] [-0.001 0.02]]))))))
 ; Flat drawing pin.
-(defn cork-tack [x y m (n 0)]
+(defn cork-tack [x y m [n :default 0]]
   (translate [x y (* -0.002 n)] (paint m (cone :r 0.005 :top 0.003 :from [0 0 0] :to [0 0 -0.004]))))
 ; Strip of sticky tape across the edge of a sheet.
-(defn cork-tape [x y w h m (n 1) (turn 0)]
+(defn cork-tape [x y w h m [n :default 1] [turn :default 0]]
   (k-layer n m (translate [x y] (rotate turn (rectangle :size [w h])))))
 
 ; Positions are read from the photo as if everything lay in the plane of the wall. What really stands d in
@@ -2802,9 +2802,9 @@
 (defn cork-letter-frame [corners]
   (let [line [(nth corners 0) (nth corners 1) (nth corners 2) (nth corners 3) (nth corners 0)]]
     (union
-      (k-layer 1 m-brown (stroke :width 0.006 line))
+      (k-layer 1 m-brown (stroke :width 0.006 (polyline line)))
       (k-layer 2 m-tan (for [i (range 4)]
-        (populate :count 10 (rectangle :size [0.004 0.0022]) [(nth line i) (nth line (+ i 1))]))))))
+        (populate :count 10 (rectangle :size [0.004 0.0022]) (polyline [(nth line i) (nth line (+ i 1))])))))))
 ; Crown with five points, a jewelled band and two points behind.
 (defn cork-crown []
   (union
@@ -2889,10 +2889,10 @@
     ; single leaves, in both greens
     (cork-ink 6 m-green-deep (for [p [[-2.6 1.4] [-2.8 2.6] [-1.9 3.6] [-3.7 4.9] [-2.6 5.3] [0.5 5.9]
       [1.4 5.6] [-5 0.8] [-4.4 0.2] [-5.2 2.9]]]
-      (stroke :width 0.32 [p (+ p [(* 0.4 (cos (* 3 (randf p)))) (* 0.4 (sin (* 3 (randf p))))])])))
+      (stroke :width 0.32 (polyline [p (+ p [(* 0.4 (cos (* 3 (randf p)))) (* 0.4 (sin (* 3 (randf p))))])]))))
     (cork-ink 6 m-green-pale (for [p [[4.2 3.2] [4.8 2.4] [4.3 1.9] [-2.4 0.3] [-1.8 1.7] [1.9 1.8] [1.5 2.9]
       [-4 -1.7]]]
-      (stroke :width 0.28 [p (+ p [(* 0.35 (cos (* 3 (randf p)))) (* 0.35 (sin (* 3 (randf p))))])])))))
+      (stroke :width 0.28 (polyline [p (+ p [(* 0.35 (cos (* 3 (randf p)))) (* 0.35 (sin (* 3 (randf p))))])]))))))
 ; Z: a circus tent. The roof stripes run up to the ring under the flag.
 (defn cork-tent []
   (union
@@ -2971,7 +2971,7 @@
     (cork-ink 6 m-ivory (polygon [[-0.6 -1.2] [0.7 -1.2] [1.3 -2.4] [0.3 -3.4] [-0.8 -2.8]]))
     ; dark drops on the breast feathers, with fine barbs around them
     (cork-ink 7 m-brown-dark (for [p [[-1.8 -2.1] [-2 -3.9] [0 -3.4] [1.2 -1.3] [1.4 -3.9]]]
-      (stroke :width 0.5 [(+ p [0.05 0.25]) (- p [0.05 0.25])])))
+      (stroke :width 0.5 (polyline [(+ p [0.05 0.25]) (- p [0.05 0.25])]))))
     (cork-pens 7 m-hair-red 0.1 [[[-2.6 -0.6] [-2.3 -1.1] [-2 -0.6]] [[-0.8 -0.4] [-0.5 -0.9] [-0.2 -0.4]]
       [[0.6 -2.6] [0.9 -3.1] [1.2 -2.6]] [[-1.2 -3] [-0.9 -3.5] [-0.6 -3]] [[2.1 -2.4] [2.3 -2.9] [2.6 -2.5]]
       [[-0.6 -4.4] [-0.3 -4.9] [0 -4.4]]])
@@ -3372,7 +3372,7 @@
     (cork-ink 2 m-charcoal (for [x [-0.2 0.2]] (translate [(* x w) (* 0.12 w)] (k-oval (* 0.08 w) (* 0.15 w)))))
     (cork-pen 2 m-charcoal 0.22 (for [p mouth] (* w p)))))
 ; Small white card with a number, a little askew, and a scrap of tape or a pin at its top edge.
-(defn cork-number [x y count digits (turn 0)]
+(defn cork-number [x y count digits [turn :default 0]]
   (union
     (k-layer 0 cork-paper (translate [x y] (rotate turn (rectangle :size [0.064 0.059]))))
     (cork-print 1 m-black x (- y 0.001) count digits 0.033 (* count 0.0185) :pen 0.07)))
@@ -3543,7 +3543,7 @@
     (cork-heart 8.735 1.649 -0.16 m-board 4 6)
     ; the ten on a leaf of a tear-off calendar
     (cork-quad 1 m-ivory [[8.632 1.932] [8.697 1.936] [8.7 1.889] [8.635 1.885]])
-    (k-layer 2 m-slate (stroke :width 0.007 [[8.64 1.918] [8.688 1.922]]))
+    (k-layer 2 m-slate (stroke :width 0.007 (polyline [[8.64 1.918] [8.688 1.922]])))
     (cork-print 2 m-slate 8.67 1.902 2 [n-1 n-0] 0.016 0.019 :pen 0.14)
     ; the couple at the bottom, heads together
     (cork-picture 8.65 1.645 (union
@@ -3558,7 +3558,7 @@
       (cork-pens 4 m-brown 0.14 [[[-1.6 -0.8] [-1 -1.1] [-0.5 -0.8]] [[1 -0.7] [1.6 -1] [2.2 -0.7]]])
       (cork-dots 4 m-charcoal 0.14 [[-1.6 0.1] [-0.6 0.1] [1 0.2] [2.2 0.2]])))
     ; imprint of the publisher
-    (k-layer 1 m-board (stroke :width 0.0025 [[8.503 1.603] [8.535 1.604]]))
+    (k-layer 1 m-board (stroke :width 0.0025 (polyline [[8.503 1.603] [8.535 1.604]])))
     (for [[x y] [[8.506 1.995] [8.793 1.993]]] (cork-tack x y m-white))))
 
 ; number line on cards
@@ -3612,7 +3612,7 @@
     (translate [0 0 -0.012]
       (for [[x y] [[-4.965 1.977] [-4.456 2.015] [-3.888 1.999] [-4.972 1.498]]] (cork-tack x y m-ash)))))
 ; Sign with the name of a month, held by a white tack.
-(defn cork-month [x y n letters w (turn 0)]
+(defn cork-month [x y n letters w [turn :default 0]]
   (translate [x y 0] (rotate [0 0 turn] (union
     (k-layer 0 m-ash (rectangle :size [0.175 0.054]))
     (cork-print 1 m-charcoal 0 0 n letters 0.026 w)
@@ -3639,7 +3639,7 @@
 (defn cork-lumps [n m rows]
   (cork-ink n m (for [[x y w h] rows]
     (let [d [(/ (max 0.02 (- w h)) 2) (/ (max 0 (- h w)) 2)]]
-      (stroke :width (min w h) [(- [x y] d) (+ [x y] d)])))))
+      (stroke :width (min w h) (polyline [(- [x y] d) (+ [x y] d)]))))))
 ; Sommer: the oak in dark full leaf, with white clouds behind it.
 (defn cork-summer []
   (union
@@ -3725,7 +3725,7 @@
 (defn cork-limb [p angle len n]
   (let [q (+ p [(* len (cos angle)) (* len (sin angle))])]
     (if (> n 0)
-      [(stroke :width (* 0.1 (+ n 0.6)) [p q])
+      [(stroke :width (* 0.1 (+ n 0.6)) (polyline [p q]))
        (cork-limb q (+ angle 0.2 (* 0.35 (randf [n angle]))) (* 0.78 len) (- n 1))
        (cork-limb q (- angle 0.25 (* 0.35 (randf [angle n]))) (* 0.74 len) (- n 1))])))
 (defn cork-winter []
@@ -3781,7 +3781,7 @@
         (translate [(+ -0.026 (* 0.025 j)) (- 0.026 (* 0.017 i) (* 0.004 (randf [seed i j])))]
           (rectangle :size [(+ 0.012 (* 0.011 (randf [seed j i]))) 0.0035]))))
       (cork-pin 0.004 0.058 m-blue-deep :n 2))))
-    (k-layer 3 m-black (stroke :width 0.0025 string))))
+    (k-layer 3 m-black (stroke :width 0.0025 (polyline string)))))
 (defn cork-balloons []
   (union
     (cork-balloon -4.807 1.753 -0.75 1 [[-4.842 1.72] [-4.855 1.71] [-4.86 1.69] [-4.857 1.65] [-4.857 1.55]
@@ -3980,15 +3980,15 @@
 (defn cork-ribbon []
   (union
     (paint m-red (union
-      (sweep [(cork-out -3.857 1.182 0.02) (cork-out -3.86 1.14 0.024) (cork-out -3.873 1.09 0.03)
+      (sweep (polyline [(cork-out -3.857 1.182 0.02) (cork-out -3.86 1.14 0.024) (cork-out -3.873 1.09 0.03)
         (cork-out -3.872 1.03 0.036) (cork-out -3.858 0.96 0.05)
         (cork-out -3.832 0.88 0.062) (cork-out -3.817 0.78 0.065) (cork-out -3.813 0.6 0.066)
-          (cork-out -3.805 0.44 0.066)] (rectangle :size [0.021 0.003]))
+          (cork-out -3.805 0.44 0.066)]) (rectangle :size [0.021 0.003]))
       ; second strand, twisted behind the first
-      (sweep [(cork-out -3.851 1.186 0.016) (cork-out -3.852 1.15 0.018) (cork-out -3.866 1.09 0.02)
+      (sweep (polyline [(cork-out -3.851 1.186 0.016) (cork-out -3.852 1.15 0.018) (cork-out -3.866 1.09 0.02)
         (cork-out -3.866 1.02 0.026) (cork-out -3.846 0.94 0.044)
         (cork-out -3.822 0.86 0.056) (cork-out -3.806 0.78 0.06) (cork-out -3.796 0.6 0.06)
-          (cork-out -3.788 0.445 0.06)] (rectangle :size [0.016 0.003]))))
+          (cork-out -3.788 0.445 0.06)]) (rectangle :size [0.016 0.003]))))
     (paint m-red-deep (translate (cork-out -3.855 1.172 0.026) (sphere :r 0.012))) ; knot
     (translate [0 0 -0.012] (cork-pin -3.855 1.184 m-red))
     (cork-peg (cork-out -3.88 1.135 0.034) (cork-out -3.812 1.12 0.034))
@@ -4101,7 +4101,7 @@
 (defn shelf-cell [w n i] (+ shelf-t (* i (+ shelf-t (shelf-inner w n)))))
 ; Unit w wide, h high and deep, with two rows of n compartments. The seam of the white back is at seam of its
 ; width.
-(defn shelf-unit [w h n (deep 0.338) (seam 0.52) (edge shelf-m-edge) (panel m-beech-dark) (back shelf-m-back)]
+(defn shelf-unit [w h n [deep :default 0.338] [seam :default 0.52] [edge :default shelf-m-edge] [panel :default m-beech-dark] [back :default shelf-m-back]]
   (let [t shelf-t c (shelf-inner w n) lid (- h shelf-t) base 0.115]
     (union
       (paint panel (union
@@ -4152,7 +4152,7 @@
 ; Magazine file w wide, h high and d deep with the tall back to the viewer. The sides fall away from it to low
 ; * h.
 ; m paints the back, side the sides. The finger hole is at height hole, 0 for none.
-(defn shelf-file [w h d m side (low 0.32) (hole 0.055) (flat 0.12)]
+(defn shelf-file [w h d m side [low :default 0.32] [hole :default 0.055] [flat :default 0.12]]
   (union
     (paint m (if (> hole 0)
       (difference (k-block 0 w 0 h 0 0.004)
@@ -4165,7 +4165,7 @@
 ; Letter tray w wide and d deep, open to the viewer: floor, sides that rise to h at the back, a lip with two
 ; grips,
 ; and gleams where the lip catches the window.
-(defn shelf-tray [w d m (edge m-red-deep) (h 0.055) (gleam 1)]
+(defn shelf-tray [w d m [edge :default m-red-deep] [h :default 0.055] [gleam :default 1]]
   (union
     (paint m (union
       (k-block 0 w 0.005 0.008 0.004 d)
@@ -4184,11 +4184,11 @@
 ; Booklet, its middle at the origin and lying on y = 0: w wide, d deep, t thick, the fold on the left. The
 ; pages stand
 ; out a hair on the three open sides, so that they show as a pale line between the covers.
-(defn shelf-book [w d t m (pages m-paper)]
+(defn shelf-book [w d t m [pages :default m-paper]]
   (union (paint m (translate [0 (/ t 2) 0] (box :size [w t d])))
     (paint pages (translate [0.0015 (/ t 2) 0] (box :size [(- w 0.001) (* 0.56 t) (+ d 0.002)])))))
 ; Loose sheets of paper, n of them, each in the next material of mats.
-(defn shelf-loose [n w d t mats k (seed 1)]
+(defn shelf-loose [n w d t mats k [seed :default 1]]
   (for [i (range n)]
     (paint (nth mats (mod i k))
       (shelf-put (* 0.02 (- (randf [seed i 1]) 0.5)) (* t (+ i 0.5)) (* 0.02 (- (randf [seed i 2]) 0.5))
@@ -4209,7 +4209,7 @@
   (union (paint m (k-block 0.002 (- w 0.002) 0 (* 0.7 h) 0.002 (- d 0.002)))
     (paint lid (k-block 0 w (* 0.45 h) h 0 d))))
 ; Pen from a to b with a cap in mc, a body in mb and a clip.
-(defn shelf-pen [a b mb mc (r 0.0045)]
+(defn shelf-pen [a b mb mc [r :default 0.0045]]
   (let [c (+ (* 0.65 a) (* 0.35 b)) e (+ (* 0.97 b) (* 0.03 a))]
     (union (paint mb (cylinder :r r :from c :to e)) (paint mc (cylinder :r (* 1.15 r) :from a :to c))
       (paint mc (cylinder :r (* 0.7 r) :from e :to b))
@@ -4220,7 +4220,7 @@
 ; Five-petalled flower with a stalk and two leaves, h high.
 (defn shelf-art-flower [h petal]
   (scale h (union
-    (k-layer 1 m-green-leaf (union (stroke :width 0.05 [[0 -0.5] [0.03 -0.2] [0 0.1]])
+    (k-layer 1 m-green-leaf (union (stroke :width 0.05 (polyline [[0 -0.5] [0.03 -0.2] [0 0.1]]))
       (polygon [[0.02 -0.3] [0.16 -0.22] [0.3 -0.02] [0.12 -0.1]])
       (polygon [[0 -0.4] [-0.18 -0.3] [-0.27 -0.12] [-0.1 -0.22]])))
     (k-layer 2 petal (translate [0 0.22] (ring 5 (translate [0 0.15] (shelf-oval 0.17 0.24)))))
@@ -4233,7 +4233,7 @@
     (k-layer 2 ms (mirror [1 0] (union (translate [0.34 0.22] (circle :r 0.06))
                                   (translate [0.24 -0.16] (circle :r 0.05)))))
     (k-layer 2 m-brown-dark (union (shelf-oval 0.06 0.42)
-      (mirror [1 0] (stroke :width 0.02 [[0.01 0.2] [0.06 0.34] [0.13 0.4]])))))))
+      (mirror [1 0] (stroke :width 0.02 (polyline [[0.01 0.2] [0.06 0.34] [0.13 0.4]]))))))))
 ; Hedgehog on the exercise books, w wide, walking left.
 (defn shelf-art-hedgehog [w]
   (scale w (union
@@ -4244,7 +4244,7 @@
     (k-layer 2 m-black (union (translate [-0.49 -0.09] (circle :r 0.03))
                          (translate [-0.31 -0.02] (circle :r 0.02))))
     (k-layer 2 m-brown-dark (stroke :width 0.02
-                              [[-0.1 0] [-0.02 0.1] [0.04 0] [0.14 0.12] [0.2 0] [0.3 0.08]]))
+                              (polyline [[-0.1 0] [-0.02 0.1] [0.04 0] [0.14 0.12] [0.2 0] [0.3 0.08]])))
     (k-layer 1 m-skin-dark (union (for [x [-0.2 0.2]]
                                     (translate [x -0.19] (rectangle :size [0.16 0.04]))))))))
 ; Beech leaf, h high, with its ribs.
@@ -4252,20 +4252,20 @@
   (scale h (union
     (k-layer 1 m (polygon [[0 -0.36] [0.17 -0.24] [0.26 -0.02] [0.2 0.24] [0 0.5] [-0.2 0.24] [-0.26 -0.02]
                            [-0.17 -0.24]]))
-    (k-layer 2 m-yellow-pale (union (stroke :width 0.02 [[0 -0.5] [0 0.4]])
-      (for [y [-0.2 -0.04 0.12]] (mirror [1 0] (stroke :width 0.014 [[0 y] [0.17 (+ y 0.13)]]))))))))
+    (k-layer 2 m-yellow-pale (union (stroke :width 0.02 (polyline [[0 -0.5] [0 0.4]]))
+      (for [y [-0.2 -0.04 0.12]] (mirror [1 0] (stroke :width 0.014 (polyline [[0 y] [0.17 (+ y 0.13)]])))))))))
 ; Robin on a twig, for the winter reader. w wide.
 (defn shelf-art-robin [w]
   (scale w (union
     (k-layer 1 m-brown (union (polygon [[-0.1 0.3] [0.08 0.34] [0.22 0.2] [0.34 -0.06] [0.52 -0.24]
                                         [0.44 -0.28] [0.2 -0.22]
-      [-0.06 -0.26] [-0.2 -0.08] [-0.2 0.16]]) (stroke :width 0.03 [[-0.5 -0.4] [-0.1 -0.37] [0.5 -0.44]])))
+      [-0.06 -0.26] [-0.2 -0.08] [-0.2 0.16]]) (stroke :width 0.03 (polyline [[-0.5 -0.4] [-0.1 -0.37] [0.5 -0.44]]))))
     (k-layer 2 m-orange (polygon [[-0.2 0.16] [-0.06 0.2] [0.02 0.04] [-0.02 -0.16] [-0.14 -0.18]
                                   [-0.21 -0.05]]))
     (k-layer 2 m-black (union (translate [-0.06 0.21] (circle :r 0.026))
                          (polygon [[-0.2 0.2] [-0.32 0.15] [-0.19 0.13]])))
-    (k-layer 1 m-black (union (stroke :width 0.016 [[0 -0.24] [-0.02 -0.38]])
-                         (stroke :width 0.016 [[0.09 -0.24] [0.09 -0.39]])))
+    (k-layer 1 m-black (union (stroke :width 0.016 (polyline [[0 -0.24] [-0.02 -0.38]]))
+                         (stroke :width 0.016 (polyline [[0.09 -0.24] [0.09 -0.39]]))))
     (k-layer 1 m-white (union (translate [-0.36 -0.36] (shelf-oval 0.2 0.05))
                          (translate [0.32 -0.37] (shelf-oval 0.24 0.06)))))))
 ; Snowman with hat, scarf, broom and buttons, h high.
@@ -4280,7 +4280,7 @@
     (k-layer 3 m-orange (polygon [[0 0.21] [0 0.18] [-0.12 0.18]]))
     (k-layer 2 m-red (union (translate [0 0.11] (k-round 0.22 0.045 0.02))
                        (polygon [[0.05 0.1] [0.11 0.1] [0.14 -0.06] [0.07 -0.05]])))
-    (k-layer 1 m-brown (stroke :width 0.022 [[0.3 -0.48] [0.22 0.2]]))
+    (k-layer 1 m-brown (stroke :width 0.022 (polyline [[0.3 -0.48] [0.22 0.2]])))
     (k-layer 2 m-yellow-deep (polygon [[0.18 0.18] [0.27 0.16] [0.31 0.36] [0.13 0.4]])))))
 ; Apple with a leaf, h high.
 (defn shelf-art-apple [h m]
@@ -4288,7 +4288,7 @@
     (k-layer 1 m (polygon [[0 0.24] [0.16 0.3] [0.34 0.22] [0.4 0] [0.3 -0.28] [0.12 -0.42] [0 -0.38]
                            [-0.12 -0.42] [-0.3 -0.28] [-0.4 0]
       [-0.34 0.22] [-0.16 0.3]]))
-    (k-layer 2 m-brown (stroke :width 0.05 [[0 0.22] [0.03 0.45]]))
+    (k-layer 2 m-brown (stroke :width 0.05 (polyline [[0 0.22] [0.03 0.45]])))
     (k-layer 2 m-green-leaf (polygon [[0.04 0.34] [0.18 0.5] [0.34 0.46] [0.2 0.34]]))
     (k-layer 2 m-white (translate [-0.22 0.08] (rotate -0.3 (shelf-oval 0.08 0.18)))))))
 ; Ball with a stripe and a star, r in radius.
@@ -4296,7 +4296,7 @@
   (scale r (union (k-layer 1 m (circle :r 1))
     (k-layer 2 m-white (intersection (circle :r 1) (rotate 0.5 (rectangle :size [2.2 0.5]))))
     (k-layer 3 m-yellow (polygon (for [i (range 10)]
-                                   (let [q (if (mod i 2) 0.16 0.42)]
+                                   (let [q (if (= (mod i 2) 1) 0.16 0.42)]
                                      [(* q (sin (* i (/ pi 5)))) (* q (cos (* i (/ pi 5))))])))))))
 ; Pencil, len long, lying along x with its point to the right.
 (defn shelf-art-pencil [len m]
@@ -4317,7 +4317,7 @@
     (k-layer 2 m-white (translate [-0.33 0.05] (circle :r 0.05)))
     (k-layer 3 m-black (translate [-0.34 0.05] (circle :r 0.024))))))
 ; Lined page with writing on the lines: w by h, n lines.
-(defn shelf-art-lined [w h n (seed 3)]
+(defn shelf-art-lined [w h n [seed :default 3]]
   (union (k-sheet w h m-paper)
     (k-layer 1 m-sky (translate [0 (* 0.4 h -1)]
                        (array :count n :axis [0 (/ (* 0.8 h) n)] (rectangle :size [(* 0.9 w) 0.001]))))
@@ -4343,7 +4343,7 @@
     (k-layer 3 m-ash (translate [(* -0.04 w) (* -0.18 h)] (k-scribble (* 0.55 w) 3 (* 0.045 h))))
     (k-layer 1 m-yellow (translate [(* 0.36 w) (* -0.42 h)] (circle :r (* 0.05 w))))))
 ; Dark green nature book: a wood in the shade, with ferns, light spots between the trunks and a label.
-(defn shelf-art-forest [w h (seed 1)]
+(defn shelf-art-forest [w h [seed :default 1]]
   (union (k-sheet w h m-board-dark)
     (k-layer 1 m-brown-dark (union (for [i (range 4)]
       (translate [(* w (- (* 0.24 i) 0.36)) (* 0.08 h)]
@@ -4528,7 +4528,7 @@
 (defn shelf-cyan-booklets []
   (union
     (for [i (range 8)] (shelf-put (* 0.0012 i) (* 0.0056 i) (* 0.0018 (- 8 i)) (* 0.012 (- i 4))
-      (shelf-book 0.145 0.2 0.0058 (if (mod i 3) m-sky m-aqua))))
+      (shelf-book 0.145 0.2 0.0058 (if (> (mod i 3) 0) m-sky m-aqua))))
     (shelf-lay 0.01 0.0447 0 0.05 (union (k-layer 0 m-teal (rectangle :size [0.146 0.2]))
       (k-layer 1 m-white (translate [0 0.05] (k-round 0.1 0.04 0.005)))
       (k-layer 2 m-blue (translate [0 0.05] (k-text 4 [u-h l-e l-f l-t] 0.02)))
@@ -4542,7 +4542,7 @@
     (shelf-lay 0 0.0245 0 0.04 (union (k-layer 0 m-blue-deep (rectangle :size [0.14 0.2]))
       (k-layer 1 m-aqua (translate [0 0.055] (k-round 0.09 0.034 0.004)))
       (k-layer 2 m-navy (translate [0 0.055] (k-scribble 0.07 2 0.012)))
-      (k-layer 1 m-blue (stroke :width 0.005 [[-0.05 -0.07] [-0.02 -0.02] [0.02 -0.06] [0.05 -0.01]]))))))
+      (k-layer 1 m-blue (stroke :width 0.005 (polyline [[-0.05 -0.07] [-0.02 -0.02] [0.02 -0.06] [0.05 -0.01]])))))))
 ; Folders with pastel covers in green and rose, lying open to the right with their white sheets coming out.
 (defn shelf-pastel-folders []
   (union
@@ -4769,31 +4769,23 @@
 ; magenta one.
 (defn shelf-ropes []
   (union
-    (shelf-cord 0.0062 m-yellow (path :tolerance 0.003 [-0.14 0.066 0.1]
-                                  (bezier [-0.16 0.08 0.15] [-0.08 0.09 0.14] [-0.03 0.075 0.1])
-      (bezier [0.03 0.06 0.05] [0.09 0.02 0.01] [0.13 0.008 0])
-      (bezier [0.16 0.007 -0.02] [0.12 0.007 -0.04] [0.07 0.007 -0.025])))
-    (shelf-cord 0.0062 m-yellow (path :tolerance 0.003 [-0.14 0.066 0.1]
-                                  (bezier [-0.13 0.05 0.06] [-0.07 0.07 0.07] [-0.01 0.063 0.07])
-      (bezier [0.03 0.05 0.03] [0.05 0.02 0] [0.1 0.018 -0.012])
-      (bezier [0.14 0.018 -0.02] [0.15 0.01 0.02] [0.11 0.008 0.03])))
-    (shelf-cord 0.0062 m-yellow-deep (path :tolerance 0.003 [0.0 0.068 0.13]
-                                       (bezier [0.06 0.07 0.12] [0.08 0.04 0.07] [0.11 0.02 0.05])
-      (bezier [0.14 0.007 0.03] [0.15 0.007 0.04] [0.12 0.007 0.07])
-      (bezier [0.08 0.007 0.1] [0.05 0.007 0.02] [0.03 0.007 -0.02])))
-    (shelf-cord 0.0062 m-yellow (path :tolerance 0.003 [0.07 0.007 -0.025]
-                                  (bezier [0.05 0.007 -0.03] [0.04 0.007 0] [0.08 0.007 0.01])))
-    (shelf-cord 0.0058 m-blue (path :tolerance 0.003 [-0.06 0.075 0.14]
-                                (bezier [-0.03 0.09 0.1] [-0.02 0.05 0.02] [0.01 0.045 -0.01])
-      (bezier [0.05 0.035 -0.045] [0.04 0.005 -0.05] [0.015 0.008 -0.04])
-      (bezier [0 0.012 -0.03] [0.02 0.035 -0.03] [-0.03 0.04 0.02])))
-    (shelf-cord 0.0058 m-sky (path :tolerance 0.003 [-0.03 0.04 0.02]
-                               (bezier [-0.06 0.045 0.05] [-0.05 0.07 0.1] [-0.09 0.07 0.13])))
-    (shelf-cord 0.0052 m-magenta (path :tolerance 0.003 [-0.13 0.062 0.07]
-                                   (bezier [-0.1 0.075 0.05] [-0.06 0.06 0.02] [-0.02 0.042 -0.01])
-      (bezier [0 0.03 -0.03] [-0.02 0.02 -0.03] [-0.04 0.024 -0.02])))
-    (shelf-cord 0.0052 m-magenta (path :tolerance 0.003 [-0.1 0.06 0.05]
-                                   (bezier [-0.07 0.05 0.04] [-0.09 0.02 0.01] [-0.075 0.012 0])))
+    (shelf-cord 0.0062 m-yellow (join :tolerance 0.003 (bezier [-0.14 0.066 0.1] [-0.16 0.08 0.15] [-0.08 0.09 0.14] [-0.03 0.075 0.1])
+      (bezier [-0.03 0.075 0.1] [0.03 0.06 0.05] [0.09 0.02 0.01] [0.13 0.008 0])
+      (bezier [0.13 0.008 0] [0.16 0.007 -0.02] [0.12 0.007 -0.04] [0.07 0.007 -0.025])))
+    (shelf-cord 0.0062 m-yellow (join :tolerance 0.003 (bezier [-0.14 0.066 0.1] [-0.13 0.05 0.06] [-0.07 0.07 0.07] [-0.01 0.063 0.07])
+      (bezier [-0.01 0.063 0.07] [0.03 0.05 0.03] [0.05 0.02 0] [0.1 0.018 -0.012])
+      (bezier [0.1 0.018 -0.012] [0.14 0.018 -0.02] [0.15 0.01 0.02] [0.11 0.008 0.03])))
+    (shelf-cord 0.0062 m-yellow-deep (join :tolerance 0.003 (bezier [0.0 0.068 0.13] [0.06 0.07 0.12] [0.08 0.04 0.07] [0.11 0.02 0.05])
+      (bezier [0.11 0.02 0.05] [0.14 0.007 0.03] [0.15 0.007 0.04] [0.12 0.007 0.07])
+      (bezier [0.12 0.007 0.07] [0.08 0.007 0.1] [0.05 0.007 0.02] [0.03 0.007 -0.02])))
+    (shelf-cord 0.0062 m-yellow (bezier :tolerance 0.003 [0.07 0.007 -0.025] [0.05 0.007 -0.03] [0.04 0.007 0] [0.08 0.007 0.01]))
+    (shelf-cord 0.0058 m-blue (join :tolerance 0.003 (bezier [-0.06 0.075 0.14] [-0.03 0.09 0.1] [-0.02 0.05 0.02] [0.01 0.045 -0.01])
+      (bezier [0.01 0.045 -0.01] [0.05 0.035 -0.045] [0.04 0.005 -0.05] [0.015 0.008 -0.04])
+      (bezier [0.015 0.008 -0.04] [0 0.012 -0.03] [0.02 0.035 -0.03] [-0.03 0.04 0.02])))
+    (shelf-cord 0.0058 m-sky (bezier :tolerance 0.003 [-0.03 0.04 0.02] [-0.06 0.045 0.05] [-0.05 0.07 0.1] [-0.09 0.07 0.13]))
+    (shelf-cord 0.0052 m-magenta (join :tolerance 0.003 (bezier [-0.13 0.062 0.07] [-0.1 0.075 0.05] [-0.06 0.06 0.02] [-0.02 0.042 -0.01])
+      (bezier [-0.02 0.042 -0.01] [0 0.03 -0.03] [-0.02 0.02 -0.03] [-0.04 0.024 -0.02])))
+    (shelf-cord 0.0052 m-magenta (bezier :tolerance 0.003 [-0.1 0.06 0.05] [-0.07 0.05 0.04] [-0.09 0.02 0.01] [-0.075 0.012 0]))
     ; knots near the ends, each with a frayed tassel
     (for [[x y z m] [[0.072 0.009 -0.026 m-yellow-deep] [-0.075 0.014 0 m-magenta] [0.016 0.01 -0.04 m-blue]]]
       (translate [x y z] (paint m
@@ -5036,12 +5028,12 @@
       (k-layer 1 m-red (polygon [[-0.04 0.03] [-0.03 0.06] [-0.015 0.04] [0.015 0.04] [0.03 0.06] [0.04 0.03]
                                  [0.034 -0.02] [0 -0.045] [-0.034 -0.02]]))
       (k-layer 2 m-black (mirror [1 0] (translate [0.016 0.01] (circle :r 0.006))))
-      (k-layer 2 m-red-deep (stroke :width 0.004 [[-0.012 -0.02] [0 -0.026] [0.012 -0.02]])))))
+      (k-layer 2 m-red-deep (stroke :width 0.004 (polyline [[-0.012 -0.02] [0 -0.026] [0.012 -0.02]]))))))
     (paint m-white (union (k-block 0.05 0.2 0.009 0.018 0.03 0.22)
                      (cylinder :r 0.0012 :from [0.21 0.05 0.02] :to [0.21 0.05 0.06])
       (translate [0.2 0.03 0.1] (extrude 0.14
-                                  (stroke :width 0.002 [[-0.03 -0.012] [0 -0.01] [0.02 0.002]
-                                                        [0.028 0.02]])))))))
+                                  (stroke :width 0.002 (polyline [[-0.03 -0.012] [0 -0.01] [0.02 0.002]
+                                                        [0.028 0.02]]))))))))
 ; Blue file with a white booklet; olive trays with brown folders that show between them.
 (defn shelf-high-2b []
   (union
@@ -5193,7 +5185,7 @@
   (union
     (for [i (range 5)] (shelf-put (+ 0.15 (* 0.006 (mod i 2))) (* 0.013 i)
                          0.17 (- (* 0.05 (mod (* 2 i) 3)) 0.04)
-      (union (shelf-book 0.23 0.27 0.0128 (if (mod i 2) m-green-deep m-green-leaf))
+      (union (shelf-book 0.23 0.27 0.0128 (if (= (mod i 2) 1) m-green-deep m-green-leaf))
         (paint m-black (k-block 0.095 0.101 -0.0005 0.0135 -0.1365 0.1365)))))
     (translate [0.22 0.07 0.08] (rotate [0 0 0.5]
                                   (shelf-pen [-0.08 0 0] [0.08 0 0] shelf-m-green m-white :r 0.005)))
@@ -5370,14 +5362,14 @@
 ; Magazine file of plywood, marked F. Its sides sweep down in a double curve, and its back is jointed to them.
 (defn shelf-f-file []
   (let [w 0.078 d 0.23 h 0.3
-      side (path :tolerance 0.002 [0 0] (line [0 h] [0.045 h])
-             (bezier [0.1 (* 0.98 h)] [0.1 (* 0.62 h)] [0.16 (* 0.52 h)])
-        (bezier [0.19 (* 0.46 h)] [0.2 (* 0.4 h)] [d (* 0.4 h)]) (line [d 0]))]
+      side (join :tolerance 0.002 (polyline [[0 0] [0 h]])
+             (bezier [0.045 h] [0.1 (* 0.98 h)] [0.1 (* 0.62 h)] [0.16 (* 0.52 h)])
+        (bezier [0.16 (* 0.52 h)] [0.19 (* 0.46 h)] [0.2 (* 0.4 h)] [d (* 0.4 h)]) (polyline [[d (* 0.4 h)] [d 0]]))]
     (union
       (paint shelf-m-ply (difference (k-block 0 w 0 h 0 0.006)
                            (cylinder :r 0.011 :from [(/ w 2) 0.075 -0.01] :to [(/ w 2) 0.075 0.02])))
       (paint shelf-m-ply (for [x [0.003 (- w 0.003)]]
-                           (translate [x 0 0] (extrude 0.006 :axis [1 0 0] (polygon side)))))
+                           (translate [x 0 0] (extrude 0.006 :axis [1 0 0] (fill side)))))
       (paint m-tan (union (k-block 0.004 (- w 0.004) 0.004 0.01 0.004 d)
                      (k-block 0.004 (- w 0.004) 0 (* 0.39 h) (- d 0.006) (- d 0.001))))
       (paint m-brown (translate [0.006 0 -0.0005]
@@ -5389,7 +5381,7 @@
         (k-layer 1 m-black (union (translate [0 0.04] (k-text 1 [u-f] 0.034 :pen 0.17))
                              (translate [0 -0.02] (circle :r 0.0025))
           (translate [0 -0.055] (stroke :width 0.003
-                                  [[-0.012 -0.003] [-0.004 0.003] [0.004 -0.003] [0.012 0.003]]))))))
+                                  (polyline [[-0.012 -0.003] [-0.004 0.003] [0.004 -0.003] [0.012 0.003]])))))))
       ; reading sheets, the first one turquoise, and readers behind them
       (shelf-side 0.018 0.16 0.13 (shelf-art-syllables 0.2 0.29))
       (shelf-upright 0.018 0.03 [[0.01 0.305 0.2 m-aqua] [0.012 0.29 0.19 m-white]
@@ -5420,7 +5412,7 @@
                            (translate [0.004 -0.035] (circle :r 0.005))))
       (k-layer 0 m-pink (union (translate [-0.02 0.028] (circle :r 0.013))
                           (translate [0 0.045] (circle :r 0.008))))
-      (k-layer 0 m-red-deep (stroke :width 0.004 [[-0.03 -0.05] [0 -0.058] [0.03 -0.05]]))))
+      (k-layer 0 m-red-deep (stroke :width 0.004 (polyline [[-0.03 -0.05] [0 -0.058] [0.03 -0.05]])))))
     (paint m-red (union (cylinder :r 0.003 :from [0.03 0.13 0.01] :to [0.022 0.155 0.004])
                    (translate [0.022 0.156 0.004] (sphere :r 0.006))
       (cylinder :r 0.003 :from [0.09 0.13 0.01] :to [0.098 0.155 0.004])
@@ -5548,7 +5540,7 @@
         (translate [x 0.06 z] (rotate [0 0 tilt] (paint m (k-block -0.035 0.035 0 0.075 0 0.003)))))))
     (translate [1.04 0 0.2] (union (for [i (range 4)]
                                      (translate [(* 0.004 (mod i 2)) (+ 0.012 (* 0.022 i)) 0.05]
-      (paint (if (mod i 2) m-tan m-ivory) (box :size [0.12 0.021 0.13]))))))))
+      (paint (if (= (mod i 2) 1) m-tan m-ivory) (box :size [0.12 0.021 0.13]))))))))
 ; The small unit with its six compartments. It faces the room, so local x is the world's x.
 (defn shelf-small-unit []
   (let [w 1.127 h 0.867]
@@ -5626,12 +5618,12 @@
 ; A chair faces -z and stands on y = 0 over the origin: x across, z towards its back.
 ; The shell bent from the front lip of the seat over the hollow and up to the top of the back.
 (defn desk-chair-sheet []
-  (sweep (path :tolerance 0.004 [0 0.32 -0.235] (bezier [0 0.358 -0.21] [0 0.352 -0.1])
-    (bezier [0 0.332 0.01] [0 0.328 0.06])
-      (bezier [0 0.33 0.15] [0 0.385 0.17] [0 0.445 0.165]) (bezier [0 0.52 0.13] [0 0.6 0.108]
+  (sweep (join :tolerance 0.004 (bezier [0 0.32 -0.235] [0 0.358 -0.21] [0 0.352 -0.1])
+    (bezier [0 0.352 -0.1] [0 0.332 0.01] [0 0.328 0.06])
+      (bezier [0 0.328 0.06] [0 0.33 0.15] [0 0.385 0.17] [0 0.445 0.165]) (bezier [0 0.445 0.165] [0 0.52 0.13] [0 0.6 0.108]
         [0 0.718 0.198]))
-    (stroke :width 0.015 [[-0.205 0.037] [-0.155 0.017] [-0.1 0.005] [0 0] [0.1 0.005] [0.155 0.017]
-      [0.205 0.037]])))
+    (stroke :width 0.015 (polyline [[-0.205 0.037] [-0.155 0.017] [-0.1 0.005] [0 0] [0.1 0.005] [0.155 0.017]
+      [0.205 0.037]]))))
 ; Its outline from the front: the back with round shoulders, a waist, and the full seat below, with
 ; the grip hole and the low slot where the back meets the seat.
 (defn desk-chair-front []
@@ -5662,8 +5654,8 @@
 (defn desk-chair-side []
   (union
     (paint desk-tube (union
-      (sweep (path :tolerance 0.005 [0.12 0.322 -0.09] (line [0.14 0.312 0.01]) (line [0.19 0.12 0.235])
-        (bezier [0.198 0.025 0.33] [0.2 0.016 0.19]) (line [0.2 0.016 -0.17])) (circle :r 0.0115))
+      (sweep (join :tolerance 0.005 (polyline [[0.12 0.322 -0.09] [0.14 0.312 0.01]])
+        (bezier [0.19 0.12 0.235] [0.198 0.025 0.33] [0.2 0.016 0.19]) (polyline [[0.2 0.016 0.19] [0.2 0.016 -0.17]])) (circle :r 0.0115))
       (translate [0.125 0.325 -0.02] (box :size [0.03 0.016 0.05]))))
     (paint m-rubber (union (cylinder :r 0.017 :from [0.2 0.017 -0.195] :to [0.2 0.017 -0.105])
       (capsule :r 0.0155 :from [0.199 0.017 0.17] :to [0.197 0.045 0.243])))))
@@ -5701,13 +5693,13 @@
 ; Flat hook for a bag under the end rail, bent up at its foot.
 (defn desk-hook [m]
   (paint m (translate [0.312 0 0.035] (extrude 0.016 :axis [1 0 0]
-    (stroke :width 0.005 [[0 0.55] [0 0.475] [0.006 0.466] [0.018 0.464] [0.028 0.472]])))))
+    (stroke :width 0.005 (polyline [[0 0.55] [0 0.475] [0.006 0.466] [0.018 0.464] [0.028 0.472]]))))))
 ; Wire basket that hangs under the board: n bent wires from front to back on three long ones.
-(defn desk-basket [m (n 10)]
+(defn desk-basket [m [n :default 10]]
   (paint m (union
     (translate [-0.22 0 0] (array :count n :axis [(/ 0.44 (- n 1)) 0 0]
-      (extrude 0.0035 :axis [1 0 0] (stroke :width 0.0035 [[-0.2 0.567] [-0.19 0.522] [0.12 0.5]
-        [0.16 0.567]]))))
+      (extrude 0.0035 :axis [1 0 0] (stroke :width 0.0035 (polyline [[-0.2 0.567] [-0.19 0.522] [0.12 0.5]
+        [0.16 0.567]])))))
     (for [[y z] [[0.522 -0.19] [0.51 -0.035] [0.5 0.12] [0.545 -0.195]]]
       (translate [0 y z] (box :size [0.45 0.004 0.004]))))))
 ; The steel table with frame colour m and board mb. The cross bar joins the legs.
@@ -5725,7 +5717,7 @@
 ; Everything on a mat is drawn in centimetres, on level n of the pile and painted m; +y points to the child.
 ; Filled outlines, bands w wide, discs of radius r, and bars given as x y width height.
 (defn desk-fill [n m ps] (k-layer n m (scale 0.01 (for [p ps] (polygon p)))))
-(defn desk-line [n m w ps] (k-layer n m (scale 0.01 (for [p ps] (stroke :width w p)))))
+(defn desk-line [n m w ps] (k-layer n m (scale 0.01 (for [p ps] (stroke :width w (polyline p))))))
 (defn desk-dot [n m r ps] (k-layer n m (scale 0.01 (for [p ps] (translate p (circle :r r))))))
 (defn desk-bar [n m bs] (k-layer n m
   (scale 0.01 (for [[x y w h] bs] (translate [x y] (rectangle :size [w h]))))))
@@ -5733,7 +5725,7 @@
 (defn desk-put [x y deg s] (translate [(* 0.01 x) (* 0.01 y) 0] (rotate [0 0 (* deg (/ pi 180))] s)))
 ; A sheet of paper, and a ruling of upright lines at xs and of level rows from y down, a step apart.
 (defn desk-page [n m w h] (k-layer n m (rectangle :size [(* 0.01 w) (* 0.01 h)])))
-(defn desk-rule [n m w h xs y rows step (pen 0.06)]
+(defn desk-rule [n m w h xs y rows step [pen :default 0.06]]
   (k-layer n m (scale 0.01 (union
     (for [x xs] (translate [x 0] (rectangle :size [pen h])))
     (translate [0 y] (array :count rows :axis [0 (- step)] (rectangle :size [w pen])))))))
@@ -5741,12 +5733,12 @@
 (defn desk-word [n m x y h count letters]
   (k-layer n m (scale 0.01 (translate [x y] (k-text count letters h)))))
 ; Handwriting: rows of joined up strokes w long and h high, a step apart, different for every seed.
-(defn desk-hand [n m w h rows step seed (pen 0.1)]
+(defn desk-hand [n m w h rows step seed [pen :default 0.1]]
   (k-layer n m (scale 0.01 (for [r (range rows)]
     (let [k (+ 7 (randn 0 3 [seed r]))]
-      (stroke :width pen (for [i (range k)]
+      (stroke :width pen (polyline (for [i (range k)]
         [(- (* i (/ w 10)) (/ w 2)) (+ (* step (- (/ (- rows 1) 2) r))
-          (* h (- (randf [seed r i]) 0.5)))])))))))
+          (* h (- (randf [seed r i]) 0.5)))]))))))))
 ; Clear mat w by h: a sheet of plastic with a welded seam all around.
 (defn desk-mat [m seam w h]
   (union (k-layer 0 seam (k-round (* 0.01 w) (* 0.01 h) 0.012))
@@ -5807,8 +5799,8 @@
 ; A loose sheet of paper, sagging a little over the wires.
 (defn desk-loose [x y z deg m]
   (translate [x y z] (rotate [0 (* deg (/ pi 180)) 0]
-    (paint m (extrude 0.21 (stroke :width 0.0022 [[-0.145 0.006] [-0.07 0] [0.02 0.001] [0.09 0.007]
-      [0.145 0.005]]))))))
+    (paint m (extrude 0.21 (stroke :width 0.0022 (polyline [[-0.145 0.006] [-0.07 0] [0.02 0.001] [0.09 0.007]
+      [0.145 0.005]])))))))
 
 ; grain of the wood
 ; Darker bands in the beech, which run along the board: each of the near desks has its own.
@@ -6810,7 +6802,7 @@
     (desk-book 0.02 0.512 -0.05 2 0.21 0.29 0.008 m-blue)
     (desk-book 0.0 0.52 -0.06 -5 0.17 0.24 0.006 m-green-leaf)
     (paint m-magenta (translate [-0.14 0.53 -0.03] (offset 0.014 (box :size [0.07 0.014 0.13]))))
-    (paint m-white (sweep [[-0.12 0.546 -0.1] [-0.08 0.54 -0.14] [-0.03 0.532 -0.12] [-0.05 0.532 -0.07]]
+    (paint m-white (sweep (polyline [[-0.12 0.546 -0.1] [-0.08 0.54 -0.14] [-0.03 0.532 -0.12] [-0.05 0.532 -0.07]])
       (circle :r 0.003)))))
 (defn desk-b []
   (union
@@ -6868,9 +6860,9 @@
       (desk-c-goods)))
     (desk-set -3.732 4.275 2 (desk-chair m-green))
     ; the cord of a pair of headphones, which hangs out of the basket beside the left leg
-    (paint m-white (sweep (path :tolerance 0.004 [-3.915 0.52 4.02] (bezier [-3.93 0.44 4] [-3.9 0.38 4]
+    (paint m-white (sweep (join :tolerance 0.004 (bezier [-3.915 0.52 4.02] [-3.93 0.44 4] [-3.9 0.38 4]
       [-3.885 0.29 4])
-      (bezier [-3.87 0.2 4] [-3.8 0.16 4] [-3.78 0.3 4.02]) (line [-3.77 0.52 4.02])) (circle :r 0.0028)))))
+      (bezier [-3.885 0.29 4] [-3.87 0.2 4] [-3.8 0.16 4] [-3.78 0.3 4.02]) (polyline [[-3.78 0.3 4.02] [-3.77 0.52 4.02]])) (circle :r 0.0028)))))
 
 ; third row left, right desk
 ; A page about water on green paper, with a heading, two drawings and a table of answers.
@@ -6937,7 +6929,7 @@
       (desk-e-goods)))
     (desk-set -2.963 4.396 5 (desk-chair desk-yellow))
     ; a white tape with a loop, tied to the side of the chair
-    (paint m-white (sweep [[-2.812 0.4 4.52] [-2.795 0.37 4.55] [-2.782 0.335 4.555] [-2.768 0.342 4.55]]
+    (paint m-white (sweep (polyline [[-2.812 0.4 4.52] [-2.795 0.37 4.55] [-2.782 0.335 4.555] [-2.768 0.342 4.55]])
       (rectangle :size [0.007 0.004])))))
 
 ; group of four by the shelves
@@ -7235,13 +7227,13 @@
 (defn bag-print [e core at tilt p]
   (intersection (offset e core) (translate at (rotate [tilt 0 0] (extrude 0.16 p)))))
 ; Flat webbing w wide and t thick along a path. It starts out level across.
-(defn bag-web [w t points] (sweep points (rectangle :size [w t])))
+(defn bag-web [w t points] (sweep (polyline points) (rectangle :size [w t])))
 ; Cord of radius r along a path.
-(defn bag-cord [r points] (sweep points (circle :r r)))
+(defn bag-cord [r points] (sweep (polyline points) (circle :r r)))
 ; Zip along a flat line of n straight pieces, front at -z: the tape, the track, and a row of teeth on each piece.
 (defn bag-zip [n mt points]
-  (union (paint mt (extrude 0.003 (stroke :width 0.016 points)))
-    (paint m-slate (translate [0 0 -0.002] (extrude 0.003 (stroke :width 0.0045 points))))
+  (union (paint mt (extrude 0.003 (stroke :width 0.016 (polyline points))))
+    (paint m-slate (translate [0 0 -0.002] (extrude 0.003 (stroke :width 0.0045 (polyline points)))))
     (paint m-black (translate [0 0 -0.003] (extrude 0.0025
       (for [i (range n)]
         (let [a (nth points i) d (- (nth points (+ i 1)) a) l (length d)]
@@ -7273,7 +7265,7 @@
     (extrude 0.011 (difference (translate [0 -0.008] (k-round w 0.032 0.005))
       (for [s [-1 1]] (translate [(* s 0.5 w) -0.006] (rectangle :size [(* 0.3 w) 0.014])))))
     (extrude 0.008 (for [s [-1 1]]
-      (stroke :width 0.005 [[(* s 0.3 w) 0.012] [(* s 0.44 w) -0.004] [(* s 0.34 w) -0.012]])))
+      (stroke :width 0.005 (polyline [[(* s 0.3 w) 0.012] [(* s 0.44 w) -0.004] [(* s 0.34 w) -0.012]]))))
     (translate [0 0.017 0] (extrude 0.007
       (difference (k-round w 0.02 0.004) (translate [0 0.003] (rectangle :size [(* 0.7 w) 0.005]))))))))
 ; Reflective tape w by h with a net of diamonds stitched on, n of them.
@@ -7291,7 +7283,7 @@
 (defn bag-hook []
   (paint m-steel (union (translate [0 -0.004 0] (cylinder :r 0.003 :h 0.008))
     (extrude 0.003 (stroke :width 0.003
-      [[0 -0.008] [-0.006 -0.014] [-0.006 -0.026] [0 -0.032] [0.006 -0.026] [0.005 -0.016]])))))
+      (polyline [[0 -0.008] [-0.006 -0.014] [-0.006 -0.026] [0 -0.032] [0.006 -0.026] [0.005 -0.016]]))))))
 ; Drinking bottle of radius r and height h with a ribbed cap and a spout, standing on y = 0.
 (defn bag-bottle [r h m mc]
   (union
@@ -7332,8 +7324,8 @@
   (let [q (if (= (mod i 2) 0) r (* 0.42 r)) a (+ (/ pi 2) (* i (/ pi 5)))] [(* q (cos a)) (* q (sin a))]))))
 ; Curl PROFILE: a spiral line of width w that winds in from radius r at the left, n eighths of a turn, dir 1 or -1.
 (defn bag-curl [r w n dir]
-  (stroke :width w (for [i (range (+ n 1))]
-    (let [q (* r (- 1 (* 0.085 i))) a (- pi (* i dir (/ pi 4)))] [(* q (cos a)) (* q (sin a))]))))
+  (stroke :width w (polyline (for [i (range (+ n 1))]
+    (let [q (* r (- 1 (* 0.085 i))) a (- pi (* i dir (/ pi 4)))] [(* q (cos a)) (* q (sin a))])))))
 ; Padded strap on side s of a back whose face is z: from the yoke at height y down to a ladder buckle, m on a
 ; binding mb, with a reflector mt, a chest loop, and webbing to the bottom corner x1 out.
 (defn bag-strap [s y z x1 m mb mt]
@@ -7366,19 +7358,19 @@
   (union
     (for [[a b c d w] [[-0.1 0.104 0.03 0.12 3] [-0.104 0.066 0.1 0.09 3.4] [-0.092 0.028 0.104 0.046 3]
       [-0.06 -0.012 0 -0.006 3.2] [-0.1 -0.1 -0.03 -0.086 3.4] [0.06 -0.13 0.118 -0.116 3]]]
-      (stroke :width (* w 0.0012) [[a b] [(+ (* 0.6 a) (* 0.4 c)) (+ (* 0.6 b) (* 0.4 d) 0.006)] [c d]]))
+      (stroke :width (* w 0.0012) (polyline [[a b] [(+ (* 0.6 a) (* 0.4 c)) (+ (* 0.6 b) (* 0.4 d) 0.006)] [c d]])))
     (for [[a b c d w] [[-0.07 0.12 -0.086 0 3.2] [-0.03 0.134 -0.036 -0.03 3.6] [0.012 0.136 0.004 0.02 3]
       [0.056 0.13 0.05 0.024 3.4] [0.094 0.12 0.1 -0.02 3] [-0.08 -0.07 -0.076 -0.14 3]
       [-0.044 -0.08 -0.04 -0.15 3.4] [0.092 -0.08 0.084 -0.15 3]]]
-      (stroke :width (* w 0.0012) [[a b] [(+ (* 0.5 (+ a c)) 0.008) (* 0.5 (+ b d))] [c d]]))))
+      (stroke :width (* w 0.0012) (polyline [[a b] [(+ (* 0.5 (+ a c)) 0.008) (* 0.5 (+ b d))] [c d]])))))
 ; The ball: white leather, black patches at the rim and the middle, red seams.
 (defn bag-ball-patches []
   (union (rotate 0.3 (ring 5 (polygon [[0.036 -0.015] [0.046 -0.009] [0.046 0.009] [0.036 0.015]
     [0.028 0]])))
     (polygon (for [i (range 5)] [(* 0.014 (cos (* i (/ tau 5)))) (* 0.014 (sin (* i (/ tau 5))))]))))
 (defn bag-ball-seams []
-  (union (rotate 0.63 (ring 5 (stroke :width 0.0014 [[0.014 0] [0.024 0] [0.033 0.012]])))
-    (rotate 0.63 (ring 5 (stroke :width 0.0014 [[0.024 0] [0.033 -0.012]])))))
+  (union (rotate 0.63 (ring 5 (stroke :width 0.0014 (polyline [[0.014 0] [0.024 0] [0.033 0.012]]))))
+    (rotate 0.63 (ring 5 (stroke :width 0.0014 (polyline [[0.024 0] [0.033 -0.012]]))))))
 ; The boot seen from below: sole with a narrow waist, eleven studs, a red mark; blue upper, white sock and the leg.
 (defn bag-ball-sole [g]
   (offset (+ g 0.003) (polygon [[-0.056 0.008] [-0.05 0.02] [-0.034 0.024] [-0.016 0.016] [0.004 0.016]
@@ -7419,8 +7411,8 @@
       [-0.038 0.382] [-0.084 0.354] [-0.12 0.308] [-0.134 0.25] [-0.132 0.232]]))))
     (paint m-charcoal (translate [(* s 0.133) 0 0]
       (extrude 0.003 :axis [1 0 0] (stroke :width 0.0016
-      [[0.1 0.3] [0.096 0.342] [0.066 0.368] [0.02 0.38] [-0.034 0.37] [-0.076 0.344] [-0.11 0.302]
-      [-0.122 0.25]]))))
+      (polyline [[0.1 0.3] [0.096 0.342] [0.066 0.368] [0.02 0.38] [-0.034 0.37] [-0.076 0.344] [-0.11 0.302]
+      [-0.122 0.25]])))))
     (paint m-steel (translate [(* s 0.137) 0.31 0.11]
       (cylinder :r 0.014 :from [(* s -0.006) 0 0] :to [(* s 0.002) 0 0])))
     (paint m-white (translate [(* s 0.139) 0.31 0.11] (extrude 0.004 :axis [1 0 0] (circle :r 0.012))))
@@ -7432,10 +7424,10 @@
 (defn bag-ball-zip []
   (let [line [[0.12 0.288] [0.04 0.262] [-0.06 0.236] [-0.14 0.206]]]
     (union
-      (paint m-black (bag-gusset 0.276 0.004 (stroke :width 0.022 line)))
-      (paint bag-tape (bag-gusset 0.288 0.003 (stroke :width 0.005 (for [[z y] line] [z (- y 0.018)]))))
+      (paint m-black (bag-gusset 0.276 0.004 (stroke :width 0.022 (polyline line))))
+      (paint bag-tape (bag-gusset 0.288 0.003 (stroke :width 0.005 (polyline (for [[z y] line] [z (- y 0.018)])))))
       (paint m-ash (for [s [-1 1]] (translate [(* s 0.14) 0 0]
-        (extrude 0.003 :axis [1 0 0] (stroke :width 0.004 (for [[z y] line] [z (- y 0.004)]))))))
+        (extrude 0.003 :axis [1 0 0] (stroke :width 0.004 (polyline (for [[z y] line] [z (- y 0.004)])))))))
       (paint m-charcoal (translate [-0.127 0.212 -0.146]
         (array :count 40 :axis [0.0065 0 0] (box :size [0.002 0.008 0.004]))))
       (for [[x y z] [[-0.142 0.28 0.108] [0.142 0.2 -0.13]]]
@@ -7469,10 +7461,10 @@
       (union (for [i (range 9) t [-1 1]]
         (translate [(- (* i 0.018) 0.072) 0] (rotate (* t 0.7) (rectangle :size [0.002 0.2])))))))))
     (paint bag-tape (translate [(* s 0.006) 0.11 0]
-      (extrude 0.008 :axis [1 0 0] (stroke :width 0.01 [[0.074 0.014] [0 0.004] [-0.078 -0.01]]))))
+      (extrude 0.008 :axis [1 0 0] (stroke :width 0.01 (polyline [[0.074 0.014] [0 0.004] [-0.078 -0.01]])))))
     (paint bag-tape (translate [0 0 0]
       (extrude 0.014 :axis [1 0 0] (stroke :width 0.006
-      [[0.112 0.19] [0.06 0.172] [-0.02 0.15] [-0.11 0.13]]))))
+      (polyline [[0.112 0.19] [0.06 0.172] [-0.02 0.15] [-0.11 0.13]])))))
     (paint m-white (translate [(* s 0.002) 0.146 -0.05]
       (extrude 0.014 :axis [1 0 0] (rotate -0.2 (k-round 0.04 0.014 0.003))))))))
 ; Straps: they rise from the yoke, fall in a long loop beside the desk and end in white reflectors.
@@ -7526,29 +7518,29 @@
   (union
     (for [[a l] [[0.1 0.062] [0.75 0.05] [-0.65 0.05]]] (rotate a (bag-palm-leaf l)))
     (mirror [1 0] (for [[a l] [[-0.1 0.06] [0.55 0.052] [-0.85 0.05]]] (rotate a (bag-palm-leaf l))))))
-(defn bag-palm-trunk [w] (stroke :width w [[0.07 0.102] [0.1 0.084] [0.13 0.072] [0.148 0.068]]))
+(defn bag-palm-trunk [w] (stroke :width w (polyline [[0.07 0.102] [0.1 0.084] [0.13 0.072] [0.148 0.068]])))
 ; The wreck: hull with planks, broken masts, rigging and torn sails.
 (defn bag-palm-hull [] (polygon [[-0.03 0.012] [-0.012 0.002] [0.02 0.004] [0.05 0.016] [0.082 0.022]
   [0.074 -0.012] [0.05 -0.03] [0.01 -0.034] [-0.018 -0.016]]))
 (defn bag-palm-planks []
   (for [i (range 4)] (stroke :width 0.0018
-    [[(+ -0.02 (* i 0.004)) (- 0 (* i 0.007))] [0.02 (- -0.002 (* i 0.008))]
-    [(- 0.076 (* i 0.005)) (- 0.012 (* i 0.009))]])))
+    (polyline [[(+ -0.02 (* i 0.004)) (- 0 (* i 0.007))] [0.02 (- -0.002 (* i 0.008))]
+    [(- 0.076 (* i 0.005)) (- 0.012 (* i 0.009))]]))))
 (defn bag-palm-rigging []
-  (union (stroke :width 0.003 [[0 0.004] [-0.012 0.052]]) (stroke :width 0.003 [[0.036 0.01] [0.03 0.064]])
-    (stroke :width 0.002 [[-0.03 0.012] [-0.058 0.03]])
+  (union (stroke :width 0.003 (polyline [[0 0.004] [-0.012 0.052]])) (stroke :width 0.003 (polyline [[0.036 0.01] [0.03 0.064]]))
+    (stroke :width 0.002 (polyline [[-0.03 0.012] [-0.058 0.03]]))
     (for [[x y u v] [[-0.012 0.05 0.03 0.012] [0.03 0.062 0.074 0.02] [-0.012 0.05 -0.052 0.026]
-      [0.03 0.062 -0.002 0.01]]] (stroke :width 0.0012 [[x y] [u v]]))))
+      [0.03 0.062 -0.002 0.01]]] (stroke :width 0.0012 (polyline [[x y] [u v]])))))
 (defn bag-palm-sails []
   (union (polygon [[-0.012 0.046] [0.012 0.042] [0.016 0.03] [0.008 0.02] [-0.006 0.024]])
     (polygon [[0.03 0.06] [0.052 0.052] [0.058 0.034] [0.044 0.03] [0.036 0.036] [0.032 0.028]])
     (polygon [[-0.056 0.03] [-0.03 0.014] [-0.044 0.012]])))
 ; Black kraken arm that reaches for the wreck, and the raven of the seas far out.
 (defn bag-palm-arm [] (stroke :width 0.007
-  [[0.088 0.03] [0.104 0.02] [0.108 0.002] [0.098 -0.014] [0.104 -0.024]]))
+  (polyline [[0.088 0.03] [0.104 0.02] [0.108 0.002] [0.098 -0.014] [0.104 -0.024]])))
 (defn bag-palm-ghost-ship []
   (union (polygon [[-0.088 0.044] [-0.05 0.05] [-0.054 0.034] [-0.08 0.03]])
-    (for [x [-0.08 -0.068 -0.057]] (stroke :width 0.002 [[x 0.04] [(+ x 0.002) 0.068]]))
+    (for [x [-0.08 -0.068 -0.057]] (stroke :width 0.002 (polyline [[x 0.04] [(+ x 0.002) 0.068]])))
     (polygon [[-0.08 0.064] [-0.07 0.06] [-0.071 0.05] [-0.08 0.052]])
       (polygon [[-0.066 0.066] [-0.056 0.06] [-0.058 0.05] [-0.067 0.052]])))
 ; Crests of surf: short strokes that swell in the middle.
@@ -7561,7 +7553,7 @@
 (defn bag-palm-swell []
   (for [[x y l] [[-0.11 0.075 0.05] [-0.07 0.09 0.04] [-0.02 0.074 0.03] [-0.09 0.02 0.04]
     [-0.04 -0.02 0.03] [0 -0.05 0.04] [0 -0.088 0.04] [0.07 0.012 0.03]]]
-    (stroke :width 0.003 [[x y] [(+ x (* 0.4 l)) (+ y 0.005)] [(+ x l) y]])))
+    (stroke :width 0.003 (polyline [[x y] [(+ x (* 0.4 l)) (+ y 0.005)] [(+ x l) y]]))))
 ; Badge over the clasp: a sign with a red band where the maker's name would be.
 (defn bag-palm-badge []
   (union
@@ -7593,10 +7585,10 @@
     (let [y (+ 0.018 (* i 0.017)) x (* 0.018 (- (randf [seed i]) 0.5)) l
       (+ 0.016 (* 0.014 (randf [i seed])))]
       (translate [x y] (stroke :width (+ 0.0018 (* 0.002 (randf [seed i 2])))
-        [[(- l) 0] [(* -0.3 l) 0.006] [(* 0.3 l) 0.001] [l 0.007]])))))
+        (polyline [[(- l) 0] [(* -0.3 l) 0.006] [(* 0.3 l) 0.001] [l 0.007]]))))))
 (defn bag-palm-skull []
   (difference (union (circle :r 0.011) (translate [0 -0.011] (rectangle :size [0.012 0.009]))
-      (for [s [-1 1]] (stroke :width 0.003 [[(* s 0.016) -0.03] [(* s -0.016) -0.018]])))
+      (for [s [-1 1]] (stroke :width 0.003 (polyline [[(* s 0.016) -0.03] [(* s -0.016) -0.018]]))))
     (for [s [-1 1]] (translate [(* s 0.0045) -0.001] (circle :r 0.003)))
       (translate [0 -0.013] (rectangle :size [0.0015 0.006]))))
 (defn bag-palm-barrel [] (polygon [[-0.016 -0.007] [-0.018 0.004] [-0.008 0.013] [0.01 0.01] [0.018 0]
@@ -7610,8 +7602,8 @@
           [(* s 0.072) -0.05] [(* s 0.056) -0.1] [(* s 0.028) -0.1]]))))
       (paint m-black (bag-print 0.003 on at 0 (for [s [-1 1]]
         (union (translate [(* s 0.029) 0] (rectangle :size [0.003 0.22]))
-          (stroke :width 0.003 [[(* s 0.056) 0.12] [(* s 0.075) 0.06] [(* s 0.08) 0.01] [(* s 0.072) -0.05]
-            [(* s 0.056) -0.1]])))))
+          (stroke :width 0.003 (polyline [[(* s 0.056) 0.12] [(* s 0.075) 0.06] [(* s 0.08) 0.01] [(* s 0.072) -0.05]
+            [(* s 0.056) -0.1]]))))))
       (paint bag-silver (bag-print 0.003 on at 0 (rectangle :size [0.055 0.22])))
       (paint bag-tape (bag-print 0.0035 on at 0
         (translate [0 -0.08] (array :count 9 :axis [0 0.022] (rectangle :size [0.055 0.0012])))))
@@ -7622,16 +7614,16 @@
         (union (translate [-0.108 0.012] (bag-palm-skull)) (translate [0.118 0] (bag-palm-skull)))))
       (paint m-brown-dark (bag-print 0.003 on at 0 (translate [-0.128 0.06] (bag-palm-barrel))))
       (paint m-white (bag-print 0.0035 on at 0
-        (stroke :width 0.003 [[-0.15 0.05] [-0.13 0.052] [-0.105 0.051]]))))))
+        (stroke :width 0.003 (polyline [[-0.15 0.05] [-0.13 0.052] [-0.105 0.051]])))))))
 ; Side s: a curved reflector, a long zip with a red puller and the black binding towards the back.
 (defn bag-palm-side [s]
   (let [m (bag-palm-core) edge [[-0.03 0.32] [-0.022 0.24] [-0.018 0.14] [-0.026 0.05] [-0.045 0.012]]]
     (union
       (paint bag-silver (intersection (offset 0.002 m) (translate [(* s 0.165) 0 0]
-        (extrude 0.05 :axis [1 0 0] (stroke :width 0.026 (for [[z y] edge] [(+ z 0.04) y]))))))
+        (extrude 0.05 :axis [1 0 0] (stroke :width 0.026 (polyline (for [[z y] edge] [(+ z 0.04) y])))))))
       (paint m-black (intersection (offset 0.004 m) (translate [(* s 0.165) 0 0]
-        (extrude 0.05 :axis [1 0 0] (union (stroke :width 0.008 edge)
-          (stroke :width 0.02 (for [[z y] edge] [(+ z 0.066) y])))))))
+        (extrude 0.05 :axis [1 0 0] (union (stroke :width 0.008 (polyline edge))
+          (stroke :width 0.02 (polyline (for [[z y] edge] [(+ z 0.066) y]))))))))
       (paint bag-foam (intersection (offset 0.002 m) (translate [(* s 0.165) 0 -0.058]
         (extrude 0.05 :axis [1 0 0] (scale 0.8 (bag-palm-ripples 6 8))))))
       (translate [(* s 0.167) 0.235 -0.026] (rotate [0 (* s (/ pi -2)) 0] (bag-puller m-red))))))
@@ -7690,7 +7682,7 @@
     (paint bag-mauve (translate [0 0.395 0.04] (offset 0.009 (box :size [0.25 0.004 0.05]))))
     (paint bag-plum (translate [0 0.36 0.092]
       (extrude 0.003 (union (rectangle :size [0.27 0.003])
-      (for [s [-1 1]] (stroke :width 0.003 [[(* s 0.13) 0.03] [(* s 0.1) 0.012] [(* s 0.096) 0]]))))))))
+      (for [s [-1 1]] (stroke :width 0.003 (polyline [[(* s 0.13) 0.03] [(* s 0.1) 0.012] [(* s 0.096) 0]])))))))))
 ; Back panel: quilted in three fields, with a grab patch, a dark lumbar cushion and stitches along the seams.
 (defn bag-berry-back []
   (rotate [0 pi 0] (union
@@ -7751,13 +7743,13 @@
       (k-layer 1 bag-rose (ring 8 (rotate (/ pi 8) (translate [0.026 0] (k-oval 0.026 0.016)))))
     (k-layer 2 m-yellow (circle :r 0.017))
       (k-layer 3 m-brown (union (for [s [-1 1]] (translate [(* s 0.006) 0.004] (circle :r 0.002)))
-      (stroke :width 0.0018 [[-0.007 -0.004] [0 -0.008] [0.007 -0.004]])))
-    (k-layer 0 m-green-leaf (union (stroke :width 0.004 [[0.004 -0.05] [0.012 -0.07] [0.03 -0.078]])
+      (stroke :width 0.0018 (polyline [[-0.007 -0.004] [0 -0.008] [0.007 -0.004]]))))
+    (k-layer 0 m-green-leaf (union (stroke :width 0.004 (polyline [[0.004 -0.05] [0.012 -0.07] [0.03 -0.078]]))
       (translate [0.05 -0.068] (rotate 0.5 (k-oval 0.036 0.014)))
       (translate [-0.012 -0.07] (rotate -0.5 (k-oval 0.034 0.014))))))))
 (defn bag-berry-ladybird []
   (union (k-layer 1 m-black (union (translate [0.011 0] (circle :r 0.006))
-    (for [x [-0.006 0 0.006] s [-1 1]] (stroke :width 0.0015 [[x 0] [(* 1.4 x) (* s 0.013)]]))))
+    (for [x [-0.006 0 0.006] s [-1 1]] (stroke :width 0.0015 (polyline [[x 0] [(* 1.4 x) (* s 0.013)]])))))
     (k-layer 2 m-red (circle :r 0.01))
       (k-layer 3 m-black (union (rectangle :size [0.02 0.0015])
       (for [[x y] [[-0.004 0.004] [0.003 0.005] [-0.003 -0.005] [0.004 -0.004]]]
@@ -7788,8 +7780,8 @@
     (paint bag-berry (bag-berry-core))
     (bag-berry-top) (bag-berry-back) (bag-berry-loop)
     (union (bag-berry-strap 1 0) (bag-berry-strap -1 -0.012) (bag-berry-webs)
-      (translate [0.052 0.052 0.124] (rotate [0.1 pi 0] (bag-berry-buckle 0)))
-        (translate [-0.056 0.066 0.128] (rotate [0.2 pi -0.35] (bag-berry-buckle 1))))
+      (translate [0.052 0.052 0.124] (rotate [0.1 pi 0] (bag-berry-buckle false)))
+        (translate [-0.056 0.066 0.128] (rotate [0.2 pi -0.35] (bag-berry-buckle true))))
     (bag-berry-front)
     (union (mirror [1 0 0] (bag-berry-side 1))
       (translate [-0.146 0.03 -0.012] (bag-bottle 0.028 0.23 bag-foam bag-rose)))
@@ -7820,8 +7812,8 @@
   (union (polygon [[-0.012 -0.008] [0.004 0.004] [0.012 -0.012] [0.008 -0.036] [-0.004 -0.04]
     [-0.014 -0.024]])
     (polygon [[-0.03 0.04] [-0.026 0.034] [-0.022 0.036]])
-      (stroke :width 0.002 [[-0.022 0.004] [-0.014 0.002] [-0.01 0.01]])
-    (stroke :width 0.0015 [[-0.042 -0.021] [-0.034 -0.021] [-0.03 -0.018]])))
+      (stroke :width 0.002 (polyline [[-0.022 0.004] [-0.014 0.002] [-0.01 0.01]]))
+    (stroke :width 0.0015 (polyline [[-0.042 -0.021] [-0.034 -0.021] [-0.03 -0.018]]))))
 (defn bag-horse-blaze [] (polygon [[-0.034 0.028] [-0.029 0.028] [-0.032 0.008] [-0.037 -0.014]
   [-0.042 -0.016] [-0.037 0.01]]))
 (defn bag-horse-eye [] (union (translate [-0.024 0.014] (k-oval 0.006 0.004))
@@ -7835,8 +7827,8 @@
         (polygon [[-0.006 -0.006] [0 0.005] [(* 0.5 l) 0.007] [l 0.001] [(* 0.6 l) 0]
         [(* 0.4 l) -0.006]]))))))
 (defn bag-horse-forelock [] (for [i (range 3)]
-  (stroke :width 0.0025 [[(- -0.024 (* i 0.002)) 0.038] [(- -0.03 (* i 0.002)) 0.028]
-  [(- -0.027 (* i 0.003)) 0.018]])))
+  (stroke :width 0.0025 (polyline [[(- -0.024 (* i 0.002)) 0.038] [(- -0.03 (* i 0.002)) 0.028]
+  [(- -0.027 (* i 0.003)) 0.018]]))))
 ; Scrollwork that both the lid and the front pocket carry: two mirrored groups of curls with leaves.
 (defn bag-horse-scroll []
   (mirror [1 0] (union
@@ -7844,7 +7836,7 @@
       (translate [0.08 -0.008] (bag-curl 0.012 0.0026 9 -1))
     (translate [0.03 -0.036] (bag-curl 0.012 0.0026 8 -1))
       (translate [0.088 -0.028] (bag-curl 0.008 0.002 8 1))
-    (stroke :width 0.003 [[0.004 -0.046] [0.02 -0.05] [0.044 -0.042] [0.066 -0.036] [0.09 -0.016] [0.1 0]])
+    (stroke :width 0.003 (polyline [[0.004 -0.046] [0.02 -0.05] [0.044 -0.042] [0.066 -0.036] [0.09 -0.016] [0.1 0]]))
     (for [[x y a] [[0.05 0 0.8] [0.066 0.006 1.2] [0.1 0.004 0.5] [0.07 -0.046 -0.6]]]
       (translate [x y] (rotate a (polygon [[0 0] [0.005 0.003] [0.013 0] [0.005 -0.003]])))))))
 (defn bag-horse-dots []
@@ -7856,7 +7848,7 @@
   (let [on (offset 0.008 (bag-horse-core)) lid (bag-horse-lid 0.008 0) at [0 0.329 -0.09] a 0.2]
     (union
       (paint bag-cocoa (bag-print 0.0025 lid at a
-        (for [s [-1 1]] (stroke :width 0.006 [[(* s 0.092) 0.09] [(* s 0.094) 0] [(* s 0.086) -0.09]]))))
+        (for [s [-1 1]] (stroke :width 0.006 (polyline [[(* s 0.092) 0.09] [(* s 0.094) 0] [(* s 0.086) -0.09]])))))
       (paint bag-beige (bag-print 0.0015 lid at a
         (for [s [-1 1]] (polygon [[(* s 0.092) 0.09] [(* s 0.17) 0.09] [(* s 0.17) -0.09]
         [(* s 0.086) -0.09] [(* s 0.094) 0]]))))
@@ -7885,10 +7877,9 @@
         (translate [(* s 0.014) 0.019 -0.002] (box :size [0.008 0.008 0.004]))))))))
 ; Upper front pocket: a denim arch with brown piping, a zip and a pink lining that shows at both ends.
 (defn bag-horse-upper []
-  (let [arch (path :tolerance 0.002 [-0.095 0.12] (line [-0.095 0.2]) (bezier [-0.09 0.262] [-0.03 0.262])
-    (line [0.03 0.262]) (bezier [0.09 0.262] [0.095 0.2]) (line [0.095 0.12]))]
+  (let [arch (join :tolerance 0.002 (polyline [[-0.095 0.12] [-0.095 0.2]]) (bezier [-0.095 0.2] [-0.09 0.262] [-0.03 0.262]) (bezier [0.03 0.262] [0.09 0.262] [0.095 0.2]) (polyline [[0.095 0.2] [0.095 0.12]]))]
     (union
-      (paint bag-denim (translate [0 0 -0.095] (offset 0.004 (extrude 0.018 (polygon arch)))))
+      (paint bag-denim (translate [0 0 -0.095] (offset 0.004 (extrude 0.018 (fill arch)))))
       (paint bag-cocoa (translate [0 0 -0.109] (extrude 0.006 (stroke :width 0.006 arch))))
       (paint bag-rose (for [s [-1 1]]
         (translate [(* s 0.105) 0.272 -0.097]
@@ -7906,7 +7897,7 @@
       [0.05 0.05] [0.094 0.038] [0.108 0.012] [0.108 -0.05]])))))
     (paint bag-cocoa (translate [0 0.134 -0.11]
       (offset 0.012 (extrude 0.03 (stroke :width 0.012
-      [[-0.112 -0.028] [-0.098 -0.004] [-0.05 0.01] [0.05 0.01] [0.098 -0.004] [0.112 -0.028]])))))
+      (polyline [[-0.112 -0.028] [-0.098 -0.004] [-0.05 0.01] [0.05 0.01] [0.098 -0.004] [0.112 -0.028]]))))))
     (translate [0 0.12 -0.134] (bag-zip 5 bag-cocoa
       [[-0.104 -0.03] [-0.092 -0.008] [-0.048 0.003] [0.048 0.003] [0.092 -0.008] [0.104 -0.03]]))
     (translate [0.004 0.092 -0.133]
@@ -7958,7 +7949,7 @@
       (union (bag-hook) (paint bag-silver
       (translate [0.002 -0.046 -0.002]
       (extrude 0.005 (stroke :width 0.005
-      [[-0.008 -0.014] [-0.011 0] [-0.006 0.01] [0.006 0.01] [0.011 0] [0.008 -0.014]]))))))
+      (polyline [[-0.008 -0.014] [-0.011 0] [-0.006 0.01] [0.006 0.01] [0.011 0] [0.008 -0.014]])))))))
     (paint bag-silver (translate [-0.076 0.036 -0.14]
       (extrude 0.005 (difference (bag-star 0.012) (circle :r 0.002)))))))
 ; What stands in the pockets: a lime bottle on the right, and the round lime lunch box hung on the left.
@@ -8015,17 +8006,17 @@
 (defn bag-hang-side [s]
   (let [band [[-0.002 0.32] [0.012 0.24] [0.012 0.15] [0 0.08] [-0.03 0.026]]]
     (translate [(* s 0.142) 0 0] (union
-      (paint bag-silver (extrude 0.014 :axis [1 0 0] (stroke :width 0.03 band)))
+      (paint bag-silver (extrude 0.014 :axis [1 0 0] (stroke :width 0.03 (polyline band))))
       (paint bag-tape (extrude 0.016 :axis [1 0 0]
-        (stroke :width 0.002 (for [[z y] band] [(+ z 0.014) y]))))
-      (paint m-black (extrude 0.016 :axis [1 0 0] (stroke :width 0.008 (for [[z y] band] [(- z 0.021) y]))))
+        (stroke :width 0.002 (polyline (for [[z y] band] [(+ z 0.014) y])))))
+      (paint m-black (extrude 0.016 :axis [1 0 0] (stroke :width 0.008 (polyline (for [[z y] band] [(- z 0.021) y])))))
       (paint m-black (extrude 0.018 :axis [1 0 0]
-        (stroke :width 0.003 [[-0.07 0.25] [-0.066 0.16] [-0.052 0.05]])))
+        (stroke :width 0.003 (polyline [[-0.07 0.25] [-0.066 0.16] [-0.052 0.05]]))))
       (translate [(* s 0.009) 0.284 -0.022] (rotate [0 (* s (/ pi -2)) 0] (bag-puller m-red-deep)))
       (paint m-red (offset 0.004 (extrude 0.01 :axis [1 0 0]
         (polygon [[0.074 0.024] [0.082 0.09] [0.066 0.1] [0.05 0.06] [0.028 0.012] [0.05 0.006]]))))
       (paint bag-graphite (extrude 0.012 :axis [1 0 0]
-        (stroke :width 0.004 [[0.05 0.33] [0.052 0.2] [0.04 0.1]])))
+        (stroke :width 0.004 (polyline [[0.05 0.33] [0.052 0.2] [0.04 0.1]]))))
       (paint bag-petrol (translate [0 0.1 -0.052]
         (offset 0.005 (extrude 0.012 :axis [1 0 0]
         (polygon [[-0.02 -0.05] [-0.022 0.05] [0.016 0.056] [0.02 -0.05]])))))))))
@@ -8070,7 +8061,7 @@
       (array :count 4 :axis [0.02 0 0] (box :size [0.004 0.016 0.006]))))
     (paint bag-tape (translate [0 0.08 0.018]
       (extrude 0.004 (stroke :width 0.003
-      [[-0.03 0.03] [0.03 0.015] [-0.03 0] [0.03 -0.015] [-0.03 -0.03]]))))
+      (polyline [[-0.03 0.03] [0.03 0.015] [-0.03 0] [0.03 -0.015] [-0.03 -0.03]])))))
     (paint m-black (translate [0 0.08 0.018]
       (for [y [-0.03 -0.015 0 0.015 0.03] s [-1 1]]
       (translate [(* s 0.032) y 0] (box :size [0.008 0.006 0.006]))))))))
@@ -8089,8 +8080,7 @@
   (bag-gusset 0.2 0.025 (polygon [[0.07 0.035] [0.07 0.385] [0.02 0.402] [-0.04 0.385] [-0.076 0.33]
     [-0.085 0.26] [-0.088 0.1] [-0.07 0.035]])))
 ; The lid ends in front in a black window between two grey pipings, an arch above and a bow below.
-(defn bag-spider-arch [] (path :tolerance 0.002 [-0.094 0.312] (bezier [-0.094 0.43] [-0.04 0.42])
-  (line [0.04 0.42]) (bezier [0.094 0.43] [0.094 0.312])))
+(defn bag-spider-arch [] (join :tolerance 0.002 (bezier [-0.094 0.312] [-0.094 0.43] [-0.04 0.42]) (bezier [0.04 0.42] [0.094 0.43] [0.094 0.312])))
 (defn bag-spider-lid []
   (let [on (bag-spider-core)]
     (union
@@ -8101,15 +8091,15 @@
         (translate [0 0 -0.09] (extrude 0.14 (stroke :width 0.008 (bag-spider-arch))))))
       (paint bag-tape (translate [0 0.33 -0.115]
         (offset 0.002 (extrude 0.008 (stroke :width 0.009
-        [[-0.094 -0.016] [-0.048 -0.018] [0 -0.013] [0.048 -0.002] [0.094 0.014]])))))
+        (polyline [[-0.094 -0.016] [-0.048 -0.018] [0 -0.013] [0.048 -0.002] [0.094 0.014]]))))))
       (paint m-charcoal (translate [0 0.35 -0.114] (rotate [0 0 0.16] (box :size [0.17 0.002 0.006])))))))
 ; Web PROFILE: n spokes, and rings whose threads sag between them.
 (defn bag-spider-web [n]
   (union (for [i (range n)] (rotate (* i (/ tau n)) (translate [0.06 0] (rectangle :size [0.12 0.0016]))))
     (for [r [0.022 0.04 0.058 0.078 0.1]]
       (ring n (rotate (/ pi n) (stroke :width 0.0016
-        [[(* r (cos (/ pi n))) (* r (- (sin (/ pi n))))] [(* 0.84 r) 0]
-          [(* r (cos (/ pi n))) (* r (sin (/ pi n)))]]))))))
+        (polyline [[(* r (cos (/ pi n))) (* r (- (sin (/ pi n))))] [(* 0.84 r) 0]
+          [(* r (cos (/ pi n))) (* r (sin (/ pi n)))]])))))))
 ; The bear: body and head in one outline, paws up; then its scarf, snout, belly lines and claws.
 (defn bag-spider-bear []
   (polygon [[-0.02 -0.05] [-0.004 -0.05] [0 -0.032] [0.006 -0.052] [0.022 -0.052] [0.018 -0.02]
@@ -8117,11 +8107,11 @@
     [0.012 0.02] [0.012 0.042] [0.006 0.05] [-0.008 0.05] [-0.013 0.042] [-0.012 0.022] [-0.024 0.034]
       [-0.026 0.05] [-0.036 0.048] [-0.034 0.028] [-0.018 0.004] [-0.016 -0.022]]))
 (defn bag-spider-bear-ink []
-  (union (stroke :width 0.0025 [[-0.012 0.024] [0 0.02] [0.012 0.023]])
+  (union (stroke :width 0.0025 (polyline [[-0.012 0.024] [0 0.02] [0.012 0.023]]))
     (translate [0.001 0.033] (k-oval 0.009 0.006)) (translate [-0.006 0.041] (circle :r 0.0015))
     (translate [0.006 0.041] (circle :r 0.0015))
-    (stroke :width 0.0015 [[-0.01 0.006] [-0.006 -0.012] [-0.008 -0.026]])
-      (stroke :width 0.0015 [[0.01 0.002] [0.008 -0.014] [0.012 -0.028]])
+    (stroke :width 0.0015 (polyline [[-0.01 0.006] [-0.006 -0.012] [-0.008 -0.026]]))
+      (stroke :width 0.0015 (polyline [[0.01 0.002] [0.008 -0.014] [0.012 -0.028]]))
     (for [[x y] [[-0.034 0.043] [-0.03 0.045] [0.03 0.034] [0.034 0.032]]]
       (translate [x y] (rectangle :size [0.0015 0.007])))))
 (defn bag-spider-bear-shade []
@@ -8150,16 +8140,16 @@
 (defn bag-spider-flake []
   (paint m-steel-paint (extrude 0.004
     (union (circle :r 0.005) (ring 6 (union (translate [0.009 0] (rectangle :size [0.018 0.004]))
-    (stroke :width 0.003 [[0.018 0.006] [0.012 0] [0.018 -0.006]])))))))
+    (stroke :width 0.003 (polyline [[0.018 0.006] [0.012 0] [0.018 -0.006]]))))))))
 ; Red badge with a white tree on it and a line of dashes below.
 (defn bag-spider-badge []
   (union (k-layer 1 m-red-deep (k-round 0.054 0.064 0.016)) (k-layer 2 m-red (k-round 0.048 0.058 0.014))
     (k-layer 3 m-white (union (stroke :width 0.003
-      (for [i (range 13)] [(* 0.021 (cos (* i (/ tau 12)))) (* 0.026 (sin (* i (/ tau 12))))]))
+      (polyline (for [i (range 13)] [(* 0.021 (cos (* i (/ tau 12)))) (* 0.026 (sin (* i (/ tau 12))))])))
       (translate [0 0.004] (rectangle :size [0.004 0.03]))
       (for [i (range 3) s [-1 1]] (stroke :width 0.003
-        [[0 (- (* i 0.007) 0.004)] [(* s 0.009) (+ 0.003 (* i 0.007))]
-        [(* s 0.009) (+ 0.008 (* i 0.005))]]))
+        (polyline [[0 (- (* i 0.007) 0.004)] [(* s 0.009) (+ 0.003 (* i 0.007))]
+        [(* s 0.009) (+ 0.008 (* i 0.005))]])))
       (translate [0 -0.015] (rectangle :size [0.022 0.004]))))))
 ; Front panel: navy cloth between grey edges that run down into the foot.
 (defn bag-spider-front []
@@ -8181,7 +8171,7 @@
     (paint bag-tape (translate [0 0.16 -0.02]
       (extrude 0.005 (difference (k-round 0.084 0.204 0.041) (k-round 0.077 0.197 0.038)))))
     (paint m-black (translate [0 0.23 -0.021]
-      (extrude 0.004 (stroke :width 0.005 [[-0.03 0] [0 0.012] [0.03 0]]))))
+      (extrude 0.004 (stroke :width 0.005 (polyline [[-0.03 0] [0 0.012] [0.03 0]])))))
     (paint m-black (translate [0 0.3 -0.002] (box :size [0.18 0.022 0.004])))
       (translate [0.02 0.3 -0.006] (rotate [0 0 (/ pi 2)] (bag-clip 0.026 m-charcoal)))
     (translate [-0.03 0.1 -0.02] (k-layer 0 bag-silver (rectangle :size [0.006 0.08])))))))
@@ -8223,7 +8213,7 @@
     (paint m-black (extrude 0.27 :axis [1 0 0] (bag-open-outline -0.001)))
     (paint m-purple (for [s [-1 1]]
       (translate [(* s 0.165) 0 0] (extrude 0.008 :axis [1 0 0] (stroke :width 0.008
-      [[0.09 0.285] [0.086 0.332] [0.05 0.361] [0 0.369] [-0.05 0.353] [-0.09 0.32] [-0.111 0.272]])))))
+      (polyline [[0.09 0.285] [0.086 0.332] [0.05 0.361] [0 0.369] [-0.05 0.353] [-0.09 0.32] [-0.111 0.272]]))))))
     (paint bag-plum (translate [0 0.272 -0.004]
       (for [s [-1 1]] (translate [(* s 0.16) 0 0] (box :size [0.01 0.012 0.2])))))))
 ; What is printed on the front of the lid: a butterfly between two blossoms, with tendrils, and glints on the gloss.
@@ -8238,15 +8228,15 @@
       (k-layer 1 bag-mauve (mirror [1 0] (bag-open-wing 1.1)))
         (k-layer 2 bag-lilac (mirror [1 0] (translate [0.006 0.002] (bag-open-wing 0.7))))
       (k-layer 3 m-black (union (rectangle :size [0.004 0.046])
-        (for [s [-1 1]] (stroke :width 0.0015 [[0 0.022] [(* s 0.008) 0.034] [(* s 0.014) 0.035]]))))
+        (for [s [-1 1]] (stroke :width 0.0015 (polyline [[0 0.022] [(* s 0.008) 0.034] [(* s 0.014) 0.035]])))))
       (k-layer 1 bag-rose (for [s [-1 1]] (translate [(* s 0.1) 0.004] (bag-open-blossom 0.02))))
         (k-layer 2 m-yellow-pale (for [s [-1 1]] (translate [(* s 0.1) 0.004] (circle :r 0.005))))
       (k-layer 1 bag-lilac (for [s [-1 1]]
-        (union (stroke :width 0.002 [[(* s 0.078) 0] [(* s 0.066) -0.016] [(* s 0.05) -0.022]])
+        (union (stroke :width 0.002 (polyline [[(* s 0.078) 0] [(* s 0.066) -0.016] [(* s 0.05) -0.022]]))
         (translate [(* s 0.13) -0.014] (bag-open-blossom 0.011)))))
       (k-layer 0 m-white (for [[x y l]
         [[0.142 0.032 0.02] [0.12 0.036 0.012] [0.146 0.01 0.009] [-0.12 0.034 0.02]]]
-        (stroke :width 0.002 [[x y] [(- x l) (+ y 0.003)]])))))))
+        (stroke :width 0.002 (polyline [[x y] [(- x l) (+ y 0.003)]]))))))))
 ; The box: open carton with a yellow front, an orange side, a white rim and a blue tray in it.
 (defn bag-open-box []
   (union
@@ -8315,7 +8305,7 @@
       (k-layer 0 bag-rose (for [[x r] [[-0.09 0.018] [0.02 0.014] [0.1 0.02]]]
       (translate [x 0] (bag-open-blossom r))))
       (k-layer 1 m-yellow-pale (for [x [-0.09 0.02 0.1]] (translate [x 0] (circle :r 0.004))))
-      (k-layer 0 bag-violet (stroke :width 0.002 [[-0.07 -0.004] [-0.04 0.008] [-0.01 -0.004]]))))
+      (k-layer 0 bag-violet (stroke :width 0.002 (polyline [[-0.07 -0.004] [-0.04 0.008] [-0.01 -0.004]])))))
     (translate [0 0.226 -0.1] (bag-zip 1 bag-plum [[-0.13 0] [0.13 0]]))
       (translate [-0.1 0.224 -0.102] (bag-puller bag-rose))
     (translate [0 0.24 -0.114] (union
@@ -8372,8 +8362,8 @@
     (for [[x y a] [[-0.74 0.34 0.4] [-0.28 0.72 0.1] [0.28 0.72 -0.1] [0.74 0.34 -0.4]]]
       (translate [x y] (rotate a (k-oval 0.36 0.52)))))))
 (defn bag-heart-vine [] (union
-  (stroke :width 0.003 [[-0.11 -0.05] [-0.09 -0.03] [-0.05 -0.036] [-0.02 -0.054] [0.02 -0.05] [0.05 -0.03]
-  [0.09 -0.036] [0.112 -0.06]])
+  (stroke :width 0.003 (polyline [[-0.11 -0.05] [-0.09 -0.03] [-0.05 -0.036] [-0.02 -0.054] [0.02 -0.05] [0.05 -0.03]
+  [0.09 -0.036] [0.112 -0.06]]))
   (translate [0.1 -0.02] (bag-curl 0.018 0.004 9 1)) (translate [-0.1 -0.066] (bag-curl 0.014 0.003 8 -1))))
 ; Pictures on the blue part of the lid.
 (defn bag-heart-art []
@@ -8422,7 +8412,7 @@
       (intersection (polygon [[-0.088 -0.05] [-0.088 0.01] [-0.056 0.05] [0 0.064] [0.056 0.05] [0.088 0.01]
       [0.088 -0.02]]) (union (bag-heart-zebra 2 4 0.044 0.062)))))
     (paint bag-royal (translate [0 0.138 -0.01]
-      (extrude 0.012 (stroke :width 0.012 [[-0.09 -0.018] [0 -0.004] [0.09 0.016]]))))
+      (extrude 0.012 (stroke :width 0.012 (polyline [[-0.09 -0.018] [0 -0.004] [0.09 0.016]])))))
     (paint m-steel (translate [0.07 0.214 -0.012]
       (extrude 0.004 (difference (k-round 0.026 0.02 0.006) (k-round 0.018 0.012 0.004)))))))))
 ; Body: blue box with a pocket in front, a white hem, two hearts as pullers and a pair of clasps.
@@ -8444,8 +8434,8 @@
 ; Handle over the lid: a blue arch, thick in the middle, on two riveted tabs.
 (defn bag-heart-handle []
   (translate [0 0.246 0.01] (union
-    (paint bag-royal (sweep [[-0.078 0 0] [-0.066 0.018 0] [-0.036 0.034 0] [0.036 0.034 0] [0.066 0.018 0]
-      [0.078 0 0]] (k-round 0.024 0.011 0.004)))
+    (paint bag-royal (sweep (polyline [[-0.078 0 0] [-0.066 0.018 0] [-0.036 0.034 0] [0.036 0.034 0] [0.066 0.018 0]
+      [0.078 0 0]]) (k-round 0.024 0.011 0.004)))
     (paint m-blue-deep (translate [0 0.041 0] (extrude 0.004 :axis [0 1 0] (k-round 0.06 0.012 0.004))))
     (for [s [-1 1]] (union (paint m-blue-deep
       (translate [(* s 0.08) 0.001 0] (rotate [0 0 (* s -0.12)] (box :size [0.03 0.008 0.03]))))
@@ -8478,15 +8468,15 @@
     (union (difference (circle :r 0.012) (circle :r 0.0085)) (circle :r 0.003)
     (rectangle :size [0.018 0.0015]) (rectangle :size [0.0015 0.018])))))
 (defn bag-race-frame []
-  (union (stroke :width 0.003 [[-0.022 -0.016] [-0.006 -0.008] [0.008 -0.012] [0.014 0.006] [0.022 -0.016]])
+  (union (stroke :width 0.003 (polyline [[-0.022 -0.016] [-0.006 -0.008] [0.008 -0.012] [0.014 0.006] [0.022 -0.016]]))
     (polygon [[-0.026 0.004] [-0.01 0.004] [0.012 0.01] [0.014 0.002] [-0.002 -0.006]])
-    (stroke :width 0.004 [[-0.004 -0.01] [-0.016 -0.008] [-0.03 -0.002]])
-      (stroke :width 0.0025 [[0.014 0.006] [0.011 0.014] [0.006 0.014]])))
+    (stroke :width 0.004 (polyline [[-0.004 -0.01] [-0.016 -0.008] [-0.03 -0.002]]))
+      (stroke :width 0.0025 (polyline [[0.014 0.006] [0.011 0.014] [0.006 0.014]]))))
 (defn bag-race-rider []
   (union (translate [0.002 0.034] (k-oval 0.015 0.014))
-    (stroke :width 0.009 [[-0.008 0.008] [-0.006 0.022]])
-    (stroke :width 0.004 [[-0.003 0.022] [0.004 0.014] [0.01 0.015]])
-    (stroke :width 0.005 [[-0.01 0.006] [0.002 0.002] [-0.002 -0.01]])))
+    (stroke :width 0.009 (polyline [[-0.008 0.008] [-0.006 0.022]]))
+    (stroke :width 0.004 (polyline [[-0.003 0.022] [0.004 0.014] [0.01 0.015]]))
+    (stroke :width 0.005 (polyline [[-0.01 0.006] [0.002 0.002] [-0.002 -0.01]]))))
 ; Low racing car from the side, with its windows, stripe and wheels.
 (defn bag-race-car []
   (polygon [[-0.04 -0.008] [-0.041 0.002] [-0.026 0.006] [-0.014 0.016] [0.006 0.017] [0.018 0.007]
@@ -8495,7 +8485,7 @@
   (union (polygon [[-0.02 0.006] [-0.012 0.013] [-0.004 0.013] [-0.004 0.006]])
     (polygon [[0 0.006] [0 0.013] [0.006 0.013] [0.013 0.006]])
     (for [x [-0.024 0.026]] (translate [x -0.008] (circle :r 0.009)))
-      (stroke :width 0.003 [[-0.046 0.012] [-0.036 0.012] [-0.036 0.002]])))
+      (stroke :width 0.003 (polyline [[-0.046 0.012] [-0.036 0.012] [-0.036 0.002]]))))
 ; Badge: a yellow sign with a red edge, a wheel on top and three dark bars.
 (defn bag-race-badge []
   (union (k-layer 2 m-red (union (k-round 0.06 0.036 0.005) (translate [0 0.02] (circle :r 0.012))))
@@ -8541,7 +8531,7 @@
     (paint m-orange-pale (translate [-0.004 0.002 -0.007]
     (offset 0.003 (extrude 0.004 (k-oval 0.016 0.036)))))
     (paint m-brown-dark (translate [0.008 0 -0.008]
-      (extrude 0.003 (stroke :width 0.003 [[0.002 0.016] [0.006 0] [0.002 -0.016]]))))))
+      (extrude 0.003 (stroke :width 0.003 (polyline [[0.002 0.016] [0.006 0] [0.002 -0.016]])))))))
 ; Front pocket: orange with a deep flap, a dark reflective stripe and two red cord ends.
 (defn bag-race-front []
   (union
@@ -8610,18 +8600,18 @@
 (defn bag-comic-roadster [] (polygon [[-0.036 -0.012] [-0.038 0.002] [-0.018 0.008] [-0.01 0.018]
   [0.006 0.018] [0.012 0.008] [0.032 0.006] [0.038 -0.004] [0.034 -0.014]]))
 (defn bag-comic-tyres [] (union (for [x [-0.022 0.022]] (translate [x -0.013] (circle :r 0.009)))
-  (stroke :width 0.003 [[-0.008 0.016] [0.004 0.016] [0.008 0.009]])
-  (stroke :width 0.002 [[-0.03 0.001] [0.03 0.001]])))
+  (stroke :width 0.003 (polyline [[-0.008 0.016] [0.004 0.016] [0.008 0.009]]))
+  (stroke :width 0.002 (polyline [[-0.03 0.001] [0.03 0.001]]))))
 ; Cartoon dog, running: head with an ear and a nose, body, four legs in the air and a tail.
 (defn bag-comic-dog []
   (union (translate [0.018 0.016] (k-oval 0.024 0.02)) (translate [0.03 0.012] (k-oval 0.016 0.01))
     (translate [-0.002 0] (rotate 0.3 (k-oval 0.036 0.018)))
     (for [[x u v] [[0.01 0.024 -0.012] [0.004 0.012 -0.02] [-0.012 -0.026 -0.016] [-0.014 -0.03 -0.006]]]
-      (stroke :width 0.005 [[x -0.004] [(* 0.5 (+ x u)) (- v -0.006)] [u v]]))
-    (stroke :width 0.004 [[-0.018 0] [-0.028 0.008] [-0.026 0.018]])))
+      (stroke :width 0.005 (polyline [[x -0.004] [(* 0.5 (+ x u)) (- v -0.006)] [u v]])))
+    (stroke :width 0.004 (polyline [[-0.018 0] [-0.028 0.008] [-0.026 0.018]]))))
 (defn bag-comic-dog-ink [] (union (translate [0.01 0.014] (rotate 0.3 (k-oval 0.009 0.018)))
   (translate [0.038 0.014] (circle :r 0.003)) (translate [0.022 0.02] (circle :r 0.0018))
-  (stroke :width 0.0014 [[0.026 0.006] [0.032 0.005] [0.036 0.008]])))
+  (stroke :width 0.0014 (polyline [[0.026 0.006] [0.032 0.005] [0.036 0.008]]))))
 ; Skyline with lit windows, along the lower edge of the pictures.
 (defn bag-comic-roofs [] (for [i (range 12)]
   (let [h (+ 0.012 (* 0.022 (randf [i 3])))]
@@ -8679,8 +8669,8 @@
       (translate [-0.044 -0.036 0] (union (k-layer 2 m-white (bag-comic-dog))
       (k-layer 3 m-black (bag-comic-dog-ink))))
     (paint bag-royal (extrude 0.012
-      (stroke :width 0.009 [[-0.086 -0.09] [-0.086 0.092] [-0.05 0.126] [0.03 0.124] [0.07 0.096]
-      [0.088 0.034] [0.088 -0.09]])))))))
+      (stroke :width 0.009 (polyline [[-0.086 -0.09] [-0.086 0.092] [-0.05 0.126] [0.03 0.124] [0.07 0.096]
+      [0.088 0.034] [0.088 -0.09]]))))))))
 ; Tray: a hollow moulding with feet, slots and a rolled edge.
 (defn bag-comic-tray []
   (paint bag-royal (union
@@ -8718,7 +8708,7 @@
         [0.17 0.1]])))))
       (paint bag-tape (intersection (offset 0.011 on)
         (translate [0 0.33 -0.1] (extrude 0.12
-        (stroke :width 0.006 [[-0.17 -0.03] [-0.09 -0.052] [0 -0.06] [0.09 -0.052] [0.17 -0.03]])))))
+        (stroke :width 0.006 (polyline [[-0.17 -0.03] [-0.09 -0.052] [0 -0.06] [0.09 -0.052] [0.17 -0.03]]))))))
       (paint bag-berry (intersection (offset 0.012 on)
         (box :size 1 :from [0 0.3 0.03] :to [0 0.30276 0.0369])))
       (paint m-charcoal (intersection (offset 0.0095 on)
@@ -8729,7 +8719,7 @@
 (defn bag-grey-badge []
   (union (k-layer 1 m-red-deep (k-round 0.05 0.06 0.016)) (k-layer 2 m-red (k-round 0.044 0.054 0.014))
     (k-layer 3 m-white (union (translate [0 0.008] (rotate 0.6 (k-oval 0.026 0.014)))
-      (stroke :width 0.003 [[0 -0.018] [0 0.002] [0.006 0.012]])
+      (stroke :width 0.003 (polyline [[0 -0.018] [0 0.002] [0.006 0.012]]))
       (translate [0 -0.018] (rectangle :size [0.02 0.003]))))))
 ; Front: a grey pocket with welts, a mesh hem, white tape with a zigzag, and a zip with a round pull.
 (defn bag-grey-front []
@@ -8740,10 +8730,10 @@
     (translate [0 0.212 -0.126] (bag-zip 3 m-black [[-0.104 -0.014] [-0.09 0] [0.09 0] [0.104 -0.014]]))
       (translate [0.09 0.208 -0.128] (bag-puller bag-berry))
     (paint m-charcoal (translate [0 0.176 -0.126]
-      (extrude 0.005 (stroke :width 0.005 [[-0.112 0.008] [-0.05 -0.004] [0.05 -0.004] [0.112 0.008]]))))
+      (extrude 0.005 (stroke :width 0.005 (polyline [[-0.112 0.008] [-0.05 -0.004] [0.05 -0.004] [0.112 0.008]])))))
     (translate [0 0.12 -0.126] (union (k-layer 0 bag-silver (rectangle :size [0.226 0.034]))
       (k-layer 1 m-slate (stroke :width 0.003
-      (for [i (range 19)] [(* 0.012 (- i 9)) (* 0.011 (- (* 2 (mod i 2)) 1))])))
+      (polyline (for [i (range 19)] [(* 0.012 (- i 9)) (* 0.011 (- (* 2 (mod i 2)) 1))]))))
       (k-layer 1 m-slate (for [s [-1 1]] (translate [0 (* s 0.015)] (rectangle :size [0.226 0.002]))))))
     (translate [0 0.062 -0.126] (union (k-layer 0 m-charcoal (k-round 0.2 0.05 0.01))
       (k-layer 1 bag-berry (for [i (range 6) s [-1 1]]
@@ -8785,7 +8775,7 @@
     ; piping round the front of the lid, and two rows of stitches inside it
     (paint bag-foam (translate [0 0.166 -0.099]
       (extrude 0.006 (stroke :width 0.005
-      [[-0.16 0.03] [-0.158 -0.026] [-0.14 -0.038] [0.14 -0.038] [0.158 -0.026] [0.16 0.03]]))))
+      (polyline [[-0.16 0.03] [-0.158 -0.026] [-0.14 -0.038] [0.14 -0.038] [0.158 -0.026] [0.16 0.03]])))))
     (paint bag-lagoon (for [y [0.146 0.152]]
       (translate [-0.13 y -0.1] (array :count 21 :axis [0.013 0 0] (box :size [0.007 0.0015 0.003])))))))
 ; Belt at x that holds the lid down: webbing over the front, a metal frame with a pin, five holes and a keeper.
@@ -8814,8 +8804,8 @@
     (paint m-navy (extrude 0.008 :axis [1 0 0]
       (polygon [[0.078 0.02] [0.078 0.195] [0.044 0.226] [-0.032 0.222] [-0.074 0.19] [-0.08 0.02]])))
     (paint bag-foam (extrude 0.012 :axis [1 0 0]
-      (stroke :width 0.004 [[0.078 0.02] [0.078 0.195] [0.044 0.226] [-0.032 0.222] [-0.074 0.19]
-      [-0.08 0.02]])))
+      (stroke :width 0.004 (polyline [[0.078 0.02] [0.078 0.195] [0.044 0.226] [-0.032 0.222] [-0.074 0.19]
+      [-0.08 0.02]]))))
     (paint m-blue-deep (translate [0 0.066 0]
       (offset 0.006 (extrude 0.016 :axis [1 0 0] (k-round 0.11 0.08 0.016)))))
     (paint bag-royal (translate [(* s 0.012) 0.106 0] (box :size [0.008 0.008 0.12])))
@@ -8852,7 +8842,7 @@
   (union
     (for [z [-0.002 0.062]]
       (paint m-white (translate [0 0 z] (bag-cord 0.0045 bag-dusk-arch))))
-    (paint m-black (translate [0 0 0.03] (sweep bag-dusk-arch (rectangle :size [0.014 0.012]))))
+    (paint m-black (translate [0 0 0.03] (sweep (polyline bag-dusk-arch) (rectangle :size [0.014 0.012]))))
     (translate [0.06 0.4 0.024] (rotate [0 0 -0.6] (bag-puller m-steel-paint)))
     (translate [-0.075 0.392 0.024] (rotate [0 0 0.5] (bag-puller m-steel-paint)))))
 ; Front pocket with a curved zip, a slate yoke over it and a stitched seam below.
@@ -8877,7 +8867,7 @@
     (translate [-0.039 0.029 0] (k-layer 2 m-charcoal (circle :r 0.01)))
     (k-layer 1 m-white (for [[x y s] [[0.02 0.034 1] [0.036 0.028 0.8] [0.05 0.036 0.7] [0.06 0.026 0.6]]]
       (translate [x y] (scale s (stroke :width 0.002
-        [[-0.007 0.003] [-0.003 0.004] [0 0] [0.003 0.004] [0.007 0.003]]))))))))
+        (polyline [[-0.007 0.003] [-0.003 0.004] [0 0] [0.003 0.004] [0.007 0.003]])))))))))
 ; Side s: a net pocket with an elastic hem, and two straps that pull the bag flat.
 (defn bag-dusk-side [s]
   (translate [(* s 0.147) 0 0.03] (union
@@ -8996,23 +8986,23 @@
   (translate [(/ (+ x0 x1) 2) (/ (+ y0 y1) 2)] (rectangle :size [(- x1 x0) (- y1 y0)])))
 ; Crayon rubbed to and fro k times between the heights y0 and y1, from x0 to x1.
 (defn line-rub [w x0 x1 y0 y1 k]
-  (stroke :width w (for [i (range (+ k 1))] [(+ x0 (* i (/ (- x1 x0) k))) (if (mod i 2) y1 y0)])))
+  (stroke :width w (polyline (for [i (range (+ k 1))] [(+ x0 (* i (/ (- x1 x0) k))) (if (= (mod i 2) 1) y1 y0)]))))
 ; The same from side to side, from the height y0 to y1.
 (defn line-rub-flat [w x0 x1 y0 y1 k]
-  (stroke :width w (for [i (range (+ k 1))] [(if (mod i 2) x1 x0) (+ y0 (* i (/ (- y1 y0) k)))])))
+  (stroke :width w (polyline (for [i (range (+ k 1))] [(if (= (mod i 2) 1) x1 x0) (+ y0 (* i (/ (- y1 y0) k)))]))))
 ; Rays or petals: n strokes from the radius r0 to r1 around x, y.
-(defn line-rays [w x y r0 r1 n] (translate [x y] (ring n (stroke :width w [[r0 0] [r1 0]]))))
+(defn line-rays [w x y r0 r1 n] (translate [x y] (ring n (stroke :width w (polyline [[r0 0] [r1 0]])))))
 ; Handwriting that cannot be read: k strokes up and down, w wide and h high.
 (defn line-hand [x y w h k seed]
-  (stroke :width 0.8 (for [i (range (+ k 1))]
-    [(+ x (* w (/ i k))) (+ y (* h (if (mod i 2) (+ 0.5 (* 0.5 (randf [seed i])))
-      (* 0.35 (randf [seed i 7])))))])))
+  (stroke :width 0.8 (polyline (for [i (range (+ k 1))]
+    [(+ x (* w (/ i k))) (+ y (* h (if (= (mod i 2) 1) (+ 0.5 (* 0.5 (randf [seed i])))
+      (* 0.35 (randf [seed i 7])))))]))))
 ; What a child wrote after the first two lines.
 (defn line-write [m x w h k x2 w2 h2 k2 seed]
   (line-ink 2 m (union (line-hand x -9 w h k seed) (line-hand x2 -24 w2 h2 k2 (+ seed 30)))))
 ; Printed words too small to read, from the list of [x y width].
 (defn line-print [m h words]
-  (line-ink 2 m (for [[x y w] words] (stroke :width h [[x y] [(+ x w) y]]))))
+  (line-ink 2 m (for [[x y w] words] (stroke :width h (polyline [[x y] [(+ x w) y]])))))
 
 ; pegs
 ; Clothes peg of plastic, 38 mm long: two halves, the coiled spring between them and its two arms.
@@ -9033,7 +9023,7 @@
 ; Portraits are measured in units of 1.6 mm, 20 wide and 24 high, centred. No faces: only what is around them.
 (defn line-ph [n m p] (line-layer n m (scale 0.0016 p)))
 ; Background, shoulders sw wide, neck and head. Level 7 is free for hair in front, 5 for hair behind.
-(defn line-bust [back shirt skin (sw 17) (y 0)]
+(defn line-bust [back shirt skin [sw :default 17] [y :default 0]]
   (union
     (line-ph 4 back (rectangle :size [20 24]))
     (line-ph 6 shirt (polygon [[(/ sw -2) -12] [(/ sw -2) (- y 8.5)] [(* sw -0.36) (- y 6.6)] [-2.4 (- y 5)]
@@ -9046,7 +9036,7 @@
   (translate [0.05 -0.058 0] (rotate [0 0 -0.08] (union
     (line-layer 2 m (difference (rectangle :size [0.06 0.064]) (rectangle :size [0.047 0.051])))
     (line-layer 2 line-m-mat (rectangle :size [0.046 0.05]))
-    (line-ink 2 line-m-ink (stroke :width 0.5 [[0 20] [0.5 21.5]]))
+    (line-ink 2 line-m-ink (stroke :width 0.5 (polyline [[0 20] [0.5 21.5]])))
     s))))
 ; 1: boy before a dark blue curtain, in a red jumper, the light from the left.
 (defn line-face-curtain []
@@ -9055,7 +9045,7 @@
     (line-ph 5 m-blue-deep (for [x [-8 -3 3 8]] (translate [x 3] (rectangle :size [1.6 17]))))
     (line-ph 7 m-hair-black (polygon [[-4.8 1] [-5 5] [-2.6 7.6] [1.6 7.6] [4.6 5.4] [4.9 0.5] [3.8 3.4]
       [0 4.6] [-3.4 3.8]]))
-    (line-ph 7 m-red-deep (stroke :width 0.8 [[-4.5 -7] [0 -8.6] [4.5 -7]]))))
+    (line-ph 7 m-red-deep (stroke :width 0.8 (polyline [[-4.5 -7] [0 -8.6] [4.5 -7]])))))
 ; 2: child in a dark cap and a black jacket with a white shirt.
 (defn line-face-cap []
   (union
@@ -9076,7 +9066,7 @@
     (line-ph 7 m-blue-deep (union
       (polygon [[-3.4 -3.6] [0 -7.4] [-2.6 -8.2] [-4.6 -5]])
       (polygon [[3.4 -3.6] [0 -7.4] [2.6 -8.2] [4.6 -5]])))
-    (line-ph 7 m-white (stroke :width 0.6 [[0 -7.6] [0 -10.4]]))))
+    (line-ph 7 m-white (stroke :width 0.6 (polyline [[0 -7.6] [0 -10.4]])))))
 ; 4: child under a grey woollen hat with ear flaps, a pale scarf at the left.
 (defn line-face-hat []
   (union
@@ -9093,12 +9083,12 @@
     (line-bust m-white m-brown m-skin :sw 15)
     (line-ph 5 m-brown-dark (polygon [[-7.6 -11] [-7 2] [-5 7.4] [-1.6 9.4] [2 9.4] [5.2 7.2] [7 2] [7.8 -11]]))
     (line-ph 7 m-brown-dark (union
-      (polygon (path :tolerance 0.3 [-6.6 -11] (bezier [-6.4 2] [-5.6 8.6] [0 8.8])
-        (bezier [-3.6 6] [-3.6 -1] [-3 -11])))
+      (fill (join :tolerance 0.3 (bezier [-6.6 -11] [-6.4 2] [-5.6 8.6] [0 8.8])
+        (bezier [0 8.8] [-3.6 6] [-3.6 -1] [-3 -11])))
       (polygon [[0 8.8] [4.4 7.6] [6.4 2] [6.8 -11] [3.2 -11] [3.8 0] [3 4.4]])))
     (line-ph 8 m-hair-brown (union
-      (stroke :width 0.5 [[0 8.6] [-2.6 6.4] [-4.8 1] [-5 -8]])
-      (stroke :width 0.5 [[0.6 8.4] [3.6 6] [5 1] [5.2 -8]])))))
+      (stroke :width 0.5 (polyline [[0 8.6] [-2.6 6.4] [-4.8 1] [-5 -8]]))
+      (stroke :width 0.5 (polyline [[0.6 8.4] [3.6 6] [5 1] [5.2 -8]]))))))
 ; 6: slim boy in a blue jumper with a white collar, on white.
 (defn line-face-jumper []
   (union
@@ -9107,8 +9097,8 @@
       [-3 6.4]]))
     (line-ph 7 m-white (polygon [[-3.4 -3.6] [-3.8 -6] [0 -7.6] [3.8 -6] [3.4 -3.6] [0 -5.6]]))
     (line-ph 7 m-navy (union
-      (stroke :width 0.7 [[-5.6 -11.6] [-5.8 -8]])
-      (stroke :width 0.7 [[5.6 -11.6] [5.8 -8]])))))
+      (stroke :width 0.7 (polyline [[-5.6 -11.6] [-5.8 -8]]))
+      (stroke :width 0.7 (polyline [[5.6 -11.6] [5.8 -8]]))))))
 ; 8: child lying in the grass in a green shirt: the picture is wider than high.
 (defn line-face-grass []
   (union
@@ -9116,7 +9106,7 @@
     (line-ph 5 m-green-pale (for [i (range 9)] (translate [(- (* i 2.7) 10.8) (+ 5 (* 3 (randf i)))]
       (rotate (- (randf [i 2]) 0.5) (line-egg 1.2 5)))))
     (line-ph 6 m-green-pale (polygon [[-12 -9.5] [-12 0] [-8 3] [-3 1] [-1 -5] [3 -9.5]]))
-    (line-ph 7 m-green (stroke :width 0.8 [[-10 -8] [-7 -1] [-4 0]]))
+    (line-ph 7 m-green (stroke :width 0.8 (polyline [[-10 -8] [-7 -1] [-4 0]])))
     (line-ph 7 m-skin-dark (translate [3 0.5] (rotate 0.5 (line-egg 11 8.6))))
     (line-ph 8 m-hair-brown (polygon [[1 5] [4.4 6.8] [8.6 5.6] [10.4 2] [9.4 -2.4] [7.4 -3.6] [7.6 0.6]
       [5.4 3.4]]))
@@ -9130,7 +9120,7 @@
       [1.4 3] [0 4] [-3.8 2.4]]))
     (line-ph 5 m-steel-paint (line-egg 13 14))
     (line-ph 7 m-steel-paint (polygon [[-5.6 -5.4] [-2 -4.6] [0 -7.4] [2 -4.6] [5.6 -5.4] [1 -10] [-1 -10]]))
-    (line-ph 8 m-white (for [s [-1 1]] (stroke :width 0.5 [[(* s 1.4) -7.4] [(* s 1.6) -11]])))))
+    (line-ph 8 m-white (for [s [-1 1]] (stroke :width 0.5 (polyline [[(* s 1.4) -7.4] [(* s 1.6) -11]]))))))
 ; 10: child with a green sun hat, a white bib and brown arms, on white.
 (defn line-face-sunhat []
   (union
@@ -9150,7 +9140,7 @@
       (polygon [[-4.8 1.4] [-4.8 5.4] [-2.4 8] [2.4 8] [4.8 5.4] [4.8 1.4] [2.6 5] [0 6.4] [-2.6 5]])
       (for [s [-1 1] i (range 4)] (translate [(* s (+ 5 (* 0.2 i))) (- 0.6 (* 2.3 i))] (line-egg 2.4 2.8)))))
     (line-ph 8 m-red (for [s [-1 1]] (translate [(* s 5.7) -8.4] (line-egg 2.2 1.4))))
-    (line-ph 7 m-pink-pale (stroke :width 0.6 [[-3 -5.4] [0 -7.4] [3 -5.4]]))))
+    (line-ph 7 m-pink-pale (stroke :width 0.6 (polyline [[-3 -5.4] [0 -7.4] [3 -5.4]])))))
 ; 12: boy with fair curls in a striped shirt.
 (defn line-face-curls []
   (union
@@ -9186,26 +9176,26 @@
 ; The title, "Das bin ich!": every letter is a little picture of its own, at its own angle.
 (defn line-title-ink [m]
   (line-ink 2 m (translate [0 -8] (union
-    (stroke :width 0.96 [[-42 -28] [-38 -27] [-37.4 -18] [-40.4 -17]]) ; D, a ladder with a snake
-    (stroke :width 0.96 [[-41 -27.8] [-41.4 -22]])
+    (stroke :width 0.96 (polyline [[-42 -28] [-38 -27] [-37.4 -18] [-40.4 -17]])) ; D, a ladder with a snake
+    (stroke :width 0.96 (polyline [[-41 -27.8] [-41.4 -22]]))
     (line-oval -30 -23 6.4 5) ; a, a hedgehog
-    (stroke :width 0.80 [[-27 -20.6] [-26.4 -25.6]])
-    (stroke :width 0.88 [[-22 -23.4] [-19.4 -22.6] [-22 -20.4] [-19.6 -19.4]]) ; s, a worm
-    (stroke :width 1.28 [[-11.4 -14] [-11.4 -20] [-7.6 -19.6] [-7.8 -16.6] [-11 -16.6]]) ; b, a boot
-    (stroke :width 1.04 [[-3 -18.4] [-2.4 -14.8]]) ; i, a candle, and its flame
-    (stroke :width 1.44 [[-2.2 -12.4] [-2 -11.8]])
-    (stroke :width 0.96 [[2.6 -17.4] [3.2 -13] [6.6 -13.6] [7.4 -18]]) ; n, a gate
-    (stroke :width 1.04 [[-24 -36] [-23.4 -32]]) ; i, a flower
-    (stroke :width 1.44 [[-23.2 -29.6] [-23 -29]])
-    (stroke :width 0.96 [[-15.6 -31] [-19 -31.4] [-19.4 -34.8] [-16 -35.4]]) ; c, a horseshoe
-    (stroke :width 0.96 [[-11.4 -28] [-11.8 -35.4]]) ; h, a chair
-    (stroke :width 0.96 [[-11.4 -32] [-8 -31.4] [-8 -35]])
-    (stroke :width 1.12 [[-3 -28] [-3.6 -32]]) ; the exclamation mark is a dripping tap
-    (stroke :width 1.28 [[-3.8 -34.6] [-3.8 -35]])))))
+    (stroke :width 0.80 (polyline [[-27 -20.6] [-26.4 -25.6]]))
+    (stroke :width 0.88 (polyline [[-22 -23.4] [-19.4 -22.6] [-22 -20.4] [-19.6 -19.4]])) ; s, a worm
+    (stroke :width 1.28 (polyline [[-11.4 -14] [-11.4 -20] [-7.6 -19.6] [-7.8 -16.6] [-11 -16.6]])) ; b, a boot
+    (stroke :width 1.04 (polyline [[-3 -18.4] [-2.4 -14.8]])) ; i, a candle, and its flame
+    (stroke :width 1.44 (polyline [[-2.2 -12.4] [-2 -11.8]]))
+    (stroke :width 0.96 (polyline [[2.6 -17.4] [3.2 -13] [6.6 -13.6] [7.4 -18]])) ; n, a gate
+    (stroke :width 1.04 (polyline [[-24 -36] [-23.4 -32]])) ; i, a flower
+    (stroke :width 1.44 (polyline [[-23.2 -29.6] [-23 -29]]))
+    (stroke :width 0.96 (polyline [[-15.6 -31] [-19 -31.4] [-19.4 -34.8] [-16 -35.4]])) ; c, a horseshoe
+    (stroke :width 0.96 (polyline [[-11.4 -28] [-11.8 -35.4]])) ; h, a chair
+    (stroke :width 0.96 (polyline [[-11.4 -32] [-8 -31.4] [-8 -35]]))
+    (stroke :width 1.12 (polyline [[-3 -28] [-3.6 -32]])) ; the exclamation mark is a dripping tap
+    (stroke :width 1.28 (polyline [[-3.8 -34.6] [-3.8 -35]]))))))
 ; The same on a sheet that hangs with its front to the wall.
 (defn line-title-plain [m]
-  (line-ink 2 m (union (stroke :width 3 [[-40 -23] [-18 -20]]) (stroke :width 3 [[-10 -17] [7 -15]])
-    (stroke :width 3 [[-23 -33] [-4 -31]]))))
+  (line-ink 2 m (union (stroke :width 3 (polyline [[-40 -23] [-18 -20]])) (stroke :width 3 (polyline [[-10 -17] [7 -15]]))
+    (stroke :width 3 (polyline [[-23 -33] [-4 -31]])))))
 ; Upper third: card, paper, heading, title and the photograph. dx is how far the paper is off the middle.
 (defn line-top [card paper ink dx plain photo]
   (union
@@ -9242,7 +9232,7 @@
     (line-layer 1 paper (translate [dx -0.0495] (rectangle :size [0.168 0.0995])))
     (translate [dx -0.099 0] drawing)))
 ; Whole sheet. It bends by fold-a below the photograph and by fold-b above the drawing, to the front if positive.
-(defn line-sheet [card paper ink photo hand drawing (dx 0) (fold-a 0) (fold-b 0) (ear 0) (bend 0) (plain 0)]
+(defn line-sheet [card paper ink photo hand drawing [dx :default 0] [fold-a :default 0] [fold-b :default 0] [ear :default 0] [bend :default 0] [plain :default false]]
   (union
     (line-top card paper ink dx plain photo)
     (translate [0 -0.1 0] (rotate [fold-a 0 0] (union
@@ -9256,23 +9246,23 @@
 (defn line-draw-lion []
   (union
     (line-ink 2 line-m-pencil (union
-      (stroke :width 0.7 (for [i (range 33)] (let [a (* i (/ tau 32)) r (if (mod i 2) 13 9)]
-        [(+ -30 (* r (cos a))) (+ 24 (* r (sin a)))])))
-      (stroke :width 0.8 (for [i (range 13)] [(+ -30 (* 7 (cos (* i (/ tau 12)))))
-        (+ 24 (* 7 (sin (* i (/ tau 12)))))]))
+      (stroke :width 0.7 (polyline (for [i (range 33)] (let [a (* i (/ tau 32)) r (if (= (mod i 2) 1) 13 9)]
+        [(+ -30 (* r (cos a))) (+ 24 (* r (sin a)))]))))
+      (stroke :width 0.8 (polyline (for [i (range 13)] [(+ -30 (* 7 (cos (* i (/ tau 12)))))
+        (+ 24 (* 7 (sin (* i (/ tau 12)))))])))
       (polygon [[-31.6 23.6] [-28.6 23.6] [-30 21.6]])
-      (stroke :width 0.6 [[-33 20.6] [-30 19.4] [-27 20.6]])
-      (stroke :width 0.9 (path :tolerance 0.4 [-18 30] (bezier [-10 34] [-4 30] [-4 22])
-        (line [-4 9] [-7 9] [-7 17])))
-      (stroke :width 0.9 [[-7 17] [-17 16] [-17 8] [-20 8] [-20 14]])
-      (stroke :width 0.8 (path :tolerance 0.4 [-4 24] (bezier [2 28] [3 34] [-1 36])))
+      (stroke :width 0.6 (polyline [[-33 20.6] [-30 19.4] [-27 20.6]]))
+      (stroke :width 0.9 (join :tolerance 0.4 (bezier [-18 30] [-10 34] [-4 30] [-4 22])
+        (polyline [[-4 9] [-7 9] [-7 17]])))
+      (stroke :width 0.9 (polyline [[-7 17] [-17 16] [-17 8] [-20 8] [-20 14]]))
+      (stroke :width 0.8 (bezier :tolerance 0.4 [-4 24] [2 28] [3 34] [-1 36]))
       (line-oval -1 37 3.4 4)
       (line-rub 0.5 -17 -6 19 28 9)
-      (stroke :width 0.7 [[14 18] [13 22] [16 24] [20 24] [21 21] [18 18] [14 18]])
-      (stroke :width 0.7 [[20 21] [30 20] [31 8]])
-      (stroke :width 0.7 [[28 8] [28 14] [19 14] [19 8]])
-      (stroke :width 0.6 [[31 19] [36 23]])
-      (stroke :width 0.5 [[10 7] [38 7]])))
+      (stroke :width 0.7 (polyline [[14 18] [13 22] [16 24] [20 24] [21 21] [18 18] [14 18]]))
+      (stroke :width 0.7 (polyline [[20 21] [30 20] [31 8]]))
+      (stroke :width 0.7 (polyline [[28 8] [28 14] [19 14] [19 8]]))
+      (stroke :width 0.6 (polyline [[31 19] [36 23]]))
+      (stroke :width 0.5 (polyline [[10 7] [38 7]]))))
     (line-ink 2 line-m-ink (union
       (line-dot -32.6 26 0.8)
       (line-dot -27.6 26 0.8)))))
@@ -9280,24 +9270,24 @@
 (defn line-draw-theatre []
   (union
     (line-ink 2 line-m-red (union
-      (stroke :width 1.8 [[4 12] [10 42] [44 44]])
-      (stroke :width 2.8 [[43 46] [42 28] [36 8]])
-      (stroke :width 1.2 [[5 10] [8 28]])))
+      (stroke :width 1.8 (polyline [[4 12] [10 42] [44 44]]))
+      (stroke :width 2.8 (polyline [[43 46] [42 28] [36 8]]))
+      (stroke :width 1.2 (polyline [[5 10] [8 28]]))))
     (line-ink 2 line-m-green (line-rub-flat 1.2 5 34 10 13.4 5))
     (line-ink 2 line-m-pencil (union
-      (stroke :width 0.5 [[13 39] [13.6 30]])
-      (stroke :width 0.5 [[29 41] [28.6 31]])
+      (stroke :width 0.5 (polyline [[13 39] [13.6 30]]))
+      (stroke :width 0.5 (polyline [[29 41] [28.6 31]]))
       (line-oval 14 28 5 5)
-      (stroke :width 0.8 [[14 25.6] [10.6 17] [17.6 17] [14 25.6]])
-      (stroke :width 0.7 [[9 23] [14 23.4] [19 25]])
-      (stroke :width 0.7 [[12.6 17] [12 14]])
-      (stroke :width 0.7 [[15.8 17] [16.4 14]])
+      (stroke :width 0.8 (polyline [[14 25.6] [10.6 17] [17.6 17] [14 25.6]]))
+      (stroke :width 0.7 (polyline [[9 23] [14 23.4] [19 25]]))
+      (stroke :width 0.7 (polyline [[12.6 17] [12 14]]))
+      (stroke :width 0.7 (polyline [[15.8 17] [16.4 14]]))
       (line-oval 28 29 5.4 5)
-      (stroke :width 0.8 [[25.6 31] [25 34] [28 32] [31 34] [30.4 31]])
-      (stroke :width 0.8 [[28 26] [28 18] [25 14]])
-      (stroke :width 0.8 [[28 18] [31 14]])
-      (stroke :width 0.7 [[22 22] [28 24] [34 21]])
-      (stroke :width 0.4 (for [i (range 9)] [(+ 12 (* 3.6 i)) (if (mod i 2) 39 36.6)]))))))
+      (stroke :width 0.8 (polyline [[25.6 31] [25 34] [28 32] [31 34] [30.4 31]]))
+      (stroke :width 0.8 (polyline [[28 26] [28 18] [25 14]]))
+      (stroke :width 0.8 (polyline [[28 18] [31 14]]))
+      (stroke :width 0.7 (polyline [[22 22] [28 24] [34 21]]))
+      (stroke :width 0.4 (polyline (for [i (range 9)] [(+ 12 (* 3.6 i)) (if (= (mod i 2) 1) 39 36.6)])))))))
 ; 3: red castle in thick felt pen: a burning upper storey, and a wall with towers of all heights.
 (defn line-draw-castle []
   (union
@@ -9310,13 +9300,13 @@
       (polygon [[17 14] [19 19] [21 23] [24 19] [25 14]])
       (polygon [[25 14] [27 20] [29 16] [31 19] [33 15] [35 19] [36 12]])
       (line-rect 32 5.4 37 13)
-      (stroke :width 0.7 [[21 22] [21 28]])
+      (stroke :width 0.7 (polyline [[21 22] [21 28]]))
       (polygon [[21 40] [27 38.4] [21 36.6]])))
     (line-ink 3 line-m-paper (union
-      (stroke :width 0.7 [[4 22] [5 27]])
-      (stroke :width 0.6 [[9 23] [9.6 29]])
-      (stroke :width 0.7 [[16 22] [16 28]])
-      (stroke :width 0.6 [[22 23] [21.4 28.6]])
+      (stroke :width 0.7 (polyline [[4 22] [5 27]]))
+      (stroke :width 0.6 (polyline [[9 23] [9.6 29]]))
+      (stroke :width 0.7 (polyline [[16 22] [16 28]]))
+      (stroke :width 0.6 (polyline [[22 23] [21.4 28.6]]))
       (translate [18 6] (union (rectangle :size [4 6]) (translate [0 3] (circle :r 2))))
       (line-rect 6 10 8 13)
       (line-rect 11 9.6 13 12.6)
@@ -9328,20 +9318,20 @@
     (line-ink 2 line-m-pencil (union
       (translate [-4 44] (shell 0.7 (line-egg 7 8)))
       (line-rub 0.5 -7.4 -0.6 46 49 7)
-      (stroke :width 0.8 [[-4 40] [-7 27] [0 26] [-4 40]])
-      (stroke :width 0.7 [[-5 37] [-12 32] [-14 27]])
-      (stroke :width 0.7 [[-3.4 37] [4 41] [8 46]])
-      (stroke :width 0.8 [[-6 27] [-9 14] [-13 13]])
-      (stroke :width 0.8 [[-1.4 26] [-1 13] [2.4 12]])
+      (stroke :width 0.8 (polyline [[-4 40] [-7 27] [0 26] [-4 40]]))
+      (stroke :width 0.7 (polyline [[-5 37] [-12 32] [-14 27]]))
+      (stroke :width 0.7 (polyline [[-3.4 37] [4 41] [8 46]]))
+      (stroke :width 0.8 (polyline [[-6 27] [-9 14] [-13 13]]))
+      (stroke :width 0.8 (polyline [[-1.4 26] [-1 13] [2.4 12]]))
       (translate [13 48] (shell 0.7 (circle :r 2.6)))
       (translate [24 18] (shell 0.7 (line-egg 15 7)))
       (translate [33 24] (shell 0.7 (line-egg 7 6)))
       (polygon [[31 26] [30 21] [28.6 24]])
-      (stroke :width 0.7 [[17 20] [12 24] [12 27]])
-      (stroke :width 0.8 [[19 15] [18 8]])
-      (stroke :width 0.8 [[22 14.6] [22 8]])
-      (stroke :width 0.8 [[28 15] [29 8]])
-      (stroke :width 0.8 [[30.4 16] [33 8.6]])))
+      (stroke :width 0.7 (polyline [[17 20] [12 24] [12 27]]))
+      (stroke :width 0.8 (polyline [[19 15] [18 8]]))
+      (stroke :width 0.8 (polyline [[22 14.6] [22 8]]))
+      (stroke :width 0.8 (polyline [[28 15] [29 8]]))
+      (stroke :width 0.8 (polyline [[30.4 16] [33 8.6]]))))
     (line-ink 2 line-m-ink (union
       (line-dot -13 13.4 1.2)
       (line-dot 2.6 12.4 1.2)
@@ -9352,15 +9342,15 @@
 (defn line-draw-cage []
   (union
     (line-ink 2 m-purple-pale (union
-      (stroke :width 1.1 [[-22 6] [-22 32] [17 31] [18 6]])
-      (stroke :width 0.8 [[-22 32] [-16 36] [21 35] [17 31]])))
+      (stroke :width 1.1 (polyline [[-22 6] [-22 32] [17 31] [18 6]]))
+      (stroke :width 0.8 (polyline [[-22 32] [-16 36] [21 35] [17 31]]))))
     (line-ink 2 line-m-pencil (union
       (translate [-10 18] (shell 0.8 (line-egg 9 17)))
       (line-dot -13 25.4 1.5)
       (line-dot -7 25.4 1.5)
-      (stroke :width 0.6 [[-12.4 16] [-12.4 11]])
-      (stroke :width 0.6 [[-7.6 16] [-7.6 11]])
-      (stroke :width 0.6 [[4 9.6] [8.4 9.6]])))
+      (stroke :width 0.6 (polyline [[-12.4 16] [-12.4 11]]))
+      (stroke :width 0.6 (polyline [[-7.6 16] [-7.6 11]]))
+      (stroke :width 0.6 (polyline [[4 9.6] [8.4 9.6]]))))
     (line-ink 2 line-m-ink (union
       (line-dot -11.6 21.4 0.65)
       (line-dot -8.4 21.4 0.65)
@@ -9373,11 +9363,11 @@
       (line-dot 8.8 23.6 1.5)
       (line-rub 0.6 3.4 8.6 11 16 6)))
     (line-ink 2 line-m-green (union
-      (stroke :width 1 [[-32 6] [-20 4.6] [0 5] [20 4] [34 6]])
+      (stroke :width 1 (polyline [[-32 6] [-20 4.6] [0 5] [20 4] [34 6]]))
       (line-rub 1.0 -31 33 4.6 7.4 20)
-      (stroke :width 0.8 [[-31 6] [-30 11]])
+      (stroke :width 0.8 (polyline [[-31 6] [-30 11]]))
       (line-rays 1.1 -30 13 1 3.6 6)
-      (stroke :width 0.8 [[26 5] [26 13]])))
+      (stroke :width 0.8 (polyline [[26 5] [26 13]]))))
     (line-ink 2 line-m-yellow (line-rays 1.3 26 16 1 4 7))
     (line-ink 3 line-m-green (line-dot 26 16 1.2))))
 ; 6: table tennis: a girl in a yellow skirt, the grey table, and a boy behind his own bat.
@@ -9386,27 +9376,27 @@
     (line-ink 2 line-m-pencil (union
       (translate [-31 43] (shell 0.9 (line-egg 7 8)))
       (line-rub 0.9 -34.4 -27.6 44 48 6)
-      (stroke :width 1.2 [[-33.6 22] [-33.6 9]])
-      (stroke :width 1.2 [[-28.8 22] [-28.6 9]])
+      (stroke :width 1.2 (polyline [[-33.6 22] [-33.6 9]]))
+      (stroke :width 1.2 (polyline [[-28.8 22] [-28.6 9]]))
       (polygon [[-22 9] [-16 30] [6 28] [4 10]])
       (translate [28 16] (shell 0.9 (rectangle :size [9 13])))
       (line-rub-flat 0.6 24.6 31.4 11 22 9)
-      (stroke :width 0.8 [[32.6 20] [36 23] [35.6 14]])))
+      (stroke :width 0.8 (polyline [[32.6 20] [36 23] [35.6 14]]))))
     (line-ink 2 line-m-red (union
       (line-rub-flat 1.3 -35 -27.6 32 39 7)
-      (stroke :width 1.6 [[-28 37] [-22 34] [-17 40]])
-      (stroke :width 1.4 [[-34 38] [-37 31]])
+      (stroke :width 1.6 (polyline [[-28 37] [-22 34] [-17 40]]))
+      (stroke :width 1.4 (polyline [[-34 38] [-37 31]]))
       (line-oval -13.4 44.6 5.4 5.6)
-      (stroke :width 0.8 [[-17 40] [-15 42.6]])
+      (stroke :width 0.8 (polyline [[-17 40] [-15 42.6]]))
       (line-oval 29 30 7 7)
-      (stroke :width 1 [[25.6 27] [18 33] [14 36]])
+      (stroke :width 1 (polyline [[25.6 27] [18 33] [14 36]]))
       (polygon [[13 34] [18 37] [14 40.6]])
       (line-rub-flat 1.2 -42 36 6 8.6 3)))
     (line-ink 2 line-m-yellow (polygon [[-34.6 32] [-27.6 32] [-25.6 22] [-37 22]]))
     (line-ink 3 line-m-frame (union
-      (stroke :width 1 [[-22 9] [-16 30] [6 28]])
+      (stroke :width 1 (polyline [[-22 9] [-16 30] [6 28]]))
       (line-rub 0.5 -15 3 22 27 13)))
-    (line-ink 3 line-m-paper (stroke :width 0.8 [[-18 20] [5 19.4]]))
+    (line-ink 3 line-m-paper (stroke :width 0.8 (polyline [[-18 20] [5 19.4]])))
     (line-ink 2 m-orange (line-dot 2 42 1.1))))
 ; 7: orange racing car with its driver, flames and speed lines, above a road of grey stones.
 (defn line-draw-racer []
@@ -9420,39 +9410,39 @@
       (line-dot 2 25 1.5)
       (line-dot 17 25 1.5)))
     (line-ink 2 line-m-orange (union
-      (stroke :width 1 [[-33 34] [-14 34.6]])
-      (stroke :width 0.8 [[-30 31] [-16 31]])
-      (stroke :width 0.8 [[-34 28] [-26 28]])
-      (stroke :width 0.8 [[-31 23] [-24 23.4]])
-      (stroke :width 1.1 (path :tolerance 0.3 [5.6 42] (arc [11 41.6] :through [8.4 45])))))
+      (stroke :width 1 (polyline [[-33 34] [-14 34.6]]))
+      (stroke :width 0.8 (polyline [[-30 31] [-16 31]]))
+      (stroke :width 0.8 (polyline [[-34 28] [-26 28]]))
+      (stroke :width 0.8 (polyline [[-31 23] [-24 23.4]]))
+      (stroke :width 1.1 (arc :tolerance 0.3 [5.6 42] [11 41.6] :through [8.4 45]))))
     (line-ink 3 line-m-sky (polygon [[4 33] [5 38] [9 38.6] [11 33]]))
     (line-ink 2 m-skin (line-oval 8 41 4 4.4))
     (line-ink 2 line-m-ink (union
-      (stroke :width 0.9 [[11 35] [14 38]])
+      (stroke :width 0.9 (polyline [[11 35] [14 38]]))
       (polygon [[18 35.4] [23 38] [23 33.4]])))
     (line-ink 3 line-m-paper (translate [-3 28.6] (k-text 1 [n-1] 3 :pen 0.22)))
     (line-ink 2 m-slate (union
-      (stroke :width 0.9 [[-38 17] [-20 18] [0 17.4] [20 18.6] [40 17]])
-      (stroke :width 0.9 [[-38 11] [-20 10] [0 12] [20 12.6] [40 13]])
+      (stroke :width 0.9 (polyline [[-38 17] [-20 18] [0 17.4] [20 18.6] [40 17]]))
+      (stroke :width 0.9 (polyline [[-38 11] [-20 10] [0 12] [20 12.6] [40 13]]))
       (for [i (range 9)] (translate [(+ -34 (* 8.6 i)) (+ 14.4 (* 0.12 i))]
         (rectangle :size [(+ 3 (* 2.6 (randf [i 5]))) 1.1])))
-      (stroke :width 0.7 [[-37 17] [-38 11]])))))
+      (stroke :width 0.7 (polyline [[-37 17] [-38 11]]))))))
 ; 8: red tractor with a cab, a black exhaust and two grey wheels.
 (defn line-draw-tractor []
   (union
     (line-ink 2 line-m-red (union
       (polygon [[-37 37] [-36 30] [-14 27] [2 29] [2 34] [-8 33.4]])
-      (stroke :width 1.8 [[-6 31] [-5 48] [15 49]])
-      (stroke :width 3 [[14 50] [16 38]])
+      (stroke :width 1.8 (polyline [[-6 31] [-5 48] [15 49]]))
+      (stroke :width 3 (polyline [[14 50] [16 38]]))
       (line-rect -7 27 -3 34)))
     (line-ink 3 m-red (line-rub 0.8 -35 0 30 35 19))
     (line-ink 3 m-orange (line-oval -35 34 3.4 4.6))
     (line-ink 2 m-pink (line-rect -8 30 -5 45))
-    (line-ink 2 m-pink-pale (stroke :width 0.7 [[-3 46] [-3 35] [12 35] [12 46]]))
+    (line-ink 2 m-pink-pale (stroke :width 0.7 (polyline [[-3 46] [-3 35] [12 35] [12 46]])))
     (line-ink 2 line-m-ink (union
-      (stroke :width 2.2 [[-12 47] [-12 37]])
-      (stroke :width 0.8 [[-14 49] [-10 47.6]])
-      (stroke :width 0.8 [[2 40] [6 43]])
+      (stroke :width 2.2 (polyline [[-12 47] [-12 37]]))
+      (stroke :width 0.8 (polyline [[-14 49] [-10 47.6]]))
+      (stroke :width 0.8 (polyline [[2 40] [6 43]]))
       (translate [6 43] (rotate 0.6 (rectangle :size [1 4])))))
     (line-ink 2 line-m-pencil (union
       (translate [-23 18] (shell 1.4 (line-egg 14 21)))
@@ -9460,45 +9450,45 @@
       (translate [14 23] (shell 1.4 (line-egg 25 27)))
       (translate [14 23] (shell 0.8 (line-egg 11 12)))
       (line-rays 0.8 14 23 6 11.4 9)
-      (stroke :width 0.8 [[-16 21] [2 22]])
-      (stroke :width 0.6 [[-38 7] [-10 8] [38 7]])))
+      (stroke :width 0.8 (polyline [[-16 21] [2 22]]))
+      (stroke :width 0.6 (polyline [[-38 7] [-10 8] [38 7]]))))
     (line-ink 3 line-m-frame (union
-      (stroke :width 1.6 [[-26 27] [-20 13] [-21 10]])
-      (stroke :width 1.8 [[18 36] [25 28] [25 17] [21 11]])))))
+      (stroke :width 1.6 (polyline [[-26 27] [-20 13] [-21 10]]))
+      (stroke :width 1.8 (polyline [[18 36] [25 28] [25 17] [21 11]]))))))
 ; 9: football on a green pitch under a strip of sky: sun, goalkeeper and three players.
 (defn line-draw-football []
   (union
     (line-ink 2 line-m-sky (union
       (line-rub-flat 1.6 -41 42 48 53.4 7)
-      (stroke :width 1.4 [[-41 50] [-41 24]])
-      (stroke :width 1.2 [[42 50] [42 26]])))
+      (stroke :width 1.4 (polyline [[-41 50] [-41 24]]))
+      (stroke :width 1.2 (polyline [[42 50] [42 26]]))))
     (line-ink 2 line-m-green (union
-      (stroke :width 2.4 [[-41 24] [-40 10] [-32 6]])
+      (stroke :width 2.4 (polyline [[-41 24] [-40 10] [-32 6]]))
       (line-rub-flat 1.2 -38 42 3 6.4 5)
-      (stroke :width 1.4 [[42 26] [42 5]])))
+      (stroke :width 1.4 (polyline [[42 26] [42 5]]))))
     (line-ink 2 line-m-yellow (union
       (line-oval -22 36 9 11)
       (line-rays 0.7 -22 36 6 9 11)
-      (stroke :width 0.7 [[-36 46] [-28 41]])))
+      (stroke :width 0.7 (polyline [[-36 46] [-28 41]]))))
     (line-ink 2 line-m-pencil (union
-      (stroke :width 0.6 [[-14 25] [36 26]])
+      (stroke :width 0.6 (polyline [[-14 25] [36 26]]))
       (translate [9 43] (shell 0.8 (circle :r 2.8)))
-      (stroke :width 1 [[9 40] [12 25] [11 14]])
-      (stroke :width 0.9 [[4 46] [10 37] [17 44]])
-      (stroke :width 0.9 [[11 14] [3 9]])
-      (stroke :width 0.9 [[11 14] [19 10]])
+      (stroke :width 1 (polyline [[9 40] [12 25] [11 14]]))
+      (stroke :width 0.9 (polyline [[4 46] [10 37] [17 44]]))
+      (stroke :width 0.9 (polyline [[11 14] [3 9]]))
+      (stroke :width 0.9 (polyline [[11 14] [19 10]]))
       (translate [-6 35] (shell 0.7 (circle :r 2.2)))
-      (stroke :width 0.8 [[-6 33] [-5 23] [-8 16]])
-      (stroke :width 0.8 [[-5 23] [-2 16]])
-      (stroke :width 0.8 [[-11 29] [-5.6 29.6] [0 28]])
+      (stroke :width 0.8 (polyline [[-6 33] [-5 23] [-8 16]]))
+      (stroke :width 0.8 (polyline [[-5 23] [-2 16]]))
+      (stroke :width 0.8 (polyline [[-11 29] [-5.6 29.6] [0 28]]))
       (translate [28 34] (shell 0.7 (circle :r 2.2)))
-      (stroke :width 0.8 [[28 32] [28 22] [25 11]])
-      (stroke :width 0.8 [[28 22] [31 11]])
-      (stroke :width 0.8 [[23 29] [28 29.4] [33 27]])
+      (stroke :width 0.8 (polyline [[28 32] [28 22] [25 11]]))
+      (stroke :width 0.8 (polyline [[28 22] [31 11]]))
+      (stroke :width 0.8 (polyline [[23 29] [28 29.4] [33 27]]))
       (for [i (range 3)] (translate [37 (+ 14 (* 3 i))] (rectangle :size [6 0.5])))))
     (line-ink 2 line-m-red (union
-      (stroke :width 0.8 [[34 12] [34 24] [40 24] [40 12]])
-      (stroke :width 0.6 [[-27 20] [-24 23] [-27 24]])))
+      (stroke :width 0.8 (polyline [[34 12] [34 24] [40 24] [40 12]]))
+      (stroke :width 0.6 (polyline [[-27 20] [-24 23] [-27 24]]))))
     (line-ink 2 line-m-ink (translate [-14 14] (shell 0.7 (circle :r 1.8))))))
 ; 10: the seaside: a big sun and a banana as large as a boat, a brown dog, the blue sea.
 (defn line-draw-banana []
@@ -9508,72 +9498,69 @@
     (line-ink 3 line-m-yellow (union
       (line-oval -41 50 11 9)
       (for [i (range 9)] (translate [-41 50] (rotate (- (* i -0.2) 0.05)
-        (stroke :width 0.9 [[7 0] [(+ 14 (* 3 (mod i 2))) 0]]))))))
-    (line-ink 4 m-orange (stroke :width 0.8 [[-44 52] [-40 50] [-42 47]]))
-    (line-ink 3 m-yellow (polygon (path :tolerance 0.3 [-14 46] (bezier [-16 26] [-28 14] [-45 14])
-      (line [-45 24]) (bezier [-32 26] [-24 32] [-18 47]))))
+        (stroke :width 0.9 (polyline [[7 0] [(+ 14 (* 3 (mod i 2))) 0]])))))))
+    (line-ink 4 m-orange (stroke :width 0.8 (polyline [[-44 52] [-40 50] [-42 47]])))
+    (line-ink 3 m-yellow (fill (join :tolerance 0.3 (bezier [-14 46] [-16 26] [-28 14] [-45 14]) (bezier [-45 24] [-32 26] [-24 32] [-18 47]))))
     (line-ink 4 m-brown (union
-      (stroke :width 0.9 (path :tolerance 0.3 [-16 44] (bezier [-20 28] [-30 20] [-44 19])))
+      (stroke :width 0.9 (bezier :tolerance 0.3 [-16 44] [-20 28] [-30 20] [-44 19]))
       (polygon [[-14 41] [0 37] [6 39] [4 42] [-2 40] [-12 43]])))
-    (line-ink 4 m-yellow-deep (stroke :width 0.8 (path :tolerance 0.3 [-17 45]
-      (bezier [-22 31] [-31 23] [-44 22]))))
+    (line-ink 4 m-yellow-deep (stroke :width 0.8 (bezier :tolerance 0.3 [-17 45] [-22 31] [-31 23] [-44 22])))
     (line-ink 4 m-brown-dark (polygon [[-18 46] [-19 49] [-14 50] [-13 46]]))
     (line-ink 2 line-m-pencil (union
-      (stroke :width 1.1 (path :tolerance 0.3 [-10 36] (bezier [-14 20] [-24 9] [-40 8])))
+      (stroke :width 1.1 (bezier :tolerance 0.3 [-10 36] [-14 20] [-24 9] [-40 8]))
       (for [i (range 3)] (translate [(+ 6 (* 6 i)) (+ 28 (* 2 (mod i 2)))]
-        (stroke :width 0.8 [[-2 1] [0 0] [2 1]])))))
+        (stroke :width 0.8 (polyline [[-2 1] [0 0] [2 1]]))))))
     (line-ink 3 line-m-pencil (line-rub 0.9 -12 -2 26 36 9))
     (line-ink 2 m-brown (union
-      (stroke :width 1.2 [[-10 27] [-11 20]])
-      (stroke :width 1.2 [[-3 27] [-3 20]])
-      (stroke :width 1 [[-42 6] [-10 5] [24 6]])))
+      (stroke :width 1.2 (polyline [[-10 27] [-11 20]]))
+      (stroke :width 1.2 (polyline [[-3 27] [-3 20]]))
+      (stroke :width 1 (polyline [[-42 6] [-10 5] [24 6]]))))
     (line-ink 2 m-blue (line-rect 26 6 46 52))
     (line-ink 3 line-m-sky (line-rub 1 27 45 7 51 12))
     (line-ink 4 m-navy (line-rub 0.9 29 41 12 46 8))
     (line-ink 4 m-green-deep (line-oval 37 30 8 13))
-    (line-ink 5 line-m-green (stroke :width 0.8 [[34 26] [37 36] [40 27]]))
+    (line-ink 5 line-m-green (stroke :width 0.8 (polyline [[34 26] [37 36] [40 27]])))
     (line-ink 2 m-tan (union
-      (stroke :width 1.6 [[-14 14] [0 20] [12 14] [25 13]])
+      (stroke :width 1.6 (polyline [[-14 14] [0 20] [12 14] [25 13]]))
       (line-rub-flat 0.8 -20 24 8 12 5)))))
 ; 11: a child at the door of its room, with a paper plane. The door frame is brown.
 (defn line-draw-plane []
   (union
     (line-ink 2 m-brown (union
-      (stroke :width 1.8 [[-32 6] [-32 47] [-10 49]])
-      (stroke :width 2.4 [[32 49.6] [36 34] [38 20]])
-      (stroke :width 0.9 [[18 25] [28.6 28.6]])))
-    (line-ink 2 m-oak-light (stroke :width 1.8 [[-10 49] [32 49.6]]))
+      (stroke :width 1.8 (polyline [[-32 6] [-32 47] [-10 49]]))
+      (stroke :width 2.4 (polyline [[32 49.6] [36 34] [38 20]]))
+      (stroke :width 0.9 (polyline [[18 25] [28.6 28.6]]))))
+    (line-ink 2 m-oak-light (stroke :width 1.8 (polyline [[-10 49] [32 49.6]])))
     (line-ink 2 m-purple-pale (translate [-18 36] (shell 1.2 (line-egg 8 9))))
     (line-ink 3 line-m-ink (union
       (line-dot -19.6 36.6 0.65)
       (line-dot -16.6 36.6 0.65)))
-    (line-ink 3 line-m-red (stroke :width 0.6 [[-20 34] [-18 33.2] [-16.4 34]]))
+    (line-ink 3 line-m-red (stroke :width 0.6 (polyline [[-20 34] [-18 33.2] [-16.4 34]])))
     (line-ink 2 line-m-sky (union
       (line-rub-flat 1 -20.6 -14.6 24 30 6)
       (line-oval 45 48 8 6)))
     (line-ink 2 line-m-ink (union
-      (stroke :width 0.9 [[-20 30] [-25 25] [-23 23]])
-      (stroke :width 0.9 [[-15 30] [-11 26] [-12 23]])
-      (stroke :width 1 [[-19.6 24] [-19 12] [-22 11]])
-      (stroke :width 1 [[-15.4 24] [-14 12] [-10 12]])))
+      (stroke :width 0.9 (polyline [[-20 30] [-25 25] [-23 23]]))
+      (stroke :width 0.9 (polyline [[-15 30] [-11 26] [-12 23]]))
+      (stroke :width 1 (polyline [[-19.6 24] [-19 12] [-22 11]]))
+      (stroke :width 1 (polyline [[-15.4 24] [-14 12] [-10 12]]))))
     (line-ink 2 line-m-red (union
       (polygon [[18 25] [28 30] [27 27]])
       (translate [33 28] (circle :r 1.4))))
-    (line-ink 2 line-m-pencil (stroke :width 0.5 [[-8 26] [0 29] [8 25] [16 25]]))
+    (line-ink 2 line-m-pencil (stroke :width 0.5 (polyline [[-8 26] [0 29] [8 25] [16 25]])))
     (line-ink 2 line-m-yellow (line-rub-flat 1 -43 -36 46 52 5))
     (line-ink 3 m-sky (line-rub-flat 0.7 42 48 46 50 4))
-    (line-ink 2 m-tan (stroke :width 0.8 [[-30 8] [34 8]]))))
+    (line-ink 2 m-tan (stroke :width 0.8 (polyline [[-30 8] [34 8]])))))
 ; 12: a house under a rainbow, with a path, a fence and a smoking chimney.
 (defn line-draw-house []
   (union
     (for [[r m] [[25 line-m-red] [23 m-orange-pale] [21 line-m-yellow] [19 line-m-green] [17 line-m-sky]
-      [15 m-purple-pale]]] (line-ink 2 m (stroke :width 2 (for [i (range 13)]
-        [(+ 12 (* r (cos (* i (/ pi 12))))) (+ 22 (* r (sin (* i (/ pi 8)))))]))))
+      [15 m-purple-pale]]] (line-ink 2 m (stroke :width 2 (polyline (for [i (range 13)]
+        [(+ 12 (* r (cos (* i (/ pi 12))))) (+ 22 (* r (sin (* i (/ pi 8)))))])))))
     (line-ink 3 line-m-yellow (line-rect -34 8 -8 26))
     (line-ink 4 line-m-red (polygon [[-38 25] [-21 40] [-4 25]]))
     (line-ink 5 m-red-deep (line-rect -14 33 -10 42))
-    (line-ink 2 line-m-pencil (stroke :width 0.9 (path :tolerance 0.3 [-12 43]
-      (bezier [-7 46] [-16 48] [-10 52]))))
+    (line-ink 2 line-m-pencil (stroke :width 0.9 (bezier :tolerance 0.3 [-12 43] [-7 46] [-16 48] [-10 52])))
     (line-ink 4 m-brown (line-rect -24 8 -18 18))
     (line-ink 5 m-yellow (line-dot -19.2 13 0.5))
     (line-ink 4 line-m-sky (for [x [-30 -13]] (translate [x 19] (rectangle :size [5 5]))))
@@ -9588,22 +9575,22 @@
   (union
     (line-ink 2 line-m-sky (line-rect -42 6 42 26))
     (line-ink 3 m-sky (for [j (range 4)] (stroke :width 0.8
-      (for [i (range 17)] [(+ -40 (* 5 i)) (+ 9 (* 5 j) (* 1.4 (mod i 2)))]))))
+      (polyline (for [i (range 17)] [(+ -40 (* 5 i)) (+ 9 (* 5 j) (* 1.4 (mod i 2)))])))))
     (line-ink 4 m-red (line-oval -8 25 17 8))
     (line-ink 5 m-white (for [s [-1 1]] (translate [(+ -8 (* s 6.4)) 25] (rectangle :size [2 5]))))
     (line-ink 5 m-skin (union
       (line-oval -8 33 8 9)
-      (stroke :width 1.6 [[-12 27] [-19 34]])
-      (stroke :width 1.6 [[-4 27] [3 34]])))
+      (stroke :width 1.6 (polyline [[-12 27] [-19 34]]))
+      (stroke :width 1.6 (polyline [[-4 27] [3 34]]))))
     (line-ink 6 m-hair-red (polygon [[-12.4 34] [-11 38.4] [-5 38.4] [-3.6 34] [-8 36]]))
     (line-ink 6 line-m-ink (union
       (line-dot -9.6 33 0.55)
       (line-dot -6.4 33 0.55)))
     (line-ink 3 m-ash (union
-      (stroke :width 1.2 [[30 10] [30 36] [34 36] [34 10]])
+      (stroke :width 1.2 (polyline [[30 10] [30 36] [34 36] [34 10]]))
       (for [i (range 5)] (translate [32 (+ 12 (* 4.6 i))] (rectangle :size [4 0.9])))))
     (line-ink 2 m-brown (line-rect -44 38 -24 40))
-    (line-ink 2 m-ash (stroke :width 1.6 [[-42 38] [-42 26]]))
+    (line-ink 2 m-ash (stroke :width 1.6 (polyline [[-42 38] [-42 26]])))
     (line-ink 2 line-m-yellow (line-rays 1 36 50 4 7.4 10))
     (line-ink 3 m-yellow (line-oval 36 50 6 6))))
 ; 14: riding: a brown horse with a girl on it, and a jump of red and white poles.
@@ -9614,21 +9601,21 @@
       (polygon [[-4 27] [4 40] [9 39] [4 24]])
       (polygon [[3 41] [6 43] [16 36] [14 33] [7 35]])
       (polygon [[4 41] [4.4 45] [7 42]])
-      (stroke :width 2.2 [[-21 22] [-22 14] [-20 7]])
-      (stroke :width 2.2 [[-16 21] [-16 13] [-17 7]])
-      (stroke :width 2.2 [[-6 21] [-5 14] [-7 7]])
-      (stroke :width 2.2 [[-2 22] [2 16] [6 13]])))
+      (stroke :width 2.2 (polyline [[-21 22] [-22 14] [-20 7]]))
+      (stroke :width 2.2 (polyline [[-16 21] [-16 13] [-17 7]]))
+      (stroke :width 2.2 (polyline [[-6 21] [-5 14] [-7 7]]))
+      (stroke :width 2.2 (polyline [[-2 22] [2 16] [6 13]]))))
     (line-ink 3 m-black (union
-      (stroke :width 1.6 [[3 42] [-1 36] [-3 30]])
+      (stroke :width 1.6 (polyline [[3 42] [-1 36] [-3 30]]))
       (for [[x y] [[-20 6.6] [-17 6.6] [-7 6.6] [6.6 12.4]]] (translate [x y] (rectangle :size [3 1.6])))))
     (line-ink 3 line-m-ink (line-dot 8 39 0.6))
-    (line-ink 2 m-black (stroke :width 1.6 (path :tolerance 0.3 [-23 28] (bezier [-30 28] [-30 20] [-28 14]))))
+    (line-ink 2 m-black (stroke :width 1.6 (bezier :tolerance 0.3 [-23 28] [-30 28] [-30 20] [-28 14])))
     (line-ink 3 m-blue (polygon [[-14 29] [-8 29] [-7 39] [-13 39]]))
     (line-ink 3 m-skin (line-oval -10 43 6 7))
     (line-ink 4 m-black (translate [-10 45] (intersection (circle :r 4) (translate [0 5] (rectangle :size 10)))))
-    (line-ink 4 m-skin (stroke :width 1.2 [[-8 37] [-2 34] [4 35]]))
-    (line-ink 4 m-navy (stroke :width 2 [[-11 30] [-8 24] [-9 20]]))
-    (line-ink 4 line-m-ink (stroke :width 0.6 [[4 35] [12 35]]))
+    (line-ink 4 m-skin (stroke :width 1.2 (polyline [[-8 37] [-2 34] [4 35]])))
+    (line-ink 4 m-navy (stroke :width 2 (polyline [[-11 30] [-8 24] [-9 20]])))
+    (line-ink 4 line-m-ink (stroke :width 0.6 (polyline [[4 35] [12 35]])))
     (line-ink 2 m-ash (for [x [22 42]] (translate [x 14] (rectangle :size [2 20]))))
     (line-ink 3 m-red (for [y [10 15 20]] (translate [32 y] (rectangle :size [20 1.8]))))
     (line-ink 4 m-white (for [y [10 15 20] x [26 32 38]] (translate [x y] (rectangle :size [3 1.8]))))
@@ -9637,25 +9624,25 @@
 (defn line-draw-bicycle []
   (union
     (line-ink 2 line-m-ink (for [x [-14 14]] (translate [x 16]
-      (union (shell 1.2 (circle :r 8)) (ring 8 (stroke :width 0.4 [[0 0] [8 0]]))))))
+      (union (shell 1.2 (circle :r 8)) (ring 8 (stroke :width 0.4 (polyline [[0 0] [8 0]])))))))
     (line-ink 3 m-blue (union
-      (stroke :width 1.6 [[-14 16] [-6 27] [8 27] [0 16] [-14 16]])
-      (stroke :width 1.6 [[-6 27] [0 16]])
-      (stroke :width 1.6 [[14 16] [8 27] [7 31]])))
+      (stroke :width 1.6 (polyline [[-14 16] [-6 27] [8 27] [0 16] [-14 16]]))
+      (stroke :width 1.6 (polyline [[-6 27] [0 16]]))
+      (stroke :width 1.6 (polyline [[14 16] [8 27] [7 31]]))))
     (line-ink 3 line-m-ink (union
-      (stroke :width 1.2 [[4 32] [10 31]])
-      (stroke :width 2 [[-9 29] [-3 29]])))
+      (stroke :width 1.2 (polyline [[4 32] [10 31]]))
+      (stroke :width 2 (polyline [[-9 29] [-3 29]]))))
     (line-ink 4 line-m-ink (translate [0 16] (shell 0.8 (circle :r 2.6))))
-    (line-ink 4 m-navy (stroke :width 2 [[-5 30] [1 24] [0 14]]))
-    (line-ink 4 m-red (stroke :width 3.4 [[-5 31] [-2 40]]))
-    (line-ink 5 m-skin (stroke :width 1.4 [[-2 39] [3 34] [7 33]]))
+    (line-ink 4 m-navy (stroke :width 2 (polyline [[-5 30] [1 24] [0 14]])))
+    (line-ink 4 m-red (stroke :width 3.4 (polyline [[-5 31] [-2 40]])))
+    (line-ink 5 m-skin (stroke :width 1.4 (polyline [[-2 39] [3 34] [7 33]])))
     (line-ink 4 m-skin (line-oval -1 46 7 8))
     (line-ink 5 m-green (translate [-1 47] (intersection (circle :r 4.4) (translate [0 5] (rectangle :size 10)))))
-    (line-ink 5 m-white (stroke :width 0.8 [[-4 49] [2 49]]))
+    (line-ink 5 m-white (stroke :width 0.8 (polyline [[-4 49] [2 49]])))
     (line-ink 2 line-m-green (polygon [[-44 2] [-44 5] [-14 7] [14 7] [44 3] [44 2]]))
     (line-ink 2 line-m-pencil (union
-      (stroke :width 0.7 [[-30 26] [-24 26]])
-      (stroke :width 0.7 [[-32 20] [-26 20]])))
+      (stroke :width 0.7 (polyline [[-30 26] [-24 26]]))
+      (stroke :width 0.7 (polyline [[-32 20] [-26 20]]))))
     (line-ink 2 line-m-sky (union
       (line-oval 32 44 14 6)
       (line-oval 28 47 8 6)))))
@@ -9663,10 +9650,10 @@
 (defn line-draw-cat []
   (union
     (line-ink 2 m-magenta (line-oval -6 8 48 9))
-    (line-ink 3 m-pink (stroke :width 0.8 [[-28 8] [-6 6] [16 8]]))
+    (line-ink 3 m-pink (stroke :width 0.8 (polyline [[-28 8] [-6 6] [16 8]])))
     (line-ink 3 m-orange (union
       (line-oval -6 21 25 22)
-      (stroke :width 3 (path :tolerance 0.3 [5 13] (bezier [20 12] [18 26] [12 30])))))
+      (stroke :width 3 (bezier :tolerance 0.3 [5 13] [20 12] [18 26] [12 30]))))
     (line-ink 4 m-orange (union
       (line-oval -6 38 17 15)
       (polygon [[-14 41] [-14 50] [-8 45]])
@@ -9676,20 +9663,20 @@
       (polygon [[0.8 44] [1 48] [-2 45]])
       (polygon [[-7.2 36.4] [-4.8 36.4] [-6 34.8]])))
     (line-ink 5 m-brown (for [i (range 4)] (translate [-6 (+ 14 (* 4 i))]
-      (stroke :width 1.2 [[-9 1] [0 -1] [9 1]]))))
+      (stroke :width 1.2 (polyline [[-9 1] [0 -1] [9 1]])))))
     (line-ink 5 m-green (for [x [-10 -2]] (translate [x 39] (line-egg 3 3.4))))
     (line-ink 6 m-black (for [x [-10 -2]] (translate [x 39] (rectangle :size [0.8 2.8]))))
     (line-ink 5 line-m-ink (for [s [-1 1] y [34 36]]
-      (stroke :width 0.4 [[(+ -6 (* s 3)) 35.4] [(+ -6 (* s 14)) y]])))
+      (stroke :width 0.4 (polyline [[(+ -6 (* s 3)) 35.4] [(+ -6 (* s 14)) y]]))))
     (line-ink 2 line-m-sky (union
       (translate [32 14] (union (shell 1 (circle :r 7)) (circle :r 3)))
-      (stroke :width 0.8 (path :tolerance 0.3 [32 7] (bezier [22 2] [40 0] [44 4])))))
-    (line-ink 3 line-m-sky (stroke :width 0.8 (for [i (range 13)] [(+ 27 (* 0.9 i)) (if (mod i 2) 18 10)])))))
+      (stroke :width 0.8 (bezier :tolerance 0.3 [32 7] [22 2] [40 0] [44 4]))))
+    (line-ink 3 line-m-sky (stroke :width 0.8 (polyline (for [i (range 13)] [(+ 27 (* 0.9 i)) (if (= (mod i 2) 1) 18 10)]))))))
 ; 17: a steamer on the waves, with three funnels and a whale beside it.
 (defn line-draw-ship []
   (union
     (line-ink 3 m-navy (polygon [[-36 20] [-30 9] [12 9] [20 20]]))
-    (line-ink 4 m-red (stroke :width 1.6 [[-31 11] [13 11]]))
+    (line-ink 4 m-red (stroke :width 1.6 (polyline [[-31 11] [13 11]])))
     (line-ink 3 m-white (union
       (line-rect -28 20 10 27)
       (line-rect -22 27 4 32)))
@@ -9698,36 +9685,36 @@
       (for [x [-18 -9 0]] (translate [x 41] (rectangle :size [4.4 2.4])))))
     (line-ink 3 m-red (for [x [-18 -9 0]] (translate [x 37] (rectangle :size [4.4 10]))))
     (line-ink 2 line-m-pencil (for [x [-18 -9 0]] (stroke :width 1.4
-      (path :tolerance 0.4 [x 43] (bezier [(- x 1) 48] [(- x 7) 46] [(- x 8) 51])))))
-    (line-ink 3 m-brown (stroke :width 0.9 [[14 20] [14 40]]))
+      (bezier :tolerance 0.4 [x 43] [(- x 1) 48] [(- x 7) 46] [(- x 8) 51]))))
+    (line-ink 3 m-brown (stroke :width 0.9 (polyline [[14 20] [14 40]])))
     (line-ink 3 line-m-yellow (polygon [[14 40] [22 37.6] [14 35]]))
     (line-ink 4 line-m-sky (for [j (range 3)] (stroke :width 1.4
-      (for [i (range 19)] [(+ -44 (* 4.9 i)) (- (+ 10 (* 2.4 (mod i 2))) (* 3.4 j))]))))
+      (polyline (for [i (range 19)] [(+ -44 (* 4.9 i)) (- (+ 10 (* 2.4 (mod i 2))) (* 3.4 j))])))))
     (line-ink 3 m-slate (polygon [[24 8] [24 16] [30 20] [38 18] [41 12] [45 17] [44 8]]))
     (line-ink 4 m-white (line-dot 28 14 0.7))
     (line-ink 2 m-sky (for [s [-1 1]] (stroke :width 0.9
-      (path :tolerance 0.3 [30 21] (bezier [30 28] [(+ 30 (* s 5)) 29] [(+ 30 (* s 6)) 24])))))))
+      (bezier :tolerance 0.3 [30 21] [30 28] [(+ 30 (* s 5)) 29] [(+ 30 (* s 6)) 24]))))))
 ; 18: climbing: a big apple tree with a swing.
 (defn line-draw-tree []
   (union
     (line-ink 2 m-brown (union
       (polygon [[-20 5] [-15 12] [-15 26] [-9 26] [-9 12] [-4 5]])
-      (stroke :width 2.4 [[-10 25] [6 34] [24 35]])))
+      (stroke :width 2.4 (polyline [[-10 25] [6 34] [24 35]]))))
     (line-ink 3 m-green-leaf (for [[x y a b] [[-14 40 34 20] [-26 34 18 14] [-2 36 20 14] [-12 47 22 12]]]
       (translate [x y] (line-egg a b))))
     (line-ink 4 m-red (union
       (for [[x y] [[-26 34] [-19 42] [-13 35] [-8 45] [-3 37] [-15 48] [4 35]]]
         (translate [x y] (circle :r 1.7)))
-      (stroke :width 3 [[18 17] [18 25]])))
+      (stroke :width 3 (polyline [[18 17] [18 25]]))))
     (line-ink 4 m-green-deep (line-rub 0.7 -24 0 38 41 15))
     (line-ink 2 m-tan (for [x [14 22]] (translate [x 25] (rectangle :size [0.8 20]))))
     (line-ink 3 m-brown-dark (line-rect 12 14 24 16))
     (line-ink 4 m-skin (line-oval 18 30 6 6.6))
-    (line-ink 5 m-hair-blond (stroke :width 1.4 [[15 31] [18 33.4] [21 31] [22 27]]))
-    (line-ink 5 m-blue (stroke :width 1.6 [[17 16.6] [22 13] [24 9]]))
+    (line-ink 5 m-hair-blond (stroke :width 1.4 (polyline [[15 31] [18 33.4] [21 31] [22 27]])))
+    (line-ink 5 m-blue (stroke :width 1.6 (polyline [[17 16.6] [22 13] [24 9]])))
     (line-ink 5 m-skin (union
-      (stroke :width 1.2 [[18 23] [14 26]])
-      (stroke :width 1.2 [[18 23] [22 26]])))
+      (stroke :width 1.2 (polyline [[18 23] [14 26]]))
+      (stroke :width 1.2 (polyline [[18 23] [22 26]]))))
     (line-ink 2 line-m-green (line-rub 1.4 -44 44 2 5.4 22))
     (line-ink 2 m-red (for [x [-30 -2 6]] (translate [x 6] (circle :r 1.6))))))
 ; 19: a green dinosaur with a row of plates, and a volcano.
@@ -9736,22 +9723,22 @@
     (line-ink 2 m-brown (polygon [[14 6] [26 34] [32 34] [45 6]]))
     (line-ink 3 m-red (polygon [[25 34] [27 24] [29 30] [31 22] [33 34]]))
     (line-ink 2 line-m-red (for [i (range 5)] (stroke :width 1
-      [[29 35] [(+ 19 (* 5 i)) (+ 43 (* 3 (mod i 2)))]])))
+      (polyline [[29 35] [(+ 19 (* 5 i)) (+ 43 (* 3 (mod i 2)))]]))))
     (line-ink 4 m-green-leaf (union
-      (polygon (path :tolerance 0.3 [-44 10] (bezier [-34 14] [-30 28] [-16 28])
-        (bezier [-4 28] [-4 40] [4 44]) (line [12 43] [13 39] [5 37]) (bezier [2 26] [2 16] [-6 12])
-        (line [-26 12])))
+      (fill (join :tolerance 0.3 (bezier [-44 10] [-34 14] [-30 28] [-16 28])
+        (bezier [-16 28] [-4 28] [-4 40] [4 44]) (polyline [[12 43] [13 39]]) (bezier [5 37] [2 26] [2 16] [-6 12])
+        (polyline [[-6 12] [-26 12]])))
       (for [x [-24 -19 -9 -5]] (translate [x 9] (rectangle :size [3 9])))))
     (line-ink 3 m-orange (for [[x y t] [[-31 23 0.7] [-24 28 0.4] [-16 30 0.1] [-8 32 -0.2] [-3 38 0.6]]]
       (translate [x y] (rotate t (polygon [[-3 -2] [3 -2] [0 5]])))))
     (line-ink 5 m-white (line-dot 6 41.4 1.2))
     (line-ink 6 m-black (line-dot 6.4 41.4 0.55))
-    (line-ink 5 m-black (stroke :width 0.6 [[12.6 39.8] [7 39.4]]))
+    (line-ink 5 m-black (stroke :width 0.6 (polyline [[12.6 39.8] [7 39.4]])))
     (line-ink 5 m-green-deep (for [i (range 7)] (translate [(+ -28 (* 3.6 i)) (+ 17 (* 4 (randf [i 3])))]
       (circle :r 1))))
     (line-ink 2 line-m-green (line-rub 1.4 -44 14 2 6 15))
     (line-ink 2 m-green-deep (union
-      (stroke :width 1.2 [[-38 5] [-38 20]])
+      (stroke :width 1.2 (polyline [[-38 5] [-38 20]]))
       (line-rays 1.2 -38 21 0 6 7)))))
 ; 20: a guitar with notes around it.
 (defn line-draw-guitar []
@@ -9760,18 +9747,18 @@
     (line-ink 3 m-black (line-oval -11 23 6.6 6.6))
     (line-ink 3 m-brown (translate [-22 18] (rotate 0.42 (rectangle :size [1.8 9]))))
     (line-ink 3 m-brown-dark (union
-      (stroke :width 3.4 [[-6 25] [26 39]])
+      (stroke :width 3.4 (polyline [[-6 25] [26 39]]))
       (translate [30 40.8] (rotate 0.42 (rectangle :size [9 5])))))
-    (line-ink 4 m-ash (for [d [-0.8 0 0.8]] (stroke :width 0.35 [[-22 (+ 18 d)] [28 (+ 40 d)]])))
+    (line-ink 4 m-ash (for [d [-0.8 0 0.8]] (stroke :width 0.35 (polyline [[-22 (+ 18 d)] [28 (+ 40 d)]]))))
     (line-ink 4 m-tan (for [i (range 6)] (translate [(+ 0 (* 4.4 i)) (+ 27.6 (* 1.92 i))]
       (rotate 0.42 (rectangle :size [0.6 3.2])))))
     (line-ink 4 m-white (for [s [-1 1] i (range 3)]
       (translate [(+ 27.6 (* 2.6 i) (* s -1.3)) (+ 39.8 (* 1.1 i) (* s 3))] (circle :r 0.9))))
     (line-ink 2 line-m-ink (union
       (for [[x y] [[16 14] [30 20] [-34 42]]] (translate [x y]
-        (union (line-egg 4 3) (stroke :width 0.8 [[1.7 0] [1.7 9] [5 7]]))))
+        (union (line-egg 4 3) (stroke :width 0.8 (polyline [[1.7 0] [1.7 9] [5 7]])))))
       (translate [4 44] (union (line-egg 4 3) (translate [7 1] (line-egg 4 3))
-        (stroke :width 1 [[1.7 0] [1.7 9] [8.7 10] [8.7 1]])))))))
+        (stroke :width 1 (polyline [[1.7 0] [1.7 9] [8.7 10] [8.7 1]]))))))))
 ; 21: a fire engine with its ladder up, and a burning window.
 (defn line-draw-engine []
   (union
@@ -9784,15 +9771,15 @@
     (line-ink 4 m-ash (for [x [-31 -14 4]] (translate [x 11] (circle :r 2))))
     (line-ink 3 m-white (translate [-20 20] (k-text 3 [n-1 n-1 n-2] 6 :pen 0.16)))
     (line-ink 3 m-steel-paint (union
-      (stroke :width 1 [[-38 27] [20 48]])
-      (stroke :width 1 [[-37 30.6] [18 51]])
-      (for [i (range 11)] (stroke :width 0.7 [[(+ -34 (* 5 i)) (+ 28.4 (* 1.81 i))]
-        [(+ -35 (* 5 i)) (+ 31.4 (* 1.86 i))]]))))
+      (stroke :width 1 (polyline [[-38 27] [20 48]]))
+      (stroke :width 1 (polyline [[-37 30.6] [18 51]]))
+      (for [i (range 11)] (stroke :width 0.7 (polyline [[(+ -34 (* 5 i)) (+ 28.4 (* 1.81 i))]
+        [(+ -35 (* 5 i)) (+ 31.4 (* 1.86 i))]])))))
     (line-ink 2 m-tan (line-rect 24 6 45 54))
     (line-ink 3 m-slate (for [x [29.4 39.6] y [16 28 42]] (translate [x y] (rectangle :size [5 7]))))
     (line-ink 4 m-orange (polygon [[26 40] [27 46] [29 43] [30 49] [31.4 44] [33 47] [33 40]]))
     (line-ink 5 m-yellow (polygon [[28 40] [29 43.6] [30.4 41.6] [31.6 43.6] [32 40]]))
-    (line-ink 2 m-slate (stroke :width 1 [[-44 6] [45 6]]))))
+    (line-ink 2 m-slate (stroke :width 1 (polyline [[-44 6] [45 6]])))))
 ; 22: butterflies over a bed of tulips.
 (defn line-draw-butterfly []
   (union
@@ -9804,9 +9791,9 @@
       (translate [(+ x (* s 7)) (+ y 3)] (circle :r 1.8))))
     (line-ink 3 m-black (union
       (for [[x y] [[-20 38] [16 43]]] (translate [x y] (line-egg 2 11)))
-      (for [[x y] [[-20 38] [16 43]] s [-1 1]] (stroke :width 0.5 [[x (+ y 5)] [(+ x (* s 3)) (+ y 9)]]))))
+      (for [[x y] [[-20 38] [16 43]] s [-1 1]] (stroke :width 0.5 (polyline [[x (+ y 5)] [(+ x (* s 3)) (+ y 9)]])))))
     (line-ink 2 m-green-leaf (for [[x h] [[-36 14] [-26 18] [-15 13] [-4 17] [7 14] [18 19] [29 14] [39 17]]]
-      (stroke :width 1.3 [[x h] [x 5] [(+ x 3) (- h 4)]])))
+      (stroke :width 1.3 (polyline [[x h] [x 5] [(+ x 3) (- h 4)]]))))
     (for [[m tulips] [[m-red [[-36 14] [7 14] [39 17]]] [m-yellow [[-26 18] [18 19]]]
       [m-pink [[-15 13] [29 14]]] [m-purple [[-4 17]]]]]
       (line-ink 3 m (for [[x h] tulips] (translate [x h]
@@ -9835,48 +9822,48 @@
 (defn line-end-y [row e] (+ (nth row 1) (* e 0.0975 (sin (nth row 2)))))
 ; The string itself, from corner to corner of the sheets.
 (defn line-string-1 []
-  (paint line-m-string (sweep (for [row line-row-1 e [-1 1]]
-    (line-spot-1 (line-end-u row e) (line-end-y row e)))
+  (paint line-m-string (sweep (polyline (for [row line-row-1 e [-1 1]]
+    (line-spot-1 (line-end-u row e) (line-end-y row e))))
     (polygon line-cord))))
 (defn line-string-2 []
-  (paint line-m-string (sweep (for [row line-row-2 e [-1 1]]
-    (line-spot-2 (line-end-u row e) (line-end-y row e)))
+  (paint line-m-string (sweep (polyline (for [row line-row-2 e [-1 1]]
+    (line-spot-2 (line-end-u row e) (line-end-y row e))))
     (polygon line-cord))))
 ; Free piece of string between two points, sagging by d in the middle.
 (defn line-lead [a b d]
-  (paint line-m-string (sweep (for [i (range 7)] (let [t (/ i 6)]
-    (+ (* a (- 1 t)) (* b t) [0 (* -4 d t (- 1 t)) 0]))) (polygon line-cord))))
+  (paint line-m-string (sweep (polyline (for [i (range 7)] (let [t (/ i 6)]
+    (+ (* a (- 1 t)) (* b t) [0 (* -4 d t (- 1 t)) 0])))) (polygon line-cord))))
 ; Knot around the origin: two turns, a bight pulled through them and two loose ends.
 (defn line-knot []
   (paint line-m-string (union
     (rotate [0.5 0 0.3] (torus :r 0.0042 :tube 0.0018))
     (rotate [-0.6 0 1.3] (torus :r 0.0042 :tube 0.0018))
     (sphere :r 0.0036)
-    (sweep (path :tolerance 0.001 [0 0 0] (bezier [0.012 0.004 0] [0.02 -0.006 -0.004] [0.022 -0.03 -0.004]))
+    (sweep (bezier :tolerance 0.001 [0 0 0] [0.012 0.004 0] [0.02 -0.006 -0.004] [0.022 -0.03 -0.004])
       (polygon line-cord))
-    (sweep (path :tolerance 0.001 [0 0 0] (bezier [-0.01 0.006 0] [-0.012 -0.01 0.004] [-0.01 -0.022 0.006]))
+    (sweep (bezier :tolerance 0.001 [0 0 0] [-0.01 0.006 0] [-0.012 -0.01 0.004] [-0.01 -0.022 0.006])
       (polygon line-cord)))))
 ; Tie at a corner of a lamp: a wire hook screwed into its rim, the string twice around it, and the knot below.
 (defn line-tie []
   (union
     (paint m-steel (cylinder :r 0.007 :from [0 0.002 0] :to [0 -0.003 0]))
-    (paint m-steel (sweep (path :tolerance 0.001 [0 0 0] (line [0 -0.012 0])
-      (bezier [0.012 -0.016 0] [0.012 -0.032 0] [0 -0.032 0])
-      (bezier [-0.008 -0.032 0] [-0.01 -0.026 0] [-0.01 -0.022 0])) (rectangle :size 0.0024)))
+    (paint m-steel (sweep (join :tolerance 0.001 (polyline [[0 0 0] [0 -0.012 0]])
+      (bezier [0 -0.012 0] [0.012 -0.016 0] [0.012 -0.032 0] [0 -0.032 0])
+      (bezier [0 -0.032 0] [-0.008 -0.032 0] [-0.01 -0.026 0] [-0.01 -0.022 0])) (rectangle :size 0.0024)))
     (paint line-m-string (for [x [-0.003 0.001]] (translate [x -0.032 0]
       (rotate [0 0 1.4] (torus :r 0.004 :tube 0.0016)))))
-    (paint line-m-string (for [s [-1 1]] (sweep [[(* s 0.004) -0.032 0] [(* s 0.012) -0.052 0] [0 -0.066 0]]
+    (paint line-m-string (for [s [-1 1]] (sweep (polyline [[(* s 0.004) -0.032 0] [(* s 0.012) -0.052 0] [0 -0.066 0]])
       (polygon line-cord))))
     (translate [0 -0.066 0] (line-knot))))
 
 ; sheets
 ; Sheet s in row 1 or 2 with its left and right pegs, seen from its front.
-(defn line-hang-1 [i left right (yaw -0.035) s]
+(defn line-hang-1 [i left right [yaw :default -0.035] s]
   (let [[u y roll swing] (nth line-row-1 i)]
     (translate (line-spot-1 u y) (rotate [0 yaw 0] (rotate [swing 0 roll] (union s
       (line-peg-at (+ -0.09 (* 0.012 (randf i))) (* 0.3 (- (randf [i 3]) 0.5)) left)
       (line-peg-at (- 0.09 (* 0.02 (randf [i 1]))) (* 0.3 (- (randf [i 4]) 0.5)) right)))))))
-(defn line-hang-2 [i left right (yaw 1.5359) s]
+(defn line-hang-2 [i left right [yaw :default 1.5359] s]
   (let [[u y roll swing] (nth line-row-2 i)]
     (translate (line-spot-2 u y) (rotate [0 yaw 0] (rotate [swing 0 roll] (union s
       (line-peg-at (+ -0.09 (* 0.012 (randf [i 7]))) (* 0.3 (- (randf [i 8]) 0.5)) left)
@@ -9938,39 +9925,39 @@
     (line-hang-2 0 m-blue m-blue
       (line-sheet line-m-blue-lit line-m-paper line-m-ink (line-photo line-m-frame (line-face-bob))
         (line-write line-m-pencil -12 30 8 12 14 28 6 12 21)
-        (line-draw-horse) :plain 1 :fold-b 0.05))
+        (line-draw-horse) :plain true :fold-b 0.05))
     (line-hang-2 1 m-red-deep m-blue
       (line-sheet line-m-orange-lit line-m-paper line-m-ink (line-photo m-green-pale (line-face-polo))
         (line-write m-blue -12 34 7 13 14 26 6 11 22)
-        (line-draw-bicycle) :plain 1 :fold-a 0.05 :fold-b -0.1))
+        (line-draw-bicycle) :plain true :fold-a 0.05 :fold-b -0.1))
     (line-hang-2 2 m-yellow m-blue
       (line-sheet line-m-blue-lit line-m-paper m-blue-deep (line-photo line-m-frame (line-face-long))
         (line-write line-m-pencil -14 26 7 9 16 28 7 13 23)
-        (line-draw-cat) :plain 1 :fold-b 0.08))
+        (line-draw-cat) :plain true :fold-b 0.08))
     (line-hang-2 3 m-yellow m-yellow
       (line-sheet line-m-orange-lit line-m-paper line-m-ink (line-photo line-m-frame (line-face-jumper))
         (line-write m-green -12 38 8 16 14 30 6 14 24)
-        (line-draw-ship) :plain 1 :fold-a 0.05 :fold-b -0.06))
+        (line-draw-ship) :plain true :fold-a 0.05 :fold-b -0.06))
     (line-hang-2 4 m-blue m-red-deep
       (line-sheet line-m-blue-lit line-m-paper line-m-ink (line-photo line-m-yellow (line-face-curls))
         (line-write line-m-pencil -12 28 8 11 12 30 7 9 25)
-        (line-draw-tree) :plain 1))
+        (line-draw-tree) :plain true))
     (line-hang-2 5 m-blue m-white
       (line-sheet line-m-orange-lit line-m-paper m-green-deep (line-photo line-m-frame (line-face-hood))
         (line-write line-m-pencil -12 36 6 15 14 30 6 13 26)
-        (line-draw-dinosaur) :plain 1 :fold-a 0.04 :fold-b -0.06))
+        (line-draw-dinosaur) :plain true :fold-a 0.04 :fold-b -0.06))
     (line-hang-2 6 m-red-deep m-red-deep
       (line-sheet line-m-cream-lit line-m-paper line-m-ink (line-photo m-pink (line-face-bob))
         (line-write m-magenta -10 32 7 13 14 28 6 11 27)
-        (line-draw-guitar) :plain 1 :fold-a 0.05 :fold-b -0.1))
+        (line-draw-guitar) :plain true :fold-a 0.05 :fold-b -0.1))
     (line-hang-2 7 m-blue m-white
       (line-sheet line-m-blue-lit line-m-paper line-m-ink (line-photo line-m-frame (line-face-cap))
         (line-write line-m-pencil -14 34 9 10 16 26 7 12 28)
-        (line-draw-engine) :plain 1 :fold-a 0.05 :fold-b -0.12))
+        (line-draw-engine) :plain true :fold-a 0.05 :fold-b -0.12))
     (line-hang-2 8 m-blue m-red-deep :yaw 1.6
       (line-sheet line-m-orange-lit line-m-paper line-m-ink (line-photo m-aqua (line-face-plaits))
         (line-write m-purple -12 30 8 14 14 32 6 15 29)
-        (line-draw-butterfly) :plain 1 :fold-a 0.05 :fold-b -0.4))))
+        (line-draw-butterfly) :plain true :fold-a 0.05 :fold-b -0.4))))
 ; One more sheet hangs by a corner from the first peg of the second row and has turned its front to the room.
 (defn line-odd []
   (translate [-0.927 2.832 7.157] (rotate [0 -1.257 0] (rotate [0 0 -0.02] (union

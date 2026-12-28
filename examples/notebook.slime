@@ -10,9 +10,9 @@
 
 (defn coil [turns length r]
   (sweep
-    (for [i (range (+ 1 (* 10 turns)))]
+    (polyline (for [i (range (+ 1 (* 10 turns)))]
       (let [a (* i (/ tau 10))]
-        [(* length (- (/ i (* 10 turns)) 0.5)) (* r (cos a)) (* r (sin a))]))
+        [(* length (- (/ i (* 10 turns)) 0.5)) (* r (cos a)) (* r (sin a))])))
     (circle :r 0.014)))
 
 ; Along x, with the point at the right.
@@ -27,7 +27,7 @@
       (paint wire (cylinder :r 0.08 :from [(- -0.12 half) 0 0] :to [(- half) 0 0]))
       (paint pink (capsule :r 0.07 :from [(- -0.18 half) 0 0] :to [(- half) 0 0])))))
 
-(defn notebook [(turns 26)]
+(defn notebook [[turns :default 26]]
   (rotate [-0.6 0.25 0]
     (union
       (difference

@@ -7,18 +7,18 @@
 (defn bulbs []
   (mirror [0 1 0]
     (revolve
-      (polygon
-        (path :tolerance 0.0002 [-0.01 0] (line [0.05 0]) (bezier [0.06 0.25] [0.6 0.35] [0.6 0.8])
-          (bezier [0.6 1.05] [0.45 1.2] [0.3 1.25]) (line [-0.01 1.25]))))))
+      (fill
+        (join :tolerance 0.0002 (polyline [[-0.01 0] [0.05 0]]) (bezier [0.05 0] [0.06 0.25] [0.6 0.35] [0.6 0.8])
+          (bezier [0.6 0.8] [0.6 1.05] [0.45 1.2] [0.3 1.25]) (polyline [[0.3 1.25] [-0.01 1.25]]))))))
 
 (defn post []
   (translate [0.78 0 0]
     (revolve
-      (polygon
-        (path [-0.01 -1.3] (line [0.05 -1.3] [0.05 -1.1]) (bezier [0.12 -0.9] [0.03 -0.4] [0.04 0])
-          (bezier [0.03 0.4] [0.12 0.9] [0.05 1.1]) (line [0.05 1.3] [-0.01 1.3]))))))
+      (fill
+        (join (polyline [[-0.01 -1.3] [0.05 -1.3]]) (bezier [0.05 -1.1] [0.12 -0.9] [0.03 -0.4] [0.04 0])
+          (bezier [0.04 0] [0.03 0.4] [0.12 0.9] [0.05 1.1]) (polyline [[0.05 1.3] [-0.01 1.3]]))))))
 
-(defn hourglass [(run 0.4)]
+(defn hourglass [[run :default 0.4]]
   (let [inside (offset -0.03 (bulbs))]
     (union
       (paint walnut

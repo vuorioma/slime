@@ -17,6 +17,7 @@ mod reach;
 mod syntax;
 #[cfg(test)]
 mod tests;
+mod wire;
 
 use crate::heights::{self, HeightMap};
 use crate::texture::Image;
@@ -28,7 +29,7 @@ pub use code::without_skips;
 use code::*;
 use memory::Memory;
 pub use params::Frame;
-pub use params::Parameter;
+pub use params::{known, Parameter};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -173,9 +174,16 @@ impl Program {
         crate::texture::layers(&[&self.images[..], &self.maps].concat())
     }
 
-    /// Whether it has a TAPERED.
-    pub fn tapered(&self) -> bool {
-        instructions(&self.ops).any(|(_, op)| Word(op[0]).number() == TAPERED)
+    /// Whether it has a TAPERED, a MORPH, and a WIRE.
+    pub fn rare(&self) -> [bool; 3] {
+        let mut found = [false; 3];
+        for (_, op) in instructions(&self.ops) {
+            let number = Word(op[0]).number();
+            found[0] |= number == TAPERED;
+            found[1] |= number == MORPH;
+            found[2] |= number == WIRE;
+        }
+        found
     }
     /// Whether it has paint that fades at the edge of its region.
     pub fn fades(&self) -> bool {
@@ -284,13 +292,13 @@ impl Program {
                     p.name, self.entry
                 ));
             };
-            changes.push((place.clone(), p.value));
+            changes.push((place.clone(), p.text(p.value)));
         }
         // From the end, so that the places before stay right.
         changes.sort_by_key(|(place, _)| std::cmp::Reverse(place.start));
         let mut saved = source.to_owned();
         for (place, value) in changes {
-            saved.replace_range(place, &value.to_string());
+            saved.replace_range(place, &value);
         }
         Ok(saved)
     }
@@ -342,7 +350,7 @@ struct Node {
 #[derive(Clone)]
 enum Kind {
     Leaf(Instruction),
-    /// A POLYGON or STROKE and its VERTEX records.
+    /// A POLYGON or STROKE and its VERTEX records, or a WIRE and its own.
     Points(Instruction, Vec<Instruction>),
     Transform(Instruction, Shape),
     Modifier(Instruction, Shape),

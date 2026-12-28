@@ -66,8 +66,9 @@ fn combine(
     let Some(bound) = bounds.reduce(Aabb::join) else {
         return Ok(());
     };
-    // Every operand of an intersection counts, however far away it is.
-    let cull = !boxed && op[0] != INTERSECTION && CULL.load(Ordering::Relaxed);
+    // Every operand of an intersection counts, however far away it is, and
+    // so do both of a morph.
+    let cull = !boxed && !matches!(op[0], INTERSECTION | MORPH) && CULL.load(Ordering::Relaxed);
     let key = match shapes {
         [shape] if cull && op[0] == UNION && shape.records >= MIN_KEPT => {
             Some((Rc::as_ptr(shape) as usize, preserve, strict))
@@ -197,7 +198,16 @@ impl Node {
                 }
                 Kind::Leaf(op) => break (*op, Vec::new()),
                 Kind::Points(op, points) => {
-                    let points = points.iter().map(|p| larger(p, &[1, 2], size));
+                    let lengths = |i: usize| -> &[usize] {
+                        match op[0] {
+                            // How fast its radius grows stays the same.
+                            WIRE if i % 2 == 1 => &[0, 1, 2],
+                            WIRE => &[0, 1, 2, 3],
+                            _ => &[1, 2],
+                        }
+                    };
+                    let points = points.iter().enumerate();
+                    let points = points.map(|(i, p)| larger(p, lengths(i), size));
                     break (*op, points.collect());
                 }
                 _ => return None,
@@ -205,7 +215,7 @@ impl Node {
         };
         let lengths: &[usize] = match op[0] {
             // Its first number is a count, and the third may be a flag.
-            POLYGON => &[],
+            POLYGON | WIRE => &[],
             STROKE => &[2],
             _ => &[1, 2, 3],
         };
@@ -420,8 +430,11 @@ impl Node {
                         .map(|p| [1, 2, 3].map(|i| f32::from_bits(p[i])))
                         .collect();
                     // The slanted walls make the distance grow too fast by this.
-                    let slant = curve::slant(&corners, f32::from_bits(op[2]), child.extent);
-                    ops.step(&instruction(EXTRUDE, &[1.0 / slant, 0.0, -1.0]), &[]);
+                    let [most, bends] = curve::slant(&corners, &widths(op, points), child.extent);
+                    // A slope is known piece by piece, but only holds for a circle.
+                    let circle = matches!(&child.kind, Kind::Leaf(op) if op[0] == CIRCLE);
+                    let known = if circle { 1.0 / bends } else { 0.0 };
+                    ops.step(&instruction(EXTRUDE, &[1.0 / most, known, -1.0]), &[]);
                     Ok(())
                 })?;
             }

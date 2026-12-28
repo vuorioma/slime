@@ -4,7 +4,9 @@
 // distance, and also finds where on its primitive the nearest surface is.
 // Lines marked displace are only there for a model with a DISPLACE, which also
 // gets the functions in displace.wgsl. Those marked taper, or taper uv, are for
-// a model with a TAPERED, and taper.wgsl goes with them.
+// a model with a TAPERED, and taper.wgsl goes with them. Those marked morph, or
+// morph uv, are for a model with a MORPH, and those marked wire, or wire uv, for
+// one with a WIRE, which also gets wire.wgsl.
 // src/slime/measure.rs is distance_within in Rust: change both together.
 // INSTRUCT.md explains the records.
 //
@@ -31,6 +33,7 @@ fn surface_within(world: vec3f, limit: f32) -> Surface { // uv
     var places: array<vec3f, STACK_SIZE>; // uv
     var paints: array<mat2x4f, STACK_SIZE>; // uv
     var around = 0.0; // uv
+    var slope = 1.0; // taper
     var sp = 0u;
     var sd = 1u;
     distances[0] = limit;
@@ -163,7 +166,7 @@ fn surface_within(world: vec3f, limit: f32) -> Surface { // uv
                     places[sd].x *= wide; // uv
                 }
                 // A TAPERED left the width in z.
-                if args.z < 0.0 { distances[sd] *= p.z * args.x; } // taper
+                if args.z < 0.0 { distances[sd] *= p.z * max(args.x, args.y * slope); } // taper
                 if args.z < 0.0 { places[sd].x *= p.z; } // taper uv
                 places[sd - 1u] = extrude_uv(places[sd - 1u], places[sd].x, distances[sd - 1u], distances[sd]); // uv
                 distances[sd - 1u] = corner(vec2f(distances[sd - 1u], distances[sd]));
@@ -186,11 +189,12 @@ fn surface_within(world: vec3f, limit: f32) -> Surface { // uv
                 sd++;
                 pc += inst.y;
             }
-            // 15 is TAPERED: count, width per unit of the path, extent. Then the path.
+            // 15 is TAPERED: count, width at the end, extent. Then the path.
             case 15u: { // taper
                 let at = swept_taper(p, pc + 1u, inst.y, args.y, args.z); // taper
                 p = vec3f(at.across / at.wide, at.wide); // taper
                 distances[sd] = at.beyond; // taper
+                slope = at.slope; // taper
                 places[sd] = vec3f(at.across, at.walked); // taper uv
                 paints[sd] = NO_PAINT; // taper uv
                 sd++; // taper
@@ -271,6 +275,23 @@ fn surface_within(world: vec3f, limit: f32) -> Surface { // uv
                     share = region_share(distances[sd], args.x); // uv
                 } // uv
             }
+            case 34u: { // morph
+                // MORPH: how much the upper operand counts, from 0 to 1
+                sd--; // morph
+                distances[sd - 1u] = mix(distances[sd - 1u], distances[sd], args.x); // morph
+                places[sd - 1u] = mix(places[sd - 1u], places[sd], args.x); // morph uv
+                let h = sqrt(2.0 * min(args.x, 1.0 - args.x)); // morph uv
+                paints[sd - 1u] = blend_paint(paints[sd - 1u], paints[sd], args.x < 0.5, h); // morph uv
+            } // morph
+            // 35 is WIRE: count. Then the points and the arcs between them.
+            case 35u: { // wire
+                let at = wire(q, pc + 1u, inst.y); // wire
+                distances[sd] = at.away; // wire
+                places[sd] = wire_uv(q, pc + 1u, at); // wire uv
+                paints[sd] = NO_PAINT; // wire uv
+                sd++; // wire
+                pc += inst.y; // wire
+            } // wire
             default: { return 100.0; } // distance
             default: { return Surface(vec3f(0.0), 100.0, painted(NO_PAINT, 0.0)); } // uv
         }

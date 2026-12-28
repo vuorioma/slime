@@ -21,7 +21,7 @@
             (paint needles (cone :r r :from [0 0 0] :to [0 h 0]))
             (paint snow (cone :r (* 0.62 r) :from [0 (* 0.42 h) 0] :to [0 (* 1.05 h) 0]))))))))
 
-(defn landscape [(height 1.3) (lake 0.42) (trees 70) (tilt 0.6)]
+(defn landscape [[height :default 1.3] [lake :default 0.42] [trees :default 70] [tilt :default 0.6]]
   (rotate [(- tilt) 0 0] (scale 0.85
     (translate [0 -0.6 0]
       (union

@@ -106,7 +106,7 @@ A `rotate` by the angles (a, b, c) turns about x, then y, then z, so `q = qz(c) 
 
 ## 4. The instructions
 
-33 of the 64 numbers are used. 0 and 34 to 63 are invalid, so zeroed memory is never a valid program.
+35 of the 64 numbers are used. 0 and 36 to 63 are invalid, so zeroed memory is never a valid program.
 
 **Length** counts all records, the first included. **P** and **R** are 1 when the position and rotation bits are set, and 0 otherwise. **V** is the number of corner records: n with arcs, and n / 2 rounded up without. **Stack** is the change in the number of distances, before any combine. A dash is a word that is written as 0.
 
@@ -125,11 +125,11 @@ A `rotate` by the angles (a, b, c) turns about x, then y, then z, so `q = qz(c) 
 | 9 | `STROKE` | u32 n, vertices | half width | u32 1 with arcs, else 0 | 1+P+R+V | +1 |
 | | **Profile to solid** | | | | | |
 | 10 | `SLAB` | height | taper: width gained per unit of z | taper: width at z = 0, else 0 | 1 | +1 |
-| 11 | `EXTRUDE` | taper: safety factor | as `SLAB`; 0 after `TAPERED` | as `SLAB`; -1 after `TAPERED` | 1 | -1 |
+| 11 | `EXTRUDE` | taper: safety factor | as `SLAB`; after `TAPERED` a factor for the slope of a circle, else 0 | as `SLAB`; -1 after `TAPERED` | 1 | -1 |
 | 12 | `REVOLVE` | radius that a turn is measured at | - | - | 1 | 0 |
 | 13 | `REVOLVED` | - | - | - | 1 | 0 |
 | 14 | `SWEEP` | u32 n, path records | u32 1 if closed, else 0 | - | 1+n | +1 |
-| 15 | `TAPERED` | u32 n, path records | width gained per unit of the path | extent of the profile | 1+n | +1 |
+| 15 | `TAPERED` | u32 n, path records | width at the end of the path | extent of the profile | 1+n | +1 |
 | | **Moving** | | | | | |
 | 16 | `MOVE` | x | y | z | 1+R | 0 |
 | 17 | `SCALE` | factor | - | - | 1 | 0 |
@@ -152,8 +152,12 @@ A `rotate` by the angles (a, b, c) turns about x, then y, then z, so `q = qz(c) 
 | 31 | `SKIP_ADD` | margin | centre x | centre y | 2 | 0 |
 | 32 | `SKIP_CUT` | margin | centre x | centre y | 2 | 0 |
 | 33 | `NOTHING` | fade, if it ends a region | u32 1 if it ends a region, else 0 | - | 1 | 0, or -1 |
+| 34 | `MORPH` | how much the upper operand counts, 0 to 1 | - | - | 1 | -1 |
+| 35 | `WIRE` | u32 n, records of points and arcs | - | - | 1+n | +1 |
 
 `SMOOTH` is a smooth union with 1 and 1, an intersection with -1 and -1, and a difference with -1 and 1. A hard one is a combine instead.
+
+`MORPH` does `d = mix(lower, upper, w1)`. Both operands are measured in full, so neither has a `SKIP` around it. Only a model with a `MORPH` gets the shader that knows it.
 
 The table shows only the first record of each instruction. `SKIP_ADD` and `SKIP_CUT` both have a second one, with centre z, half x, half y and half z: section 5.
 
@@ -172,8 +176,10 @@ A `SPHERE` with a half length is a capsule: `p.y -= clamp(p.y, -half, half)` on 
 | two corners | `POLYGON`, `STROKE` without arcs | x | y | next x | next y |
 | corner | `POLYGON`, `STROKE` with arcs | x | y | bend of the arc to it, 0 if straight | 0 |
 | path point | `SWEEP`, `TAPERED` | x | y | z | 0 |
-| path side | `SWEEP`, `TAPERED` | x | y | z | 0 |
+| path side, as long as the width there after `TAPERED`, else 1 | `SWEEP`, `TAPERED` | x | y | z | 0 |
 | step | `ARRAY` | x | y | z | 0 |
+| wire point | `WIRE`, even records | x | y | z | radius there |
+| wire arc, as long as it is, in the direction it sets out in | `WIRE`, odd records | x | y | z | how fast the radius grows there |
 
 Without arcs, corner `k` is in record `k / 2`, in w0 and w1 if `k` is even and in w2 and w3 if it is odd. When n is odd, the last two words are 0 and are not a corner.
 
@@ -241,7 +247,7 @@ A primitive that is only moved, turned, scaled, painted or offset becomes one in
 
 ## 7. A valid program
 
-- Every instruction number is from 1 to 33, and all data records are there.
+- Every instruction number is from 1 to 35, and all data records are there.
 - Spare bits and unused words are 0.
 - The fields are only set where section 2 allows them.
 - The position stack starts and ends empty. The distance stack starts and ends with one distance, the limit that the model is merged into.

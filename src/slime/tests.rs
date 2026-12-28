@@ -54,8 +54,8 @@ fn count(p: &Program, number: u32) -> usize {
 fn defaults_keep_their_types_and_can_be_overridden() {
     let p = encode(
         r#"
-        (defn block [(size [2 4 6]) (label "a; b [c], \"d\"")] (box :size size))
-        (defn myshape [(name "Brass ring") (r 2)]
+        (defn block [[size :default [2 4 6]] [label :default "a; b [c], \"d\""]] (box :size size))
+        (defn myshape [[name :default "Brass ring"] [r :default 2]]
             (union (block) (block :label name :size [6 4 2]) (sphere :radius r)))"#,
     )
     .unwrap();
@@ -64,15 +64,16 @@ fn defaults_keep_their_types_and_can_be_overridden() {
     assert_eq!(p.ops[0][1], 1f32.to_bits());
     assert_eq!(p.ops[1][1], 3f32.to_bits());
     assert_eq!(steps(&p)[4], [SPHERE, 2f32.to_bits(), 0, 0]);
-    let err = encode(r#"(defn myshape [(label "a ; b")] (sphere :radius label))"#).unwrap_err();
+    let err =
+        encode(r#"(defn myshape [[label :default "a ; b"]] (sphere :radius label))"#).unwrap_err();
     assert!(err.contains("a ; b"));
-    assert!(encode(r#"(defn myshape [(label "unfinished)] (box))"#).is_err());
+    assert!(encode(r#"(defn myshape [[label :default "unfinished]] (box))"#).is_err());
 }
 
 #[test]
 fn defaults_have_no_parameter_bounds() {
-    assert!(encode("(defn myshape [(r 1 0 2)] (sphere :radius r))").is_err());
-    let mut p = encode("(defn myshape [(x 1)] (translate [x 0 0] (box)))").unwrap();
+    assert!(encode("(defn myshape [[r :default 1 0 2]] (sphere :radius r))").is_err());
+    let mut p = encode("(defn myshape [[x :default 1]] (translate [x 0 0] (box)))").unwrap();
     p.params[0].value = 200.;
     p.refresh().unwrap();
     assert_eq!(steps(&p)[0], [TRANSLATE, 200f32.to_bits(), 0, 0]);
@@ -81,9 +82,9 @@ fn defaults_have_no_parameter_bounds() {
 #[test]
 fn a_range_is_for_the_slider_only() {
     let source = "(def most 5)
-        (defn table [(legs :default 3 :range [0 most]) (h :range [-1 (* 2 most)] :default 2)] (box :size [legs h 1]))
-        (defn myshape [(legs :default 3 :range [0 5]) (h 2) (size [1 2 3])
-            (t :range [0 10] :default (- 1 1))] (union (table) (table :legs 9 :h 20) (translate [t legs h] (box :size size))))";
+        (defn table [[legs :default 3 :range [0 most]] [h :range [-1 (* 2 most)] :default 2]] (box :size [legs h 1]))
+        (defn myshape [[legs :default 3 :range [0 5]] [h :default 2] [size :default [1 2 3]]
+            [t :range [0 10] :default (- 1 1)]] (union (table) (table :legs 9 :h 20) (translate [t legs h] (box :size size))))";
     let p = encode(source).unwrap();
     let ranges: Vec<_> = p.params.iter().map(|p| (p.default, p.range)).collect();
     let range = |a, b| Some([a, b]);
@@ -94,7 +95,7 @@ fn a_range_is_for_the_slider_only() {
     let table = encode_with(source, "table", &[], Path::new("")).unwrap();
     assert_eq!(table.params[1].range, range(-1., 10.));
     // It changes nothing about the shape, and a value can lie outside.
-    let plain = source.replace(":default 3 :range [0 5]", "3");
+    let plain = source.replace(":default 3 :range [0 5]", ":default 3");
     assert!(encode(&plain).unwrap().ops == p.ops);
     let mut p = encode(source).unwrap();
     p.params[0].value = 7.0;
@@ -110,16 +111,20 @@ fn a_range_is_for_the_slider_only() {
     assert_eq!(saved, format!("{}{expected}", &source[..start]));
     assert_eq!(encode(&saved).unwrap().params[0].default, 7.0);
     for (wrong, says) in [
-        ("(r :default 1 :range 5)", "lower one first"),
-        ("(r :default 1 :range [5 0])", "lower one first"),
-        ("(r :default 1 :range [0 1 2])", "lower one first"),
-        ("(r :default [1 2] :range [0 1])", "not a number"),
-        ("(r :range [0 1])", "expected a parameter"),
-        ("(r 1 :range [0 1])", "expected a parameter"),
-        ("(r :default 1 :default 2)", "expected a parameter"),
-        ("(r :default 1 :step 2)", "expected a parameter"),
-        ("(r :default 1 :range)", "expected a parameter"),
-        ("()", "expected a parameter"),
+        ("[r :default 1 :range 5]", "lower one first"),
+        ("[r :default 1 :range [5 0]]", "lower one first"),
+        ("[r :default 1 :range [0 1 2]]", "lower one first"),
+        ("[r :default [1 2] :range [0 1]]", "not a number"),
+        ("[r :range [0 1]]", "expected a parameter"),
+        ("[r 1 :range [0 1]]", "expected a parameter"),
+        ("[r :default 1 :default 2]", "expected a parameter"),
+        ("[r :default 1 :step 2]", "expected a parameter"),
+        ("[r :default 1 :range]", "expected a parameter"),
+        ("[]", "expected a parameter"),
+        ("[r]", "expected a parameter"),
+        ("[r 1]", "expected a parameter"),
+        ("(r 1)", "[name :default 1]"),
+        ("(r :default 1)", "[name :default 1]"),
     ] {
         let error = encode(&format!("(defn myshape [{wrong}] (box))")).unwrap_err();
         assert!(
@@ -131,11 +136,12 @@ fn a_range_is_for_the_slider_only() {
 
 #[test]
 fn chosen_values_replace_defaults_by_name() {
-    let source = "(defn myshape [(r 2) (lift 1)] (translate [0 lift 0] (sphere :radius r)))";
+    let source = "(defn myshape [[r :default 2] [lift :default 1]] (translate [0 lift 0] (sphere :radius r)))";
     let chosen = [Parameter {
         name: "lift".into(),
         value: 3.,
         default: 0.,
+        switch: false,
         range: None,
     }];
     let p = encode_with(source, "myshape", &chosen, Path::new("")).unwrap();
@@ -147,7 +153,8 @@ fn chosen_values_replace_defaults_by_name() {
 
 #[test]
 fn any_function_of_the_file_can_be_built() {
-    let source = "(defn ball [(r 2)] (sphere :radius r))\n(defn pair [] (union (ball) (box)))";
+    let source =
+        "(defn ball [[r :default 2]] (sphere :radius r))\n(defn pair [] (union (ball) (box)))";
     let mut p = encode_with(source, "ball", &[], Path::new("")).unwrap();
     // The model is merged into the distance that the interpreter starts with.
     let ball = |r: f32| [[SPHERE, r.to_bits(), 0, 0], simple(UNION)];
@@ -177,7 +184,7 @@ fn any_function_of_the_file_can_be_built() {
 fn defaults_decide_how_an_argument_is_given() {
     let with = |call: &str| {
         encode(&format!(
-            "(defn ball [x (r 2)] (translate [x 0 0] (sphere :radius r)))\n(defn myshape [] {call})"
+            "(defn ball [x [r :default 2]] (translate [x 0 0] (sphere :radius r)))\n(defn myshape [] {call})"
         ))
     };
     // Without a default: by position or by name, and never left out.
@@ -252,14 +259,14 @@ fn wide_union_folds_pairwise() {
 }
 
 fn body(expr: &str) -> Result<Program> {
-    encode(&format!("(defn myshape [(a 1)] {expr})"))
+    encode(&format!("(defn myshape [[a :default 1]] {expr})"))
 }
 
 #[test]
 fn construction_folds_values_and_expands_for() {
     let p = encode(
         "(def width (+ 0.25 0.25))
-        (defn bead [x (r width)] (translate :offset [x 0 0] (sphere :r r)))
+        (defn bead [x [r :default width]] (translate :offset [x 0 0] (sphere :r r)))
         (defn myshape [] (let [step (* 2 width)]
             (union (for [i (range 3 -1 -1) j [-1 1]] (bead :r width :x (* j step i))))))",
     )
@@ -454,6 +461,34 @@ fn axes_are_where_look_at_puts_x_y_and_z() {
 }
 
 #[test]
+fn a_taper_gives_the_size_at_the_far_end() {
+    let ops = |expr: &str| body(expr).unwrap_or_else(|e| panic!("{expr}: {e}")).ops;
+    // The width changes evenly, and each piece knows the one at its start.
+    let p = body("(sweep :taper 3 (polyline [[0 0 0] [2 0 0] [4 0 0] [4 4 0]]) (circle :r 1))");
+    let p = p.unwrap();
+    let steps = steps(&p);
+    let numbers = |op: &[u32; 4]| [1, 2, 3].map(|i| f32::from_bits(op[i]));
+    let of = |kind: u32| steps.iter().filter(move |op| op[0] == kind).map(numbers);
+    let points: Vec<_> = of(VERTEX).collect();
+    let corners = [[0.0; 3], [2.0, 0.0, 0.0], [4.0, 0.0, 0.0], [4.0, 4.0, 0.0]];
+    assert_eq!(points, corners);
+    let sides = of(SIDE).map(|[x, y, z]| x.hypot(y).hypot(z));
+    assert_eq!(sides.collect::<Vec<_>>(), [1.0, 1.5, 2.0]);
+    let whole = steps.iter().find(|op| op[0] == TAPERED).unwrap();
+    assert_eq!(f32::from_bits(whole[2]), 3.0);
+
+    // Copies along a path get the same sizes.
+    let copies = |taper: &str| {
+        ops(&format!(
+            "(populate :count 5 :taper {taper} (sphere :r 0.1) (polyline [[0 0 0] [4 0 0]]))"
+        ))
+    };
+    assert_eq!(copies("0.5"), copies("[[0 1] [1 0.5]]"));
+    let each = "(for [[x r] [[0 1] [1 2] [2 3] [3 2] [4 1]]] (translate [x 0 0] (scale r (sphere :r 0.1))))";
+    assert_eq!(copies("[[0 1] [0.5 3] [1 1]]").len(), ops(each).len());
+}
+
+#[test]
 fn count_is_the_size_of_a_list() {
     let sphere = |x: &str| body(&format!("(translate [0 {x} 0] (sphere))"));
     for (list, size) in [
@@ -462,7 +497,6 @@ fn count_is_the_size_of_a_list() {
         ("[[1 2 3] [4 5 6]]", "2"),
         ("[(sphere) [] 1]", "3"),
         ("(range 5)", "5"),
-        ("(path [0 0] (line [1 0] [1 1]))", "3"),
     ] {
         let ops = |x: &str| sphere(x).unwrap_or_else(|e| panic!("{x}: {e}")).ops;
         assert_eq!(ops(&format!("(count {list})")), ops(size), "{list}");
@@ -569,7 +603,7 @@ fn reach_moves_a_point_and_bends_the_rest() {
         ops("[[0 0 0] [0 1 0] [0 1 1]]")
     );
     // In 2D the points stay in 2D.
-    body("(extrude 1 (stroke (reach [0 1] 2 [[0 0] [1 0.2] [2 0]])))").unwrap();
+    body("(extrude 1 (stroke (polyline (reach [0 1] 2 [[0 0] [1 0.2] [2 0]]))))").unwrap();
     for (wrong, why) in [
         ("(reach [0 1 0] 0 [[0 0 0] [1 0 0]])", "from 1 to 1"),
         ("(reach [0 1 0] 2 [[0 0 0] [1 0 0]])", "from 1 to 1"),
@@ -628,8 +662,7 @@ fn interpolate_finds_the_values_between() {
         ("[[0 1 2]]", "[number value]"),
         ("[[0 1] [2 1] [1 1]]", "1 is after 2"),
         ("[[0 1] [1 1] [2 [1 2]]]", "the value at 2"),
-        ("[[0 1] [1 (sphere)]]", "the value at 1"),
-        ("[[0 (sphere)]]", "the value at 0"),
+        ("[[0 1] [1 (sphere)]]", "the value at 0"),
     ] {
         let error = sphere(&format!("(interpolate {wrong} 0)")).err().unwrap();
         assert!(error.contains(why), "{wrong}: {error}");
@@ -642,9 +675,49 @@ fn interpolate_finds_the_values_between() {
 }
 
 #[test]
+fn interpolate_morphs_between_shapes() {
+    let ops = |x: &str| body(x).unwrap_or_else(|e| panic!("{x}: {e}")).ops;
+    let (a, b, c) = ("(box)", "(translate [3 0 0] (sphere :r 2))", "(torus)");
+    let at = |x: &str| ops(&format!("(interpolate [[0 {a}] [1 {b}] [2 {c}]] {x})"));
+    // At a stop and outside of them there is one shape and no morph.
+    for (x, one) in [("-1", a), ("0", a), ("1", b), ("2", c), ("7", c)] {
+        assert_eq!(at(x), ops(one), "{x}");
+    }
+    let morph = at("0.25");
+    let numbers: Vec<_> = instructions(&morph)
+        .filter(|(_, op)| Word(op[0]).number() == MORPH)
+        .map(|(_, op)| f32::from_bits(op[1]))
+        .collect();
+    assert_eq!(numbers, [0.25]);
+    // It is never outside of both.
+    let p = body(&format!("(interpolate [[0 {a}] [1 {b}]] 0.5)")).unwrap();
+    let bound = p.bound.unwrap();
+    let ends = [-1.0, 1.0].map(|side| bound.centre[0] + side * bound.half[0]);
+    assert!(ends[0] >= -0.66 && ends[1] <= 5.01, "{ends:?}");
+    // Lists are unions, profiles go too, and what is made can be used again.
+    for right in [
+        "(interpolate [[0 [(box) (sphere)]] [1 (torus)]] 0.5)",
+        "(extrude 1 (interpolate [[0 (circle)] [1 (rectangle)]] 0.5))",
+        "(difference (interpolate [[0 (box)] [1 (sphere)]] 0.5) (cylinder :r 0.2))",
+        "(ring 5 (translate [3 0 0] (interpolate [[0 (box)] [1 (sphere)]] 0.5)))",
+    ] {
+        assert!(body(right).is_ok(), "{right}");
+    }
+    for (wrong, why) in [
+        ("[[0 (sphere)] [1 (circle)]]", "a profile beside a solid"),
+        ("[[0 (sphere)] [1 2]]", "the value at 1"),
+        ("[[0 (sphere)] [1 []]]", "no shapes"),
+        ("[[0 (sphere)] [1 (card \"leaf.png\")]]", "a card is flat"),
+    ] {
+        let error = body(&format!("(interpolate {wrong} 0.5)")).err().unwrap();
+        assert!(error.contains(why), "{wrong}: {error}");
+    }
+}
+
+#[test]
 fn parameter_values_are_written_into_the_records() {
     let mut p = encode(
-        "(defn myshape [(angle 1) (width 2) (factor 0.5) (count 2)]
+        "(defn myshape [[angle :default 1] [width :default 2] [factor :default 0.5] [count :default 2]]
        (rotate [0 (* 2 angle) 0] (union (for [i (range count)] (box :size [(* width factor) 1 1])))))",
     )
     .unwrap();
@@ -732,7 +805,7 @@ fn moves_and_sizes_of_a_shape_are_worked_out() {
     let p = at("(scale 3 (shell 0.2 (offset 0.1 (box :size 1))))");
     assert_eq!(numbers(&p[1])[0], 0.3);
     assert_eq!((f32::from_bits(p[2][1]), p[2][2]), (0.3, 1));
-    let p = at("(extrude 1 (scale 2 (stroke :width 0.5 [[0 0] [1 0] [1 1]])))");
+    let p = at("(extrude 1 (scale 2 (stroke :width 0.5 (polyline [[0 0] [1 0] [1 1]]))))");
     assert_eq!(p[1], [STROKE, 3, 0.5f32.to_bits(), 0]);
     assert_eq!(numbers(&p[4]), [2.0, 2.0, 0.0]);
     // A capsule is a ball with a length.
@@ -815,6 +888,26 @@ fn every_boolean_can_be_smooth() {
     assert!(body("(smooth-union 0.1 (box) (sphere))").is_err());
 }
 
+// Each shape in a smooth union adds to the bulge of those before it, and what
+// is outside its box is not drawn.
+#[test]
+fn a_blend_of_many_shapes_stays_in_its_box() {
+    for count in [2, 3, 12, 40] {
+        let p = body(&format!(
+            "(union :smooth 0.8 (for [i (range {count})] (box :size [4 0.2 4])))"
+        ))
+        .unwrap();
+        let top = p.bound.unwrap().half[1];
+        let points: Vec<_> = (0..200).map(|i| [0.0, 0.01 * i as f32, 0.0]).collect();
+        let distances = measure::distances(&p, &points);
+        let filled = points.iter().zip(&distances).filter(|(_, d)| **d < 0.0);
+        let highest = filled.map(|(p, _)| p[1]).fold(0.0, f32::max);
+        assert!(highest <= top, "{count}: {highest} is above {top}");
+        // And the box is no larger than it has to be.
+        assert!(top < highest + 0.02, "{count}: {top} is far above {highest}");
+    }
+}
+
 #[test]
 fn stack_limits() {
     assert!(include_str!("../trace.wgsl").contains(&format!("const STACK_SIZE = {STACK_SIZE};")));
@@ -832,7 +925,7 @@ fn stack_limits() {
 
 #[test]
 fn sample_matches_gpu_layout() {
-    let ops = encode("(defn myshape [(rotation 1)] (rotate [0 rotation 0] (box)))")
+    let ops = encode("(defn myshape [[rotation :default 1]] (rotate [0 rotation 0] (box)))")
         .unwrap()
         .ops;
     // The first example of INSTRUCT.md is this one, turned otherwise.
@@ -845,7 +938,7 @@ fn sample_matches_gpu_layout() {
 
 #[test]
 fn nested_transforms_keep_outer_to_inner_order() {
-    let both = "; hello\n(defn myshape [(a 1)]
+    let both = "; hello\n(defn myshape [[a :default 1]]
             (rotate [a, -1.5, a] (rotate [0 0 1] (translate [1 2 3] (sphere)))))";
     let p = encode(both).unwrap();
     let at = bounds::rotated(
@@ -873,11 +966,11 @@ fn rejects_bad_programs() {
         "(box) (sphere)",
     ] {
         assert!(
-            encode(&format!("(defn myshape [(a 1)] {body})")).is_err(),
+            encode(&format!("(defn myshape [[a :default 1]] {body})")).is_err(),
             "{body}"
         );
     }
-    assert!(encode("(defn myshape [(a 1)] (sphere)) extra").is_err());
+    assert!(encode("(defn myshape [[a :default 1]] (sphere)) extra").is_err());
 }
 
 fn skips(p: &Program) -> Vec<usize> {
@@ -929,7 +1022,7 @@ fn hard_unions_skip_fixed_operands() {
     // A size that follows a parameter moves the boxes when it is refreshed.
     let live = PART.replace("0.2", "s");
     let mut p = encode(&format!(
-        "(defn myshape [(s 0.2)] (union {live} (translate [5 0 0] {live})))"
+        "(defn myshape [[s :default 0.2]] (union {live} (translate [5 0 0] {live})))"
     ))
     .unwrap();
     assert!(far(&p, [0.25, 0.25, 0.1]));
@@ -1030,7 +1123,8 @@ fn boxes_come_level_by_level() {
 
 #[test]
 fn whole_model_rotation_turns_the_bound() {
-    let mut p = encode("(defn myshape [(a 0.3)] (rotate [0 a 0] (box :size [1 2 3])))").unwrap();
+    let mut p =
+        encode("(defn myshape [[a :default 0.3]] (rotate [0 a 0] (box :size [1 2 3])))").unwrap();
     let bound = p.bound.unwrap();
     assert!(near(bound.half, [0.5, 1.0, 1.5]));
     let frame = p.frame(8, 8);
@@ -1233,8 +1327,8 @@ fn paint_marks_a_solid_with_a_material_slot() {
         ),
         ("(paint (material :orm 1) (box))", "orm needs the path"),
         (
-            "(paint (material :reflections 0.5) (box))",
-            "reflections is 1 for on",
+            "(paint (material :reflections 1) (box))",
+            "reflections: expected true or false",
         ),
         (
             "(paint (material :metallic -1) (box))",
@@ -1328,8 +1422,8 @@ fn only_a_flagged_material_reflects() {
         let p = body(&format!("(paint (material :roughness 0 {flag}) (box))")).unwrap();
         p.materials[1].reflections
     };
-    assert!(on(":reflections 1") && on(":reflections (< 1 2)"));
-    assert!(!on("") && !on(":reflections 0"));
+    assert!(on(":reflections true") && on(":reflections (< 1 2)"));
+    assert!(!on("") && !on(":reflections false"));
 }
 
 #[test]
@@ -1393,7 +1487,7 @@ fn if_and_comparisons_choose_during_construction() {
         ("(if (<= 2 2) 3 4)", 3.),
         ("(if (>= 1 2) 3 4)", 4.),
         // Only the branch that is taken is evaluated.
-        ("(if a 3 (/ 1 0))", 3.),
+        ("(if true 3 (/ 1 0))", 3.),
         ("(+ 1 (mod 7 3))", 2.),
         ("(mod -1 3)", 2.),
         ("(+ 1 (mod 4 2))", 1.),
@@ -1423,12 +1517,90 @@ fn if_and_comparisons_choose_during_construction() {
     for wrong in [
         "(if)",
         "(if a)",
-        "(if [1] (box))",
+        "(if a (box))",
+        "(if [true] (box))",
         "(mod 1 0)",
-        "(union (if 0 (box)))",
+        "(union (if false (box)))",
     ] {
         assert!(body(wrong).is_err(), "{wrong}");
     }
+}
+
+#[test]
+fn booleans_are_values_of_their_own() {
+    let holds = |test: &str| {
+        let p = body(&format!("(if {test} (sphere) (box))"));
+        count(&p.unwrap_or_else(|e| panic!("{test}: {e}")), SPHERE) == 1
+    };
+    for test in [
+        "true",
+        "(not false)",
+        "(not (< 2 1))",
+        "(and true)",
+        "(and true (< 1 2) (= 1 1))",
+        "(or false (> 1 2) true)",
+        "(let [on (< 1 2)] on)",
+        "(nth [false true] 1)",
+        // Whole values.
+        "(= [1 [2 3]] [1 [2 3]])",
+        "(not (= [1 2] [1 3]))",
+        "(not (= [1 2] [1 2 3]))",
+        "(= \"a\" \"a\")",
+        "(= true (< 1 2))",
+        // The rest is not evaluated once it is decided.
+        "(not (and false (/ 1 0)))",
+        "(or true (nth [] 0))",
+    ] {
+        assert!(holds(test), "{test}");
+    }
+    assert!(!holds("(and true false)") && !holds("(or false false)"));
+    for (wrong, why) in [
+        ("1", "expected true or false, got the number 1"),
+        ("(and true 1)", "got the number 1"),
+        ("(or [])", "got a list"),
+        ("(not 0)", "got the number 0"),
+        ("(and)", "at least one test"),
+        ("(not true false)", "too many"),
+        ("(< [1 5] 3)", "< compares two numbers"),
+        ("(< true false)", "< compares two numbers"),
+        ("(= 1 true)", "not a number and a boolean"),
+        ("(= [1] 1)", "not a list and a number"),
+        ("(= (box) (box))", "cannot compare a shape"),
+        ("(= 1 (* 1 (< 1 2)))", "got true"),
+        ("(let [true 1] true)", "true is a value"),
+    ] {
+        let error = body(&format!("(if {wrong} (box))")).err().expect(wrong);
+        assert!(error.contains(why), "{wrong}: {error}");
+    }
+    // As a parameter: by default, by name, and remembered apart from numbers.
+    let source = "(defn part [[open :default true]] (if open (sphere) (box)))
+        (defn show [x] (if (= x true) (sphere) (box)))
+        (defn myshape [[lit :default false] [n :default 1]]
+          (union (part) (part :open false) (show true) (show lit)))";
+    let mut p = encode(source).unwrap();
+    assert_eq!((count(&p, SPHERE), count(&p, BOX)), (2, 2));
+    // The viewer can switch it, and saves it as a boolean.
+    assert!(p.params[0].switch && p.params[0].value == 0.0);
+    p.params[0].value = 1.0;
+    p.refresh().unwrap();
+    assert_eq!((count(&p, SPHERE), count(&p, BOX)), (3, 1));
+    assert!(p.to_string().contains("lit = true (default false)"));
+    let saved = p.with_defaults(source).unwrap();
+    assert_eq!(
+        saved,
+        source.replace("[lit :default false]", "[lit :default true]")
+    );
+    // What was chosen for a boolean is not for a number of the same name.
+    let number = "(defn myshape [[lit :default 0.5]] (sphere :r lit))";
+    let q = encode_with(number, "myshape", &p.params, Path::new("")).unwrap();
+    assert_eq!(q.params[0].value, 0.5);
+    let error = known("myshape", &q.params, &p.params[..1]).unwrap_err();
+    assert!(error.contains("a number, not true"), "{error}");
+    let error = known("myshape", &p.params, &q.params).unwrap_err();
+    assert!(error.contains("true or false, not 0.5"), "{error}");
+    assert!(known("myshape", &q.params, &p.params[1..])
+        .unwrap_err()
+        .contains("no such"));
 }
 
 #[test]
@@ -1483,7 +1655,7 @@ fn a_list_of_shapes_is_their_union() {
         ("(mirror [0 1 0] LIST)", row),
         ("(extrude 1 LIST)", profiles),
         ("(revolve LIST)", profiles),
-        ("(sweep [[0 0 0] [0 0 1]] LIST)", profiles),
+        ("(sweep (polyline [[0 0 0] [0 0 1]]) LIST)", profiles),
     ] {
         let given = body(&outer.replace("LIST", list)).unwrap();
         let union = body(&outer.replace("LIST", &format!("(union {list})"))).unwrap();
@@ -1567,7 +1739,7 @@ fn new_primitives_have_tight_boxes() {
             [1., 0.5, 4.],
         ),
         (
-            "(extrude 1 (stroke :width 0.5 [[0 0] [3 0] [3 2]]))",
+            "(extrude 1 (stroke :width 0.5 (polyline [[0 0] [3 0] [3 2]])))",
             [-0.25, -0.25, -0.5],
             [3.25, 2.25, 0.5],
         ),
@@ -1615,8 +1787,11 @@ fn new_primitives_have_tight_boxes() {
             "(extrude :axis [0 1 0] :from [0 0 0] :to [0 1 0] (circle))",
             "not both",
         ),
-        ("(extrude 1 (stroke [[0 0]]))", "2 to 1024"),
-        ("(stroke [[0 0] [1 0]])", "profile"),
+        (
+            "(extrude 1 (stroke (polyline [[0 0]])))",
+            "2 different points",
+        ),
+        ("(stroke (polyline [[0 0] [1 0]]))", "profile"),
     ] {
         let err = body(expr).unwrap_err();
         assert!(err.contains(why), "{expr}: {err}");
@@ -1674,7 +1849,9 @@ fn rings_and_mirrors_fold_when_the_copies_stay_apart() {
 #[test]
 fn a_sweep_carries_its_profile_around_corners() {
     let sides = |points: &str| {
-        let p = body(&format!("(sweep {points} (rectangle :size [0.4 0.2]))"));
+        let p = body(&format!(
+            "(sweep (polyline {points}) (rectangle :size [0.4 0.2]))"
+        ));
         let ops = steps(&p.unwrap());
         let sides = ops.iter().filter(|op| op[0] == SIDE);
         sides.map(numbers).collect::<Vec<_>>()
@@ -1689,18 +1866,43 @@ fn a_sweep_carries_its_profile_around_corners() {
     // A point that repeats the one before does not count.
     assert_eq!(sides("[[0 0 0] [0 0 2] [0 0 2]]").len(), 1);
     for (expr, why) in [
-        ("(sweep [[0 0 0] [1 0 0]] (box))", "2D profile"),
+        ("(sweep (polyline [[0 0 0] [1 0 0]]) (box))", "2D profile"),
         (
-            "(sweep [[0 0 0] [1 0 0] [0 0 0]] (circle))",
+            "(sweep (polyline [[0 0 0] [1 0 0] [0 0 0]]) (circle))",
             "straight back",
         ),
-        ("(sweep [[0 0 0]] (circle))", "2 to 1024"),
-        ("(sweep [[0 0] [1 0]] (circle))", "3 vector components"),
-        ("(sweep :taper -1 [[0 0 0] [1 0 0]] (circle))", "negative"),
+        ("(sweep (polyline [[0 0 0]]) (circle))", "2 different points"),
+        ("(sweep (polyline [[0 0] [1 0]]) (circle))", "curve in 3D"),
+        ("(sweep :taper -1 (polyline [[0 0 0] [1 0 0]]) (circle))", "negative"),
         (
-            "(sweep :taper 0.5 [[0 0 0] [1 0 0] [1 0 1] [0 0 0]] (circle))",
+            "(sweep :taper 0.5 (polyline [[0 0 0] [1 0 0] [1 0 1] [0 0 0]]) (circle))",
             "closed path",
         ),
+        (
+            "(sweep :taper [[0 1] [1 0.5]] (polyline [[0 0 0] [1 0 0]]) (circle))",
+            "one number",
+        ),
+        (
+            "(populate :count 2 :taper [1 0.5] (sphere) (polyline [[0 0 0] [1 0 0]]))",
+            "a list of",
+        ),
+        (
+            "(populate :count 2 :taper [] (sphere) (polyline [[0 0 0] [1 0 0]]))",
+            "a list of",
+        ),
+        (
+            "(populate :count 2 :taper [[0 1] [1 -1]] (sphere) (polyline [[0 0 0] [1 0 0]]))",
+            "negative",
+        ),
+        (
+            "(populate :count 2 :taper [[0 1] [2 1.5]] (sphere) (polyline [[0 0 0] [1 0 0]]))",
+            "from 0 to 1",
+        ),
+        (
+            "(populate :count 2 :taper [[0 1] [0.5 2] [0.5 3]] (sphere) (polyline [[0 0 0] [1 0 0]]))",
+            "0.5 is after 0.5",
+        ),
+        ("(extrude 1 :taper [[0 1] [1 2]] (circle))", "one number"),
     ] {
         let err = body(expr).unwrap_err();
         assert!(err.contains(why), "{expr}: {err}");
@@ -1746,23 +1948,23 @@ fn lists_can_be_read_and_unpacked() {
     }
 }
 
-/// The points that a path becomes.
-/// The points of a path as a list, without its arcs.
-fn path_points(path: &str) -> Vec<[f32; 2]> {
-    let points = path_knots(&format!("(for [p {path}] p)"));
+/// The points of a curve as a list, without its arcs.
+fn curve_points(curve: &str) -> Vec<[f32; 2]> {
+    let points = curve_knots(&format!("(polyline (points-of {curve}))"));
     points.iter().map(|p| [p[0], p[1]]).collect()
 }
 
-/// The corners of a path as an outline has them, with how each piece bends.
-fn path_knots(path: &str) -> Vec<[f32; 3]> {
-    let p = body(&format!("(extrude 1 (stroke {path}))")).unwrap_or_else(|e| panic!("{path}: {e}"));
+/// The corners of a curve as an outline has them, with how each piece bends.
+fn curve_knots(curve: &str) -> Vec<[f32; 3]> {
+    let p =
+        body(&format!("(extrude 1 (stroke {curve}))")).unwrap_or_else(|e| panic!("{curve}: {e}"));
     let made = steps(&p);
     let points = made.iter().filter(|op| op[0] == VERTEX);
     points.map(numbers).collect()
 }
 
 #[test]
-fn outlines_keep_the_arcs_of_a_path() {
+fn outlines_keep_the_arcs_of_a_curve() {
     let close = |a: &[[f32; 3]], b: &[[f32; 3]]| {
         assert!(
             a.len() == b.len()
@@ -1775,7 +1977,7 @@ fn outlines_keep_the_arcs_of_a_path() {
     // An arc of a sixth of a turn, up and to the right, and its neighbours.
     let sixth = (std::f32::consts::PI / 12.0).tan();
     close(
-        &path_knots("(path [-1 0] (line [-1 3]) (arc [0 4.7320508] :r 2) (line [1 0]))"),
+        &curve_knots("(join (polyline [[-1 0] [-1 3]]) (arc [-1 3] [0 4.7320508] :r 2) (polyline [[0 4.7320508] [1 0]]))"),
         &[
             [-1., 0., 0.],
             [-1., 3., 0.],
@@ -1784,27 +1986,27 @@ fn outlines_keep_the_arcs_of_a_path() {
         ],
     );
     close(
-        &path_knots("(path [-1 0] (arc [1 0] :r -1))"),
+        &curve_knots("(arc [-1 0] [1 0] :r -1)"),
         &[[-1., 0., 0.], [1., 0., -1.]],
     );
     // More than half a turn is two arcs.
     let eighth = (3.0 * std::f32::consts::PI / 16.0).tan();
     let far = 0.5f32.sqrt();
     close(
-        &path_knots("(path [0 -1] (arc [1 0] :through [-1 0]))"),
+        &curve_knots("(arc [0 -1] [1 0] :through [-1 0])"),
         &[[0., -1., 0.], [-far, far, eighth], [1., 0., eighth]],
     );
     // A flat arc and a straight Bézier are lines.
     close(
-        &path_knots("(path [0 0] (arc [1 0] :r 100000) (bezier [2 0] [3 0]))"),
+        &curve_knots("(join (arc [0 0] [1 0] :r 100000) (bezier [1 0] [2 0] [3 0]))"),
         &[[0., 0., 0.], [1., 0., 0.], [3., 0., 0.]],
     );
     // The arcs of a Bézier go on in each other's direction, start in its own
     // and are fewer than its lines.
-    let curve = "(path [0 0] (bezier [1 3] [2 -3] [3 1]))";
-    let knots = path_knots(curve);
+    let curve = "(bezier [0 0] [1 3] [2 -3] [3 1])";
+    let knots = curve_knots(curve);
     assert!(
-        knots.len() * 3 < path_points(curve).len() * 2,
+        knots.len() * 3 < curve_points(curve).len() * 2,
         "{}",
         knots.len()
     );
@@ -1817,7 +2019,8 @@ fn outlines_keep_the_arcs_of_a_path() {
     }
     assert!((before - 4f32.atan2(1.0)).abs() < 2e-3);
     // The start of a closed outline is not there twice.
-    let half = body("(extrude 1 (polygon (path [-1 0] (arc [1 0] :r 1) (line [-1 0]))))").unwrap();
+    let half = body("(extrude 1 (fill (join (arc [-1 0] [1 0] :r 1) (polyline [[1 0] [-1 0]]))))")
+        .unwrap();
     let corners: Vec<_> = steps(&half)
         .iter()
         .filter(|op| op[0] == VERTEX)
@@ -1826,12 +2029,12 @@ fn outlines_keep_the_arcs_of_a_path() {
     close(&corners, &[[-1., 0., 0.], [1., 0., 1.]]);
     // Turning back, with ends that repeat, or on one point.
     for odd in [
-        "(bezier [2 0] [1 0])",
-        "(bezier [0 0] [1 1] [1 1])",
-        "(bezier [2 2] [-1 2] [1 0])",
-        "(bezier [1 1] [0 0])",
+        "(bezier [0 0] [2 0] [1 0])",
+        "(bezier [0 0] [0 0] [1 1] [1 1])",
+        "(bezier [0 0] [2 2] [-1 2] [1 0])",
+        "(bezier [0 0] [1 1] [0 0])",
     ] {
-        let knots = path_knots(&format!("(path [0 0] {odd} (line [5 5]))"));
+        let knots = curve_knots(&format!("(join {odd} (arc [5 5] [6 5] :r 1))"));
         assert!(
             knots.iter().flatten().all(|x| x.is_finite()) && knots.len() < 60,
             "{odd}: {knots:?}"
@@ -1840,10 +2043,10 @@ fn outlines_keep_the_arcs_of_a_path() {
 }
 
 #[test]
-fn paths_join_lines_arcs_and_curves() {
+fn join_connects_curves_with_lines() {
     // A pointed arch: up, over the top in two arcs, and down.
-    let arch = path_points(
-        "(path [-1 0] (line [-1 3]) (arc [0 4.7320508] :r 2) (arc [1 3] :r 2) (line [1 0]))",
+    let arch = curve_points(
+        "(join (polyline [[-1 0] [-1 3]]) (arc [-1 3] [0 4.7320508] :r 2) (arc [0 4.7320508] [1 3] :r 2) (polyline [[1 3] [1 0]]))",
     );
     assert_eq!(arch.first(), Some(&[-1.0, 0.0]));
     assert_eq!(arch.last(), Some(&[1.0, 0.0]));
@@ -1857,9 +2060,9 @@ fn paths_join_lines_arcs_and_curves() {
         }
     }
     // A negative radius turns the other way, and :through finds its own.
-    let left = path_points("(path [-1 0] (arc [1 0] :r -1))");
-    let right = path_points("(path [-1 0] (arc [1 0] :r 1) :tolerance 0.001)");
-    let through = path_points("(path [-1 0] (arc [1 0] :through [0 1]) :tolerance 0.001)");
+    let left = curve_points("(arc [-1 0] [1 0] :r -1)");
+    let right = curve_points("(arc :tolerance 0.001 [-1 0] [1 0] :r 1)");
+    let through = curve_points("(arc :tolerance 0.001 [-1 0] [1 0] :through [0 1])");
     assert!(left
         .iter()
         .all(|p| p[1] <= 1e-6 && (p[0].hypot(p[1]) - 1.0).abs() < 1e-5));
@@ -1868,46 +2071,387 @@ fn paths_join_lines_arcs_and_curves() {
         assert!((a[0] - b[0]).hypot(a[1] - b[1]) < 1e-5, "{a:?} {b:?}");
     }
     // More than half a turn.
-    let most = path_points("(path [0 -1] (arc [1 0] :through [-1 0]))");
+    let most = curve_points("(arc [0 -1] [1 0] :through [-1 0])");
     assert!(most.iter().any(|p| p[1] > 0.99));
     // A Bézier stays within the tolerance: the middle of this one is known.
-    let curve = path_points("(path [0 0] (bezier [1 2] [2 0]) :tolerance 0.0001)");
+    let curve = curve_points("(bezier :tolerance 0.0001 [0 0] [1 2] [2 0])");
     for p in &curve {
         let t = p[0] / 2.0;
         assert!((p[1] - 4.0 * t * (1.0 - t)).abs() < 1e-5, "{p:?}");
     }
-    let rough = path_points("(path [0 0] (bezier [1 2] [2 0]) :tolerance 0.1)");
+    let rough = curve_points("(bezier :tolerance 0.1 [0 0] [1 2] [2 0])");
     assert!(rough.len() < curve.len() / 4);
+    assert_eq!(curve_points("(bezier [0 0] [1 0] [2 0] [3 0])").len(), 2);
+    // Curves can come from a loop.
     assert_eq!(
-        path_points("(path [0 0] (bezier [1 0] [2 0] [3 0]))").len(),
-        2
-    );
-    // Pieces can come from a loop, and a path goes where points go.
-    assert_eq!(
-        path_points("(path [0 0] (for [i [1 2 3]] (line [i (* i i)])))"),
+        curve_points(
+            "(join (for [i [0 1 2]] (polyline [[i (* i i)] [(+ i 1) (* (+ i 1) (+ i 1))]])))"
+        ),
         [[0., 0.], [1., 1.], [2., 4.], [3., 9.]]
     );
-    assert!(body("(sweep (path [0 0 0] (arc [2 0 0] :through [1 1 1])) (circle :r 0.1))").is_ok());
-    assert!(body("(extrude 1 (polygon (path [0 0] (line [1 0]) (arc [0 0] :r -1))))").is_ok());
+    assert!(body("(sweep (arc [0 0 0] [2 0 0] :through [1 1 1]) (circle :r 0.1))").is_ok());
+    assert!(
+        body("(extrude 1 (fill (join (polyline [[0 0] [1 0]]) (arc [1 0] [0 0] :r -1))))").is_ok()
+    );
     for (expr, why) in [
-        ("(path [0 0] (arc [4 0] :r 1))", "cannot reach"),
-        ("(path [0 0] (arc [1 0]))", "either :r or :through"),
-        ("(path [0 0] (arc [0 0] :r 1))", "two arcs"),
-        ("(path [0 0] (arc [1 0] :through [2 0]))", "not between"),
-        ("(path [0 0] (line [1 0 0]))", "2 numbers"),
-        ("(path [0 0] [1 0])", "takes line, arc and bezier"),
-        ("(path [0 0] (bezier [1 0]))", "control points"),
-        ("(path [0 0 0] (arc [1 0 0] :r 1))", "needs :through"),
+        ("(arc [0 0] [4 0] :r 1)", "cannot reach"),
+        ("(arc [0 0] [1 0])", "either :r or :through"),
+        ("(arc [1 0] :r 1)", "missing argument end"),
+        ("(arc [0 0] [0 0] :r 1)", "two arcs"),
+        ("(arc [0 0] [1 0] :through [2 0])", "not between"),
+        ("(arc [0 0 0] [1 0 0] :r 1)", "needs :through"),
         (
-            "(path [0 0] (arc [1 0] :r 5) :tolerance 1e-12)",
+            "(arc [0 0] [1 0] :r 5 :tolerance 1e-12)",
             "larger :tolerance",
         ),
-        ("(path 3)", "vector"),
+        ("(bezier [0 0] [1 0])", "control points"),
+        ("(polyline [[0 0] [1 0 0]])", "2 numbers"),
+        ("(polyline [[1 1] [1 1]])", "2 different points"),
+        ("(polyline [0 0])", "list of points"),
+        ("(join [0 0] [1 0])", "use (polyline points)"),
+        ("(join [[0 0] [1 0]])", "use (polyline points)"),
+        (
+            "(join (arc [0 0] [2 0] :r 1) [2 -1])",
+            "use (polyline points)",
+        ),
+        ("[[0 0] [1 0]]", "use (polyline points)"),
+        ("(join)", "at least one"),
+        ("(join 3)", "takes curves"),
+        ("(join (circle))", "takes curves"),
+        ("(polyline [[3]])", "list of points"),
     ] {
         let err = body(&format!("(extrude 1 (stroke {expr}))")).unwrap_err();
         assert!(err.contains(why), "{expr}: {err}");
     }
-    assert!(body("(line [1 0])").is_err());
+}
+
+#[test]
+fn a_path_goes_smoothly_through_its_points() {
+    // It goes through every point, also where they are unevenly spread, and
+    // never strays far from them.
+    let points = [[0., 0.], [1., 2.], [1.1, 2.1], [4., 0.], [5., 3.]];
+    let curve = curve_points("(path [[0 0] [1 2] [1.1 2.1] [4 0] [5 3]])");
+    for p in points {
+        assert!(curve.iter().any(|q| q[..] == p), "{p:?} in {curve:?}");
+    }
+    assert!(curve
+        .iter()
+        .all(|p| p[0] > -0.5 && p[0] < 5.5 && p[1] > -0.5 && p[1] < 3.5));
+    // Its arcs go on in each other's direction, all the way around when closed.
+    let turns = |expr: &str| -> Vec<f32> {
+        let knots = curve_knots(expr);
+        let ways: Vec<_> = knots
+            .windows(2)
+            .map(|ends| {
+                let way = (ends[1][1] - ends[0][1]).atan2(ends[1][0] - ends[0][0]);
+                let turn = 2.0 * ends[1][2].atan();
+                (way + turn, way - turn)
+            })
+            .collect();
+        let next = ways.iter().skip(1).chain(&ways[..1]);
+        ways.iter()
+            .zip(next)
+            .map(|(a, b)| ((a.1 - b.0) as f64).sin().abs() as f32)
+            .collect()
+    };
+    let open = turns("(path [[0 0] [1 2] [1.1 2.1] [4 0] [5 3]])");
+    assert!(open[..open.len() - 1].iter().all(|x| *x < 3e-3), "{open:?}");
+    let closed = turns("(path [[1 0] [0 1] [-1 0] [0 -1] [1 0]])");
+    assert!(closed.iter().all(|x| *x < 3e-3), "{closed:?}");
+    // Points on a circle give the circle, closed or not and however spread.
+    for on_circle in [
+        "(path [[1 0] [0 1] [-1 0] [0 -1] [1 0]])",
+        "(path [[1 0] [0.6 0.8] [-0.8 0.6] [-1 0]])",
+        "(path [[1 0] [0 1] [-0.6 0.8]])",
+    ] {
+        for p in curve_points(on_circle) {
+            let r = p.iter().map(|x| x * x).sum::<f32>().sqrt();
+            assert!((r - 1.0).abs() < 2e-3, "{on_circle}: {p:?}");
+        }
+    }
+    // One that turns straight back stays finite.
+    let back = curve_points("(path [[0 0] [1 0] [0 0] [0 1]])");
+    assert!(back.iter().flatten().all(|x| x.is_finite()), "{back:?}");
+    // Two points are a line, and so are three on one. Repeats add nothing.
+    assert_eq!(curve_points("(path [[0 0] [2 2]])"), [[0., 0.], [2., 2.]]);
+    assert!(curve_points("(path [[0 0] [1 1] [2 2]])").len() < 6);
+    assert_eq!(
+        curve_points("(path [[0 0] [0 0] [1 2] [1 2] [2 0]])"),
+        curve_points("(path [[0 0] [1 2] [2 0]])")
+    );
+    // It works in 3D, and joined to others.
+    assert!(body(
+        "(wire (path [[0 0 0] [0 1 0.3] [0 2 0]]) \
+         :r [[0 0.2] [0.1 0.3] [0.8 0.1] [1 0.05]])"
+    )
+    .is_ok());
+    assert!(
+        body("(extrude 1 (fill (join (path [[0 0] [1 1] [2 0]]) (polyline [[2 0] [1 -1]]))))")
+            .is_ok()
+    );
+    for (expr, why) in [
+        ("(path [[1 1] [1 1]])", "2 different points"),
+        ("(path [])", "list of points"),
+        ("(path [0 0])", "list of points"),
+        ("(path [[0 0] [1 0 0]])", "2 numbers"),
+        ("(path [0 0] [1 1])", "list of points"),
+    ] {
+        let err = body(&format!("(extrude 1 (stroke {expr}))")).unwrap_err();
+        assert!(err.contains(why), "{expr}: {err}");
+    }
+}
+
+#[test]
+fn a_wire_is_the_balls_along_its_curve() {
+    let spread = |i: usize, a: f32| ((i as f32 * a).sin() * 43758.547).fract() * 3.0;
+    let samples: Vec<[f32; 3]> = (0..3000)
+        .map(|i| [spread(i, 12.9898), spread(i, 78.233), spread(i, 37.719)])
+        .collect();
+    let measured = |body: &str| {
+        let program = encode(&format!("(defn myshape [] {body})"));
+        measure::distances(&program.unwrap_or_else(|e| panic!("{body}: {e}")), &samples)
+    };
+    let away = |p: &[f32; 3], q: [f32; 3]| {
+        let d = [0, 1, 2].map(|i| p[i] - q[i]);
+        d[0].hypot(d[1]).hypot(d[2])
+    };
+    // Never too far outside, and near the surface as good as exact. The
+    // distance to a ball is a little too long, as only so many are tried.
+    let same = |body: &str, ball: &dyn Fn(f32) -> ([f32; 3], f32)| {
+        for (p, found) in samples.iter().zip(measured(body)) {
+            let balls = (0..=4000).map(|i| {
+                let (at, r) = ball(i as f32 / 4000.0);
+                away(p, at) - r
+            });
+            let nearest = balls.fold(f32::MAX, f32::min);
+            let off = nearest - found;
+            assert!(
+                off > -1e-4,
+                "{body} at {p:?}: {found}, longer than {nearest}"
+            );
+            assert!(
+                nearest.abs() > 0.3 || off < 2e-3,
+                "{body} at {p:?}: {found}, not {nearest}"
+            );
+        }
+    };
+    let pi = std::f32::consts::PI;
+    let half = |t: f32| [-(pi * t).cos(), (pi * t).sin(), 0.0];
+    same(
+        "(wire :r 0.3 (arc [-1 0 0] [1 0 0] :through [0 1 0]))",
+        &|t| (half(t), 0.3),
+    );
+    same("(wire :r 0.5 (polyline [[0 -1 0] [0 1 0]]))", &|t| {
+        ([0.0, 2.0 * t - 1.0, 0.0], 0.5)
+    });
+    same(
+        "(wire :r [[0 0.8] [1 0.1]] (polyline [[0 -1 0] [0 1 0]]))",
+        &|t| ([0.0, 2.0 * t - 1.0, 0.0], 0.8 - 0.7 * t),
+    );
+    let swelling = wire::smooth(&[(0.0, 0.1), (0.4, 0.7), (1.0, 0.0)]);
+    same(
+        "(wire :r [[0 0.1] [0.4 0.7] [1 0]] (arc [-1 0 0] [1 0 0] :through [0 1 0]))",
+        &|t| (half(t), wire::radius(&swelling, t)),
+    );
+    // Three points on a parabola give that parabola.
+    same(
+        "(wire :r [[0 0.2] [0.5 0.6] [1 0.2]] (arc [-1 0 0] [1 0 0] :through [0 1 0]))",
+        &|t| (half(t), 0.2 + 1.6 * t * (1.0 - t)),
+    );
+    // More than half a turn, and all of one in two parts.
+    let turn = |t: f32| {
+        let (sin, cos) = (2.0 * pi * t).sin_cos();
+        [cos, 0.0, sin]
+    };
+    same(
+        "(wire :r 0.2 (join (arc [1 0 0] [-1 0 0] :through [0 0 1]) (arc [-1 0 0] [1 0 0] :through [0 0 -1])))",
+        &|t| (turn(t), 0.2),
+    );
+    // The arcs of a Bézier in space stay near it.
+    let on = |t: f32| {
+        let u = 1.0 - t;
+        let [a, b, c, d] = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+        [2.0 * (d - a), 2.0 * b - 2.0 * c, 2.0 * b + d]
+    };
+    same(
+        "(wire :r 0.3 (bezier :tolerance 0.0001 [-2 0 0] [0 2 2] [0 -2 0] [2 0 1]))",
+        &|t| (on(t), 0.3),
+    );
+}
+
+#[test]
+fn a_smooth_radius_never_passes_its_points() {
+    for points in [
+        &[(0.0, 0.2), (0.3, 0.6), (0.6, 0.3), (1.0, 0.5)][..],
+        &[(0.0, 0.1), (0.5, 0.1), (0.51, 0.9), (0.52, 0.2), (1.0, 0.2)],
+        &[(0.0, 1.0), (0.01, 0.9), (0.9, 0.1), (1.0, 0.0)],
+        &[(0.2, 0.1), (0.7, 0.4)],
+        &[(0.0, 0.3), (0.98, 0.31), (1.0, 2.0)],
+        &[(0.5, 0.7)],
+    ] {
+        let stops = wire::smooth(points);
+        let at = |x: f32| wire::radius(&stops, x);
+        for (x, r) in points {
+            assert!((at(*x) - r).abs() < 1e-5, "{points:?} at {x}: {}", at(*x));
+        }
+        // Between two points it only goes from one to the other.
+        for ends in points.windows(2) {
+            let [(x, from), (to, end)] = [ends[0], ends[1]];
+            let mut last = from;
+            for i in 0..=200 {
+                let r = at((x + (to - x) * i as f32 / 200.0).min(to));
+                assert!((r - last) * (end - from) >= -1e-6, "{points:?} at {i}: {r}");
+                last = r;
+            }
+        }
+        // It has no kinks, on the way in and out of each point.
+        let steep = |x: f32| (at(x + 1e-4) - at(x - 1e-4)) / 2e-4;
+        for (x, _) in points.iter().filter(|(x, _)| (0.01..0.99).contains(x)) {
+            let jump = (steep(x + 1e-4) - steep(x - 1e-4)).abs();
+            let most = points
+                .windows(2)
+                .map(|p| (p[1].1 - p[0].1) / (p[1].0 - p[0].0));
+            let most = most.fold(0.0f32, |most, x| most.max(x.abs()));
+            assert!(jump <= 0.2 * most + 0.01, "{points:?} at {x}: {jump}");
+        }
+    }
+    // Two points, or more in one line, change it evenly.
+    let even = wire::smooth(&[(0.0, 1.0), (0.3, 0.7), (1.0, 0.0)]);
+    for x in [0.1, 0.3, 0.5, 0.9] {
+        assert!((wire::radius(&even, x) - 1.0 + x).abs() < 1e-5);
+    }
+}
+
+#[test]
+fn a_wire_takes_few_records_and_says_what_is_wrong() {
+    let count = |body: &str| body_records(body);
+    // A smooth curve and a smooth radius need no fine pieces.
+    let leg = "(wire :r [[0 0.1] [0.4 0.06] [0.6 0.07] [1 0.03]] \
+               (path [[0 0 0] [0 -0.4 0.02] [0 -0.8 0]]))";
+    assert!(count(leg) < 70, "{}", count(leg));
+    assert_eq!(count("(wire :r 0.1 (polyline [[0 0 0] [0 1 0]]))"), 4);
+    // Its box holds it, turned or not.
+    let program = encode(
+        "(defn myshape [] (rotate [0 0 0.7] (wire :r 0.2 (arc [-1 0 0] [1 0 0] :through [0 1 0]))))",
+    );
+    let half = program.unwrap().bound.unwrap().half;
+    assert!(half[0] > 1.0 && half[0] < 1.35, "{half:?}");
+    for (expr, why) in [
+        ("(wire (polyline [[0 0 0] [0 1 0]]))", "needs :r"),
+        ("(wire :r 0 (polyline [[0 0 0] [0 1 0]]))", "radius"),
+        ("(wire :r [[0 0]] (polyline [[0 0 0] [0 1 0]]))", "radius"),
+        (
+            "(wire :r [[0 0.1] [1 -0.1]] (polyline [[0 0 0] [0 1 0]]))",
+            "negative",
+        ),
+        (
+            "(wire :r [[0 0.1] [2 0.1]] (polyline [[0 0 0] [0 1 0]]))",
+            "from 0 to 1",
+        ),
+        (
+            "(wire :r [[0.5 0.1] [0.2 0.1]] (polyline [[0 0 0] [0 1 0]]))",
+            "go up",
+        ),
+        ("(wire :r 0.1 (path [[0 0] [0 1]]))", "curve in 3D"),
+        (
+            "(wire :r (path [[0 0.2] [0.4 0.9] [1 0.1]]) (polyline [[0 0 0] [0 1 0]]))",
+            "a list of",
+        ),
+        (
+            "(wire :r 0.1 (polyline [[0 0 0] [0 0 0]]))",
+            "different points",
+        ),
+        ("(wire :r 0.1)", "missing argument curve"),
+    ] {
+        let err = body(expr).unwrap_err();
+        assert!(err.contains(why), "{expr}: {err}");
+    }
+}
+
+fn body_records(expr: &str) -> usize {
+    body(expr).unwrap().ops.len()
+}
+
+#[test]
+fn a_curve_is_not_a_list() {
+    let arc = "(arc [0 0] [2 0] :r 1.5)";
+    for wrong in [
+        format!("(count {arc})"),
+        format!("(nth {arc} 0)"),
+        format!("(for [p {arc}] p)"),
+        format!("(let [[a b] (join (polyline [[0 0] [1 0]]))] a)"),
+        format!("(reach [1 1] 1 {arc})"),
+        format!("(interpolate {arc} 1)"),
+        format!("(rotate 1 {arc})"),
+        format!("(+ 1 {arc})"),
+    ] {
+        // Whatever the value would be, it is only looked at.
+        let all = format!("(let [x {wrong}] (sphere))");
+        assert!(body(&all).is_err(), "{wrong}");
+    }
+    // Nor is a list of points a curve.
+    for (wrong, why) in [
+        ("(extrude 1 (stroke [[0 0] [1 0] [1 1]]))", "polyline"),
+        ("(extrude 1 (fill [[0 0] [1 0] [1 1]]))", "polyline"),
+        ("(sweep [[0 0 0] [1 0 0]] (circle))", "polyline"),
+        ("(wire :r 1 [[0 0 0] [1 0 0]])", "polyline"),
+        ("(populate :count 2 (sphere) [[0 0 0] [3 0 0]])", "polyline"),
+        (
+            "(extrude 1 (polygon (polyline [[0 0] [1 0] [1 1]])))",
+            "use (fill curve)",
+        ),
+        (
+            "(extrude 1 (fill (polyline [[0 0 0] [1 0 0] [1 1 0]])))",
+            "in 2D",
+        ),
+    ] {
+        let error = body(wrong).unwrap_err();
+        assert!(error.contains(why), "{wrong}: {error}");
+    }
+    for right in [
+        "(extrude 1 (stroke (polyline [[0 0] [1 0] [1 1]])))",
+        "(sweep (polyline [[0 0 0] [1 0 0]]) (circle))",
+        "(populate :count 2 (sphere) (polyline [[0 0 0] [3 0 0]]))",
+        "(wire :r [[0 1] [0.5 2] [1 1]] (arc [0 0 0] [9 0 0] :through [4 4 0]))",
+    ] {
+        assert!(body(right).is_ok(), "{right}");
+    }
+}
+
+#[test]
+fn join_fills_gaps_and_skips_them_where_curves_meet() {
+    let same = |a: &str, b: &str| assert_eq!(curve_knots(a), curve_knots(b), "{a}");
+    let arch = "(join (polyline [[-1 0] [-1 3]]) (arc [-1 3] [1 3] :r 1) (polyline [[1 3] [1 0]]))";
+    // A join is a curve too. Ends that meet need no line.
+    same(
+        "(join (join (polyline [[-1 0] [-1 3]]) (arc [-1 3] [1 3] :r 1)) (polyline [[1 3] [1 0]]))",
+        arch,
+    );
+    same(
+        "(join [(polyline [[-1 0] [-1 3]]) [(arc [-1 3] [1 3] :r 1) (polyline [[1 3] [1 0]])]])",
+        arch,
+    );
+    same("(join (arc [0 0] [2 0] :r 1))", "(arc [0 0] [2 0] :r 1)");
+    // Between two curves that do not meet, a line.
+    let two = curve_knots("(join (arc [0 0] [2 0] :r 1) (arc [3 0] [5 0] :r 1))");
+    assert_eq!(two.len(), 4);
+    assert_eq!(two[2], [3.0, 0.0, 0.0]);
+    // Rounding keeps no two curves apart, wherever the join is.
+    for at in ["0", "300"] {
+        let near =
+            format!("(join (arc [-1 {at}] [(sin pi) {at}] :r 1) (arc [0 {at}] [1 {at}] :r 1))");
+        assert_eq!(curve_knots(&near).len(), 3, "{near}");
+    }
+    // But points stay as they are given.
+    assert_eq!(
+        curve_points("(join (polyline [[0 0] [1 0] [1.0000005 0] [2 0]]))").len(),
+        4
+    );
+    // A part keeps its tolerance, unless the join has one.
+    let count = |x: &str| curve_points(x).len();
+    let fine = "(bezier :tolerance 0.0001 [0 0] [1 2] [2 0])";
+    assert_eq!(count(&format!("(join {fine})")), count(fine));
+    assert!(count(&format!("(join :tolerance 0.1 {fine})")) < count(fine) / 4);
 }
 
 #[test]
@@ -1925,12 +2469,12 @@ fn new_operations_have_boxes_and_errors() {
         ),
         // An arc goes past its corners, and turned as far as it reaches there.
         (
-            "(extrude 2 (polygon (path [-1 0] (arc [1 0] :r 1))))",
+            "(extrude 2 (fill (arc [-1 0] [1 0] :r 1)))",
             [-1., 0., -1.],
             [1., 1., 1.],
         ),
         (
-            "(extrude 2 (rotate 1 (stroke :width 0.2 (path [-1 0] (arc [1 0] :r 1)))))",
+            "(extrude 2 (rotate 1 (stroke :width 0.2 (arc [-1 0] [1 0] :r 1))))",
             [-1.1, -0.9414710, -1.],
             [0.6403023, 1.1, 1.],
         ),
@@ -1947,12 +2491,12 @@ fn new_operations_have_boxes_and_errors() {
         ),
         // So does a sweep, and copies along the same path with it.
         (
-            "(sweep :taper 0.5 [[0 0 0] [0 0 8]] (rectangle :size 2))",
+            "(sweep :taper 0.5 (polyline [[0 0 0] [0 0 8]]) (rectangle :size 2))",
             [-1.4142135; 3],
             [1.4142135, 1.4142135, 8.7071068],
         ),
         (
-            "(populate :count 3 :taper 0.5 :radius 1 (box :size 1) [[0 0 0] [0 0 8]])",
+            "(populate :count 3 :taper 0.5 :radius 1 (box :size 1) (polyline [[0 0 0] [0 0 8]]))",
             [-0.5, 0.25, -0.5],
             [0.5, 1.5, 8.25],
         ),
@@ -1983,7 +2527,7 @@ fn new_operations_have_boxes_and_errors() {
             [-1., 0.5, 0.5],
         ),
         (
-            "(populate :count 5 (box :size 1) [[0 0 0] [0 0 8]])",
+            "(populate :count 5 (box :size 1) (polyline [[0 0 0] [0 0 8]]))",
             [-0.5, -0.5, -0.5],
             [0.5, 0.5, 8.5],
         ),
@@ -2008,16 +2552,16 @@ fn new_operations_have_boxes_and_errors() {
         ),
         ("(align [1 0 0] (box))", "missing argument shape"),
         (
-            "(populate (box) [[0 0 0] [1 0 0]])",
+            "(populate (box) (polyline [[0 0 0] [1 0 0]]))",
             "either :count or :spacing",
         ),
         (
-            "(populate :count 0 (box) [[0 0 0] [1 0 0]])",
+            "(populate :count 0 (box) (polyline [[0 0 0] [1 0 0]]))",
             "count from 1",
         ),
         (
-            "(populate :count 2 (box) [[0 0] [1 0]])",
-            "3 vector components",
+            "(populate :count 2 (box) (polyline [[0 0] [1 0]]))",
+            "curve in 3D",
         ),
     ] {
         let err = body(expr).unwrap_err();
@@ -2038,14 +2582,15 @@ fn populate_stands_copies_along_a_path() {
         moves.map(numbers).collect::<Vec<_>>()
     };
     // Both ends of an open path, and once around a closed one.
-    let open = "(sphere :r 1) [[0 0 0] [4 0 0] [4 0 4]]";
+    let open = "(sphere :r 1) (polyline [[0 0 0] [4 0 0] [4 0 4]])";
     assert_eq!(
         moves(&format!("(populate :count 3 {open})")),
         [[4., 0., 0.], [4., 0., 4.]]
     );
     assert_eq!(moves(&format!("(populate :spacing 1.9 {open})")).len(), 4);
-    let closed =
-        moves("(populate :count 4 (sphere :r 1) [[1 0 1] [5 0 1] [5 0 5] [1 0 5] [1 0 1]])");
+    let closed = moves(
+        "(populate :count 4 (sphere :r 1) (polyline [[1 0 1] [5 0 1] [5 0 5] [1 0 5] [1 0 1]]))",
+    );
     assert_eq!(
         closed,
         [[1., 0., 1.], [5., 0., 1.], [5., 0., 5.], [1., 0., 5.]]
@@ -2053,7 +2598,7 @@ fn populate_stands_copies_along_a_path() {
     // A straight row that leaves room is an array.
     let row = |r: f32| {
         let p = body(&format!(
-            "(populate :count 50 (sphere :r {r}) [[0 0 0] [49 0 0]])"
+            "(populate :count 50 (sphere :r {r}) (polyline [[0 0 0] [49 0 0]]))"
         ));
         count(&p.unwrap(), SPHERE)
     };
@@ -2137,9 +2682,9 @@ fn scatter_spreads_copies_evenly_over_a_surface() {
 
 #[test]
 fn saved_parameters_are_the_new_defaults_and_nothing_else_changes() {
-    let source = "\u{feff}; (defn myshape [(r 9)] é)\r\n(defn other [(r 7)] (sphere :r r))\r\n\
-        (defn myshape [(r 0.5) ; not (r 1)\r\n  (name \"a ) \\\" b\") (size [1 (+ 1 1) 3]),\r\n  \
-        (wide (* 2 (+ 1 1))) (far 3)]\r\n  (union (other :r r) (translate [far 0 0] (box :size wide))))\r\n";
+    let source = "\u{feff}; (defn myshape [[r :default 9]] é)\r\n(defn other [[r :default 7]] (sphere :r r))\r\n\
+        (defn myshape [[r :default 0.5] ; not [r :default 1]\r\n  [name :default \"a ] \\\" b\"] [size :default [1 (+ 1 1) 3]],\r\n  \
+        [wide :default (* 2 (+ 1 1))] [far :default 3]]\r\n  (union (other :r r) (translate [far 0 0] (box :size wide))))\r\n";
     let mut program = encode(source).unwrap();
     assert_eq!(program.with_defaults(source).unwrap(), source);
     for (name, value) in [("r", 0.25), ("wide", -1.5), ("far", 12.0)] {
@@ -2149,9 +2694,9 @@ fn saved_parameters_are_the_new_defaults_and_nothing_else_changes() {
     // A box cannot be that wide, but this does not build it.
     let saved = program.with_defaults(source).unwrap();
     let expected = source
-        .replace("(r 0.5)", "(r 0.25)")
-        .replace("(wide (* 2 (+ 1 1)))", "(wide -1.5)")
-        .replace("(far 3)", "(far 12)");
+        .replace("[r :default 0.5]", "[r :default 0.25]")
+        .replace("[wide :default (* 2 (+ 1 1))]", "[wide :default -1.5]")
+        .replace("[far :default 3]", "[far :default 12]");
     assert_eq!(saved, expected);
     assert!(!program.settle("(box)", saved.clone()));
     assert!(program.settle(source, saved.clone()));
@@ -2219,7 +2764,7 @@ fn cards_leave_the_records_and_stand_where_they_are_placed() {
         ("(array :count 5 :axis [2 0 0] X)", 5),
         ("(ring 6 (translate [3 0 0] X))", 6),
         ("(mirror [1 0 0] (translate [3 0 0] X))", 2),
-        ("(populate :count 4 X [[0 0 0] [9 0 0]])", 4),
+        ("(populate :count 4 X (polyline [[0 0 0] [9 0 0]]))", 4),
         ("(paint (material) X)", 1),
     ] {
         let of = |inside: &str| build(&around.replace('X', inside)).unwrap();
@@ -2233,11 +2778,12 @@ fn cards_leave_the_records_and_stand_where_they_are_placed() {
 
     // Around a path along x, y goes toward z.
     let turned = cards(&format!(
-        "(populate :count 2 :turn (/ pi 2) :radius 0.5 {leaf} [[0 0 0] [4 0 0]])"
+        "(populate :count 2 :turn (/ pi 2) :radius 0.5 {leaf} (polyline [[0 0 0] [4 0 0]]))"
     ));
     assert!(near(turned[0].at, [0.0, 0.5, 0.0]) && near(turned[0].up, [0.0, 1.0, 0.0]));
     assert!(near(turned[1].at, [4.0, 0.0, 0.5]) && near(turned[1].up, [0.0, 0.0, 1.0]));
-    let spread = format!("(populate :count 50 :turn-spread 0.3 {leaf} [[0 0 0] [4 0 0]])");
+    let spread =
+        format!("(populate :count 50 :turn-spread 0.3 {leaf} (polyline [[0 0 0] [4 0 0]]))");
     let off: Vec<f32> = cards(&spread).iter().map(|c| c.up[2].asin()).collect();
     assert!(off.iter().all(|x| x.abs() <= 0.3001) && off.iter().any(|x| x.abs() > 0.2));
     assert_eq!(cards(&spread), cards(&spread));
@@ -2253,7 +2799,7 @@ fn cards_leave_the_records_and_stand_where_they_are_placed() {
         ("(card 3)", "path of a PNG"),
         ("(card \"leaf.png\" :size 0)", "size must be positive"),
         (
-            "(populate :count 2 :turn-spread -1 X [[0 0 0] [1 0 0]])",
+            "(populate :count 2 :turn-spread -1 X (polyline [[0 0 0] [1 0 0]]))",
             "cannot be negative",
         ),
     ] {
@@ -2267,7 +2813,7 @@ fn cards_leave_the_records_and_stand_where_they_are_placed() {
 fn a_repeated_call_gives_what_it_gave_before() {
     let functions = "(def red (material :color [1 0 0]))
         (def blue (material :color [0 0 1]))
-        (defn ball [m (r 1)] (paint m (sphere :r r)))
+        (defn ball [m [r :default 1]] (paint m (sphere :r r)))
         (defn pair [s x] (union s (translate [x 0 0] s)))";
     let of = |body: &str| encode(&format!("{functions} (defn myshape [] {body})")).unwrap();
     // Each argument tells calls apart: a number, a material and a shape.
@@ -2552,7 +3098,7 @@ fn an_edit_only_makes_what_it_reaches() {
         (defn walls [] (union (wall 3000) (translate [0 0 5] (wall 3001))))
         (defn odd [n] (if (< n 1) (box) (even (- n 1))))
         (defn even [n] (if (< n 1) (sphere) (odd (- n 1))))
-        (defn myshape [(a 1)] (union (walls) (translate [0 a 0] (ball red))
+        (defn myshape [[a :default 1]] (union (walls) (translate [0 a 0] (ball red))
             (translate [0 9 0] (odd 3)) (translate [0 5 0] (card \"no.png\"))))";
     let here = Path::new("");
     let go = |source: &str| edited(source, "myshape", here);
@@ -2762,7 +3308,7 @@ fn a_quick_refresh_gives_what_building_anew_does() {
         (defn post [h m] (paint m (cylinder :r 0.1 :h h)))
         (defn on [m] (translate [0 2 0] (paint m ball)))
         (defn field [n] (scatter :count n (union (post 0.3 red) (card \"no.png\")) (box :size [9 1 9])))
-        (defn myshape [(h 1) (tint 0.5) (which 1)] (union
+        (defn myshape [[h :default 1] [tint :default 0.5] [which :default 1]] (union
             (for [i (range 4)] (translate [i 0 0] (post (+ h i) red)))
             (on (material :color [tint 0 1]))
             (if (< which 1) (on (material :color \"gone.png\")) (on red))
@@ -2783,7 +3329,7 @@ fn records_are_copied_wherever_a_shape_comes_back() {
         "(defn wall [n] (for [i (range n)] (translate [(* i i) 0 0] (rotate [0 i 0] (box)))))
         (defn block [a] (union (translate [0 0 9] (wall 90)) (translate [0 0 20] (wall 91))
             (translate [0 a 40] (sphere))))
-        (defn myshape [(a 1) (b 1) (n 1)] (union
+        (defn myshape [[a :default 1] [b :default 1] [n :default 1]] (union
             (for [i (range n)] (translate [0 0 (* -3 (+ i 1))] (torus)))
             (block a)
             (translate [0 b 100] (paint (material :color [(* 0.1 b) 0 0]) (block 1)))
@@ -2821,7 +3367,7 @@ fn records_are_copied_wherever_a_shape_comes_back() {
 #[test]
 fn a_refresh_only_makes_what_changed_and_forgets_in_the_end() {
     let source = "(defn wall [n] (for [i (range n)] (translate [i 0 0] (box))))
-        (defn myshape [(a 1)] (union (wall 4000) (translate [0 a 0] (sphere))))";
+        (defn myshape [[a :default 1]] (union (wall 4000) (translate [0 a 0] (sphere))))";
     let mut p = encode(source).unwrap();
     let made = || MEMORY.with_borrow(|m| m.as_ref().unwrap().made.clone());
     let first = made()[0].1;
@@ -2830,7 +3376,7 @@ fn a_refresh_only_makes_what_changed_and_forgets_in_the_end() {
     assert!(made()[1].1 * 8 < first, "{:?}", made());
     // A model that changes as a whole does not pile up.
     let source = "(defn wall [n a] (for [i (range n)] (translate [i a 0] (box))))
-        (defn myshape [(a 1)] (union (wall 4000 a) (wall 4000 (+ a 2)) (wall 4000 (+ a 4))))";
+        (defn myshape [[a :default 1]] (union (wall 4000 a) (wall 4000 (+ a 2)) (wall 4000 (+ a 4))))";
     let mut p = encode(source).unwrap();
     for i in 0..60 {
         p.params[0].value = 2.0 + i as f32;

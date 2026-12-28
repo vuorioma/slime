@@ -3,14 +3,14 @@
 use super::eval::Quickly;
 use super::*;
 
-// The instructions of the interpreter: 33 in total.
-//   Solids:           BOX, SPHERE, CYLINDER, CONE, TORUS
+// The instructions of the interpreter: 35 in total.
+//   Solids:           BOX, SPHERE, CYLINDER, CONE, TORUS, WIRE
 //   Profiles:         CIRCLE, RECTANGLE, POLYGON, STROKE
 //   Profile to solid: SLAB, EXTRUDE, REVOLVE, REVOLVED, SWEEP, TAPERED
 //   Move the sample:  MOVE, SCALE, ELONGATE, REFLECT, MIRROR
 //   Repeat:           ARRAY, RING, RING_FLAT
 //   Change distance:  OFFSET, SCALE_DISTANCE, DISPLACE, CALM
-//   The rest:         SMOOTH, SEED, REGION, SKIP_ADD, SKIP_CUT, NOTHING
+//   The rest:         SMOOTH, MORPH, SEED, REGION, SKIP_ADD, SKIP_CUT, NOTHING
 pub const BOX: u32 = 1; // half extents
 pub const SPHERE: u32 = 2; // radius, half length along y; in the tree 1 for the ends of a capsule
 pub const CYLINDER: u32 = 3; // radius, half height, along y
@@ -21,11 +21,11 @@ pub const RECTANGLE: u32 = 7;
 pub const POLYGON: u32 = 8; // corner count, 1 with arcs
 pub const STROKE: u32 = 9; // corner count, half width, 1 with arcs
 pub const SLAB: u32 = 10; // height; with a taper also the width gained per unit of z, and at z = 0
-pub const EXTRUDE: u32 = 11; // joins SLAB or SWEEP and profile; for a taper, a safety factor and SLAB's widths, or 0 and -1 after a TAPERED
+pub const EXTRUDE: u32 = 11; // joins SLAB or SWEEP and profile; for a taper, a safety factor and SLAB's widths, or one for a circle's known slope and -1 after a TAPERED
 pub const REVOLVE: u32 = 12;
 pub const REVOLVED: u32 = 13; // ends a REVOLVE profile, finishes its texture coordinates
 pub const SWEEP: u32 = 14; // path record count, 1 if closed; then points with a side between
-pub const TAPERED: u32 = 15; // SWEEP that narrows: path record count, width gained per unit of the path, profile's extent
+pub const TAPERED: u32 = 15; // SWEEP that changes its width: path record count, width at the end, profile's extent
 pub const MOVE: u32 = 16; // where the origin goes; can have a rotation
 pub const SCALE: u32 = 17;
 pub const ELONGATE: u32 = 18; // pulls space apart at the origin by these half lengths
@@ -44,6 +44,8 @@ pub const REGION: u32 = 30; // how many records measure a region, its NOTHING in
 pub const SKIP_ADD: u32 = 31;
 pub const SKIP_CUT: u32 = 32;
 pub const NOTHING: u32 = 33; // only its bits; at the end of a REGION how far the paint fades, and 1
+pub const MORPH: u32 = 34; // between two shapes: how much the second one counts, from 0 to 1
+pub const WIRE: u32 = 35; // record count; then points with their radius, and an arc between
 
 // Steps of the shape tree that no record is made of. They become bits of an
 // instruction, or data that follows it.
@@ -55,7 +57,7 @@ pub const DIFFERENCE: u32 = 68; // the same
 pub const PAINT: u32 = 69; // which material; for a region also how far it fades, and 1
 pub const SHELL: u32 = 70; // thickness
 pub const VERTEX: u32 = 71;
-pub const SIDE: u32 = 72; // direction of the profile's x along one SWEEP piece
+pub const SIDE: u32 = 72; // direction of the profile's x along one SWEEP piece; after a TAPERED as long as the profile is wide where the piece starts
 pub const STEP: u32 = 73; // vector from one ARRAY copy to the next
 /// Which image, height. Cards leave the tree before it is written.
 pub const CARD: u32 = 74;
@@ -141,7 +143,7 @@ pub fn length(op: &Instruction) -> usize {
     let word = Word(op[0]);
     let own = match word.number() {
         POLYGON | STROKE => corners(op),
-        SWEEP | TAPERED => op[1] as usize,
+        SWEEP | TAPERED | WIRE => op[1] as usize,
         ARRAY | SKIP_ADD | SKIP_CUT => 1,
         _ => 0,
     };
@@ -180,11 +182,11 @@ pub fn stack_depths(ops: &[Instruction]) -> Result<(usize, usize)> {
         p += word.pushes() as usize;
         positions = positions.max(p);
         let taken = match word.number() {
-            BOX..=SLAB | SWEEP | TAPERED | SEED | REGION => {
+            BOX..=SLAB | SWEEP | TAPERED | WIRE | SEED | REGION => {
                 d += 1;
                 0
             }
-            EXTRUDE | SMOOTH => 1,
+            EXTRUDE | SMOOTH | MORPH => 1,
             NOTHING => ends_region(op) as usize,
             REVOLVE..=REVOLVED | MOVE..=CALM => 0,
             _ => return Err(broken()),
@@ -205,9 +207,11 @@ pub fn stack_depths(ops: &[Instruction]) -> Result<(usize, usize)> {
     Ok((positions, distances))
 }
 
-/// Whether this step of the tree combines shapes with a blend between them.
+/// Whether this step of the tree combines shapes with a blend between them,
+/// and so needs their distances also where they are not the nearest.
 pub fn blends(op: &Instruction) -> bool {
-    matches!(op[0], SMOOTH | INTERSECTION | DIFFERENCE) && f32::from_bits(op[1]) > 0.0
+    op[0] == MORPH
+        || matches!(op[0], SMOOTH | INTERSECTION | DIFFERENCE) && f32::from_bits(op[1]) > 0.0
 }
 
 /// Where a shape's own space is in the one around it: turned about the
@@ -257,6 +261,17 @@ impl Place {
         let turned = self.turn[..3] != [0.0; 3];
         turned.then(|| self.turn.map(|x| (x as f32).to_bits()))
     }
+}
+
+/// How wide the profile of a TAPERED is at each point of its path.
+pub fn widths(op: &Instruction, path: &[Instruction]) -> Vec<f32> {
+    let sides = path.iter().skip(1).step_by(2);
+    let long = |side: &Instruction| {
+        let [x, y, z] = [1, 2, 3].map(|i| f32::from_bits(side[i]));
+        x.hypot(y).hypot(z)
+    };
+    let end = f32::from_bits(op[2]);
+    sides.map(long).chain([end]).collect()
 }
 
 /// The turn `b` and then the turn `a`.
@@ -343,6 +358,7 @@ impl<'a> Writer<'a> {
     /// Writes one step. The records of a shape or a path come with it.
     pub fn step(&mut self, op: &Instruction, data: &[Instruction]) {
         match op[0] {
+            MORPH => self.start(*op),
             _ if blends(op) => {
                 // One smooth minimum does all three: max(a, b) = -min(-a, -b).
                 let [a, b] = match op[0] {
@@ -522,7 +538,8 @@ impl<'a> Writer<'a> {
             self.start([NOTHING, 0, 0, 0]);
         }
     }
-    /// The tree has a number in front of each point. Records have not.
+    /// The tree has a number in front of each point, but not in a WIRE.
+    /// Records have none.
     fn data(&mut self, op: &Instruction, data: &[Instruction]) {
         if matches!(op[0], POLYGON | STROKE) && corners(op) < data.len() {
             let pair = |two: &[Instruction]| {
@@ -530,6 +547,8 @@ impl<'a> Writer<'a> {
                 [two[0][1], two[0][2], x, y]
             };
             self.ops.extend(data.chunks(2).map(pair));
+        } else if op[0] == WIRE {
+            self.ops.extend(data);
         } else {
             self.ops.extend(data.iter().map(|p| [p[1], p[2], p[3], 0]));
         }

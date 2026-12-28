@@ -1968,15 +1968,15 @@
     (translate (* 0.5 (+ a b))
       (rotate [(- (ship-atan2 dy (+ h 0.00001))) (ship-atan2 (+ dx 0.00001) dz) 0] s))))
 ; a rope between points a and b
-(defn ship-rope [a b (r 0.025)]
+(defn ship-rope [a b [r :default 0.025]]
   (ship-aim a b (extrude (length (- b a)) (circle :r r))))
 ; a square beam between points a and b
-(defn ship-beam [a b (w 0.12) (h 0.12)]
+(defn ship-beam [a b [w :default 0.12] [h :default 0.12]]
   (ship-aim a b (extrude (length (- b a)) (rectangle :size [w h]))))
 ; hanging rope in n pieces
 (defn ship-sag-at [a b sag t]
   (- (+ a (* t (- b a))) [0 (* 4 sag t (- 1 t)) 0]))
-(defn ship-sag [a b sag (n 7) (r 0.03)]
+(defn ship-sag [a b sag [n :default 7] [r :default 0.03]]
   (for [i (range n)]
     (ship-rope (ship-sag-at a b sag (/ i n)) (ship-sag-at a b sag (/ (+ i 1.03) n)) :r r)))
 (defn ship-cyl [r h] (rotate [(/ pi 2) 0 0] (extrude h (circle :r r))))
@@ -2011,7 +2011,7 @@
   (ship-lie (revolve (intersection (offset d (ship-prof))
     (translate [2.9 (/ (+ z0 z1) 2)] (rectangle :size [6 (- z1 z0)]))))))
 ; n wedges around z, each of half angle h
-(defn ship-wedges [n h (turn 0)]
+(defn ship-wedges [n h [turn :default 0]]
   (for [i (range n)]
     (let [a (+ turn (/ (* tau i) n))]
       (polygon [[0 0] [(* 9 (cos (- a h))) (* 9 (sin (- a h)))]
@@ -2265,7 +2265,7 @@
              (ship-rope [2.09 0.1 z] [2.05 0.98 z] :r 0.02))))))
 
 ; ---- rigging in envelope-centred x, z and local y ------------------------
-(defn ship-skin-at [z deg s (g 0.03)]
+(defn ship-skin-at [z deg s [g :default 0.03]]
   (let [a (* deg (/ pi 180)) r (+ g (ship-er z))]
     [(* s r (cos a)) (- 8.5 (* r (sin a))) z]))
 ; The ropes that hang the gondola from the envelope.
@@ -2299,7 +2299,7 @@
 (defn ship-blade []
   (translate [0 0.12 0] (rotate [0 0.6 0] (extrude 0.05
     (polygon [[-0.07 0] [-0.12 0.3] [-0.2 0.7] [-0.2 1.0] [-0.1 1.2] [0.04 1.24] [0.14 1.1] [0.17 0.7] [0.12 0.3] [0.07 0]])))))
-(defn ship-nacelle [(turn 0.3)]
+(defn ship-nacelle [[turn :default 0.3]]
   (union
     (paint m-teal (ship-lie (revolve (polygon
       [[-0.02 -1.1] [0.24 -1.08] [0.42 -0.9] [0.52 -0.5] [0.54 0] [0.48 0.5] [0.36 0.9] [0.22 1.05] [-0.02 1.05]]))))
@@ -3003,7 +3003,7 @@
   (paint m-timber (market-b [0.012 0.14 0.012] [0 -0.1 0.01]))))))
 
 ; a hanging lantern: paper globe, caps, ribs, tassel. The top of its wire is the origin.
-(defn market-lantern [mat (r 0.15)]
+(defn market-lantern [mat [r :default 0.15]]
   (union
     (paint mat (translate [0 (- -0.08 r) 0] (market-l [[-0.02 (* r -0.85)] [(* r 0.5) (* r -0.85)] [(* r 0.88) (* r -0.5)] [r 0] [(* r 0.88) (* r 0.5)] [(* r 0.5) (* r 0.85)] [-0.02 (* r 0.85)]])))
     (paint m-glow (translate [0 (- -0.08 r) 0] (union (market-ring (* r 0.97) 0.014)
@@ -3135,7 +3135,7 @@
 
 
 ; Fish stall.
-(defn market-afish [mat fin (s 1)] (union
+(defn market-afish [mat fin [s :default 1]] (union
   (paint mat (offset 0.012 (extrude 0.035 (polygon [[(* s -0.2) 0] [(* s -0.13) (* s 0.045)] [(* s -0.02) (* s 0.065)] [(* s 0.1) (* s 0.035)] [(* s 0.15) (* s 0.01)] [(* s 0.15) (* s -0.01)] [(* s 0.08) (* s -0.04)] [(* s -0.04) (* s -0.06)] [(* s -0.14) (* s -0.035)]]))))
   (paint fin (extrude 0.025 (polygon [[(* s 0.13) 0] [(* s 0.24) (* s 0.08)] [(* s 0.21) 0] [(* s 0.24) (* s -0.08)]])))
   (paint fin (extrude 0.02 (polygon [[(* s -0.05) (* s 0.05)] [(* s 0.05) (* s 0.11)] [(* s 0.08) (* s 0.03)]])))

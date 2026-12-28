@@ -252,6 +252,22 @@ struct Requests {
     export: bool,
 }
 
+/// A checkbox for a boolean and a slider for a number.
+fn adjust(ui: &mut egui::Ui, p: &mut slime::Parameter) -> egui::Response {
+    if p.switch {
+        let mut on = p.value != 0.0;
+        let response = ui.checkbox(&mut on, &p.name);
+        p.value = on as u8 as f32;
+        return response;
+    }
+    let span = span(p);
+    ui.add(
+        egui::Slider::new(&mut p.value, span)
+            .clamping(egui::SliderClamping::Never)
+            .text(&p.name),
+    )
+}
+
 /// The slider's span for a parameter: its :range, or without one from zero to
 /// twice its default. A value typed into the box may go past it.
 fn span(p: &slime::Parameter) -> std::ops::RangeInclusive<f32> {
@@ -370,11 +386,7 @@ impl App {
             .show(ctx, |ui| {
                 for p in &mut self.program.params {
                     ui.horizontal(|ui| {
-                        let span = span(p);
-                        let slider = egui::Slider::new(&mut p.value, span)
-                            .clamping(egui::SliderClamping::Never)
-                            .text(&p.name);
-                        if ui.add(slider).changed() {
+                        if adjust(ui, p).changed() {
                             self.unapplied = true;
                             self.moved.clone_from(&p.name);
                         }
@@ -382,6 +394,9 @@ impl App {
                             p.value = p.default;
                             self.unapplied = true;
                             self.moved.clone_from(&p.name);
+                        }
+                        if p.switch {
+                            return;
                         }
                         let plays = self.playing.as_ref().is_some_and(|(n, _)| *n == p.name);
                         let play = ui.small_button(if plays { "stop" } else { "play" });
@@ -392,7 +407,10 @@ impl App {
                     });
                 }
                 if self.program.params.is_empty() {
-                    ui.weak(format!("{} has no numeric parameters", self.program.entry));
+                    ui.weak(format!(
+                        "{} has no parameters to adjust",
+                        self.program.entry
+                    ));
                 }
                 ui.separator();
                 ui.horizontal(|ui| {
@@ -628,7 +646,8 @@ impl App {
         let Some((name, last)) = self.playing.as_mut().filter(|_| done) else {
             return false;
         };
-        let Some(p) = self.program.params.iter_mut().find(|p| p.name == *name) else {
+        let mut params = self.program.params.iter_mut();
+        let Some(p) = params.find(|p| p.name == *name && !p.switch) else {
             self.playing = None;
             return false;
         };
@@ -921,31 +940,25 @@ fn size_from(given: &str) -> Result<[u32; 2], String> {
 /// Reads name=value.
 fn setting(pair: &str) -> Result<slime::Parameter, String> {
     let (name, value) = pair.split_once('=').ok_or("--set needs name=value")?;
-    let value: f32 = value
-        .parse()
-        .map_err(|_| format!("--set {name}: '{value}' is not a number"))?;
+    let (value, switch) = match value {
+        "true" => (1.0, true),
+        "false" => (0.0, true),
+        _ => match value.parse::<f32>() {
+            Ok(x) if x.is_finite() => (x, false),
+            _ => {
+                return Err(format!(
+                    "--set {name}: '{value}' is not a number, true or false"
+                ))
+            }
+        },
+    };
     Ok(slime::Parameter {
         name: name.to_owned(),
         value,
         default: value,
+        switch,
         range: None,
     })
-}
-
-/// Whether the program has all of these parameters.
-fn known(program: &slime::Program, chosen: &[slime::Parameter]) -> Result<(), String> {
-    for set in chosen {
-        if !program.params.iter().any(|p| p.name == set.name) {
-            let names: Vec<_> = program.params.iter().map(|p| p.name.as_str()).collect();
-            return Err(format!(
-                "--set {}: {} has no such numeric parameter. It has: {}",
-                set.name,
-                program.entry,
-                names.join(", ")
-            ));
-        }
-    }
-    Ok(())
 }
 
 /// One picture of many: a line of the file that --frames names.
@@ -1196,7 +1209,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                  --bake-resolution  Longest side of the texture that --mesh and --export bake into. 2048 unless given.\n  \
                  --keep-images  Export the images of the materials at full size, tiling, and bake only the occlusion.\n  \
                  --shape   Draw the function with this name. Without it, the function named as the file is, with - for each _.\n  \
-                 --set     Give a parameter of that function a value. Repeat it for more parameters.\n  \
+                 --set     Give a parameter of that function a number, true or false. Repeat it for more parameters.\n  \
                  --no-cull Encode without SKIP records or a bounding box, for comparison.\n  \
                  --benchmark  Measure the scenes in the benchmark folder and compare them with the baseline.\n  \
                  --save-baseline  Do the same and make the numbers the baseline."
@@ -1241,7 +1254,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     let mut program = load(&path, shape.as_deref(), &chosen)?;
-    known(&program, &chosen)?;
+    slime::known(&program.entry, &program.params, &chosen)?;
     if (position.is_some() || target.is_some()) && render.is_none() {
         return Err("--camera-position and --camera-target need --render".into());
     }
@@ -1287,7 +1300,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut cameras = Vec::new();
             for shot in &shots {
                 let camera = aim(shot.position.or(position), shot.target.or(target));
-                known(&program, &shot.chosen)
+                slime::known(&program.entry, &program.params, &shot.chosen)
                     .and(camera)
                     .map(|camera| cameras.push(camera))
                     .map_err(|e| named(format!("line {}: {e}", shot.line)))?;
@@ -1418,6 +1431,37 @@ mod tests {
     }
 
     #[test]
+    fn a_click_turns_a_boolean_over() {
+        let source = "(defn myshape [[open :default true]] (if open (sphere) (box)))";
+        let mut program = slime::encode_with(source, "myshape", &[], "".as_ref()).unwrap();
+        let ctx = egui::Context::default();
+        let frame = |events: Vec<egui::Event>, p: &mut slime::Parameter| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut found = None;
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| found = Some(adjust(ui, p)));
+            });
+            found.unwrap()
+        };
+        let p = &mut program.params[0];
+        let pos = frame(vec![], p).rect.center();
+        for on in [0.0, 1.0] {
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            frame(vec![egui::Event::PointerMoved(pos), button(true)], p);
+            assert!(frame(vec![button(false)], p).changed());
+            assert_eq!(p.value, on);
+        }
+    }
+
+    #[test]
     fn a_line_is_a_picture() {
         let text =
             "# a sip\n\n--camera-position 1,2,3 --set t=0.5 --set size=2\n--camera-target 0,1,0\n";
@@ -1433,6 +1477,7 @@ mod tests {
         for (wrong, why) in [
             ("# nothing", "no pictures"),
             ("--set t=0\n--set t", "line 2: --set needs"),
+            ("--set t=yes", "not a number, true or false"),
             ("--camera-position 1,2", "line 1: --camera-position"),
             ("--camera-target", "needs a value"),
             ("--light 1", "'--light' is not"),

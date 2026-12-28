@@ -62,7 +62,7 @@ fn named(op: &Instruction) -> String {
         }
         TAPERED => {
             return format!(
-                "TAPERED along {} points, {b} wider per unit, extent {c}",
+                "TAPERED along {} points, {b} wide at the end, extent {c}",
                 op[1].div_ceil(2)
             )
         }
@@ -90,6 +90,8 @@ fn named(op: &Instruction) -> String {
             };
             return format!("SMOOTH {what}, {a} wide");
         }
+        MORPH => ("MORPH", 1),
+        WIRE => return format!("WIRE of {} arcs", op[1] / 2),
         SEED => ("SEED", 1),
         REGION => return format!("REGION in the next {} records, fades over {b}", op[1]),
         SKIP_ADD => {
@@ -140,6 +142,8 @@ fn data(op: &Instruction, records: &[Instruction]) -> Vec<String> {
         POLYGON | STROKE if 2 * (i - own) + 1 == op[1] as usize => numbers("corner", record, 2),
         POLYGON | STROKE => numbers("corners", record, 4),
         ARRAY => numbers("step", record, 3),
+        WIRE if (i - own).is_multiple_of(2) => numbers("point and radius", record, 4),
+        WIRE => numbers("arc and how fast the radius grows", record, 4),
         _ if i % 2 == 0 => numbers("point", record, 3),
         _ => numbers("side", record, 3),
     };
@@ -236,7 +240,9 @@ impl fmt::Display for Program {
             writeln!(
                 f,
                 "  parameter  {} = {} (default {})",
-                p.name, p.value, p.default
+                p.name,
+                p.text(p.value),
+                p.text(p.default)
             )?;
         }
         Ok(())

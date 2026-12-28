@@ -14,7 +14,7 @@
           (extrude 0.4 (union (circle :r 0.11) (polygon [[-0.05 0] [0.05 0] [0.08 -0.3] [-0.08 -0.3]]))))))
     (paint steel
       (translate [0 open 0]
-        (sweep (path [-0.42 0.4 0] (line [-0.42 0.9 0]) (arc [0.42 0.9 0] :through [0 1.32 0]) (line [0.42 0.65 0]))
+        (sweep (join (polyline [[-0.42 0.4 0] [-0.42 0.9 0]]) (arc [-0.42 0.9 0] [0.42 0.9 0] :through [0 1.32 0]) (polyline [[0.42 0.9 0] [0.42 0.65 0]]))
           (circle :r 0.11))))))
 
 (defn key []
@@ -33,7 +33,7 @@
       (cylinder :r 0.075 :from [0 -0.2 0] :to [0 -1.85 0])
       (for [y [-0.42 -0.52 -1.18]] (translate [0 y 0] (torus :r 0.07 :tube 0.045))))))
 
-(defn padlock [(open 0.3)]
+(defn padlock [[open :default 0.3]]
   (union
     (translate [-0.75 -0.4 0] (lock open))
     (translate [0.8 0.7 0] (rotate [0 -0.5 0.25] (key)))))

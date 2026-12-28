@@ -20,7 +20,7 @@
 (defn bottle [c]
   (union
     (paint (ink c)
-      (revolve (polygon (path [-0.01 -0.16] (line [0.06 -0.16] [0.06 0.03]) (bezier [0.06 0.1] [0.022 0.09] [0.022 0.17]) (line [-0.01 0.17])))))
+      (revolve (fill (join (polyline [[-0.01 -0.16] [0.06 -0.16]]) (bezier [0.06 0.03] [0.06 0.1] [0.022 0.09] [0.022 0.17]) (polyline [[0.022 0.17] [-0.01 0.17]])))))
     (paint card (translate [0 -0.06 0] (cylinder :r 0.062 :h 0.1)))
     (paint tin (translate [0 0.175 0] (cylinder :r 0.026 :h 0.03)))))
 

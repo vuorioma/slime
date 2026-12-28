@@ -9,17 +9,17 @@
       (union
         (paint steel
           (difference
-            (extrude 0.06 (polygon (path [(* -0.17 side) -0.3] (line [(* 0.17 side) -0.3]) (bezier [(* 0.17 side) 0.6] [(* 0.1 side) 1.3] [0 1.75]) (line [(* -0.02 side) 1.7]))))
+            (extrude 0.06 (fill (join (polyline [[(* -0.17 side) -0.3] [(* 0.17 side) -0.3]]) (bezier [(* 0.17 side) -0.3] [(* 0.17 side) 0.6] [(* 0.1 side) 1.3] [0 1.75]) (polyline [[0 1.75] [(* -0.02 side) 1.7]]))))
             ; the ground edge
             (translate [(* 0.19 side) 0.7 (* 0.03 side)] (rotate [0 (* 0.4 side) 0] (box :size [0.14 3 0.05])))))
         (paint plastic
           (extrude 0.17
             (union :smooth 0.08
-              (stroke :width 0.17 (path [0 -0.2] (bezier [0 -0.5] [(* 0.12 side) -0.5] [(* 0.24 side) -0.68])))
+              (stroke :width 0.17 (bezier [0 -0.2] [0 -0.5] [(* 0.12 side) -0.5] [(* 0.24 side) -0.68]))
               (translate [(* 0.36 side) -1.05]
                 (shell 0.13 (elongate [0 (if (> side 0) 0.3 0)] (circle :r 0.27)))))))))))
 
-(defn scissors [(open 0.28)]
+(defn scissors [[open :default 0.28]]
   (rotate [0.2 0 -0.4]
     (union
       (half 1 open)

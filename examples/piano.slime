@@ -31,7 +31,7 @@
             (for [n (range 9)]
               (translate [(- (* 0.04 n) 0.16) (* 0.006 (randn -4 4 [line n])) 0] (sphere :r 0.007)))))))))
 
-(defn piano [(octaves 7)]
+(defn piano [[octaves :default 7]]
   (let [wide (+ (* 7 key octaves) 0.24)]
     (translate [0 -0.1 0.2]
       (union

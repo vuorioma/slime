@@ -29,7 +29,7 @@
           (book wide tall (nth covers (randn 0 6 [seed 4]))))
         (row (+ x wide 0.004) width (+ seed 1))))))
 
-(defn bookshelf [(shelves 3) (width 2.4) (seed 1)]
+(defn bookshelf [[shelves :default 3] [width :default 2.4] [seed :default 1]]
   (translate [(/ width -2) (* -0.5 shelves) 0]
     (union
       (paint walnut

@@ -9,16 +9,16 @@
 
 (defn envelope []
   (revolve
-    (polygon
-      (path :tolerance 0.0002 [-0.01 2] (line [0 2]) (bezier [0.75 2] [1.3 1.6] [1.3 0.95])
-        (bezier [1.3 0.2] [0.35 -0.2] [0.28 -0.75]) (line [-0.01 -0.75])))))
+    (fill
+      (join :tolerance 0.0002 (polyline [[-0.01 2] [0 2]]) (bezier [0 2] [0.75 2] [1.3 1.6] [1.3 0.95])
+        (bezier [1.3 0.95] [1.3 0.2] [0.35 -0.2] [0.28 -0.75]) (polyline [[0.28 -0.75] [-0.01 -0.75]])))))
 
 (defn wedge [gores]
   (let [half (/ pi (* 2 gores))]
     (extrude 4 :axis [0 1 0]
       (polygon [[0 0] [3 (* -3 half)] [3 (* 3 half)]]))))
 
-(defn balloon [(gores 8)]
+(defn balloon [[gores :default 8]]
   (union
     (paint yellow (intersection (envelope) (translate [0 1 0] (ring gores (wedge gores)))))
     (paint red (offset -0.004 (envelope)))
@@ -33,5 +33,5 @@
           (offset 0.03 (box :size [0.32 0.3 0.32]))
           (translate [0 0.1 0] (box :size [0.3 0.36 0.3])))))
     (paint leather
-      (sweep [[-0.18 -1.47 -0.18] [0.18 -1.47 -0.18] [0.18 -1.47 0.18] [-0.18 -1.47 0.18] [-0.18 -1.47 -0.18]]
+      (sweep (polyline [[-0.18 -1.47 -0.18] [0.18 -1.47 -0.18] [0.18 -1.47 0.18] [-0.18 -1.47 0.18] [-0.18 -1.47 -0.18]])
         (circle :r 0.03)))))

@@ -12,7 +12,7 @@
 (defn on-helix [r i step rise lift]
   [(* r (cos (* i step))) (+ (* i rise) lift) (* r (sin (* i step)))])
 
-(defn staircase [(steps 18) (rise 0.15) (turns 1.1)]
+(defn staircase [[steps :default 18] [rise :default 0.15] [turns :default 1.1]]
   (let [step (/ (* tau turns) steps) tall (* steps rise)]
     (translate [0 (- -0.3 (/ tall 2)) 0]
       (union
@@ -28,5 +28,5 @@
             (translate [0 (+ (* i rise) 0.12) 0] (rotate [0 (- (* i step)) 0] (tread step)))))
         (paint brass
           (union
-            (sweep (for [i (range (- (* 3 steps) 2))] (on-helix 0.96 (/ i 3) step rise 0.73)) (circle :r 0.028))
+            (sweep (polyline (for [i (range (- (* 3 steps) 2))] (on-helix 0.96 (/ i 3) step rise 0.73))) (circle :r 0.028))
             (translate [0 (+ tall 0.7) 0] (sphere :r 0.11))))))))

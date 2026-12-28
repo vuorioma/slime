@@ -31,7 +31,7 @@
   (extrude 0.05 :axis [0 1 0]
     (difference (union (circle :r r) (ring marks (translate [r 0] (rectangle :size [0.05 0.012])))) (circle :r (- r 0.035)))))
 
-(defn orrery [(days 1)]
+(defn orrery [[days :default 1]]
   (translate [0 0.15 0]
     (union
       (paint sun (sphere :r 0.2))
@@ -44,4 +44,4 @@
           (rotate [0 0 0.41] (hoop 1.56 12))))
       (paint walnut
         (translate [0 -1.95 0]
-          (revolve (polygon (path [-0.01 0] (line [0.8 0] [0.8 0.08]) (bezier [0.5 0.12] [0.2 0.2] [0.12 0.4]) (line [-0.01 0.4])))))))))
+          (revolve (fill (join (polyline [[-0.01 0] [0.8 0]]) (bezier [0.8 0.08] [0.5 0.12] [0.2 0.2] [0.12 0.4]) (polyline [[0.12 0.4] [-0.01 0.4]])))))))))

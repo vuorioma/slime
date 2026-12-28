@@ -4,10 +4,28 @@ use super::*;
 fn validate_shader() {
     let plain = Extras::default();
     let kinds = [(false, false), (true, false), (false, true), (true, true)];
-    let [_, displaced, tapered, both] =
-        kinds.map(|(displaced, tapered)| Extras { displaced, tapered });
+    let [_, displaced, tapered, both] = kinds.map(|(displaced, tapered)| Extras {
+        displaced,
+        tapered,
+        morphed: false,
+        wired: false,
+    });
+    let morphed = Extras {
+        morphed: true,
+        ..plain
+    };
+    let all = Extras {
+        morphed: true,
+        ..both
+    };
+    let wired = Extras {
+        wired: true,
+        ..plain
+    };
+    let every = Extras { wired: true, ..all };
     let shader = shader(plain);
     assert!(!shader.contains("displaced(") && !shader.contains("swept_taper("));
+    assert!(!shader.contains("34u") && !shader.contains("wire("));
     // Only surface_within carries the places that texture coordinates come from.
     let measuring = &shader[shader.find("fn distance_within").unwrap()..];
     let measuring = &measuring[..measuring.find("fn surface_within").unwrap()];
@@ -22,6 +40,12 @@ fn validate_shader() {
         super::shader(displaced).to_owned(),
         super::shader(tapered).to_owned(),
         super::shader(both).to_owned(),
+        super::shader(morphed).to_owned(),
+        super::shader(all).to_owned(),
+        super::shader(wired).to_owned(),
+        super::shader(every).to_owned(),
+        tracer(every, true, true, true).to_owned(),
+        tracer(all, true, true, true).to_owned(),
         tracer(both, true, true, true).to_owned(),
         tracer(plain, false, false, true).to_owned(),
         tracer(plain, false, true, true).to_owned(),
@@ -178,11 +202,11 @@ fn dx12_distances() {
         ),
     ] {
         let program =
-            crate::slime::encode(&format!("(defn myshape [(a 1.5707964)] {body})")).unwrap();
+            crate::slime::encode(&format!("(defn myshape [[a :default 1.5707964]] {body})")).unwrap();
         check(&program, expected);
     }
     let mut p =
-        crate::slime::encode("(defn myshape [(rot 1) (r 1) (gain 2)] (sphere :radius (* r gain)))")
+        crate::slime::encode("(defn myshape [[rot :default 1] [r :default 1] [gain :default 2]] (sphere :radius (* r gain)))")
             .unwrap();
     check(&p, [-2., -1., 0., 1.]);
     p.params[1].value = 0.5;
@@ -280,7 +304,7 @@ fn texture_coordinates_follow_the_primitives() {
         ),
         // Around a tapered wire the outline is as long as it is there.
         ("(extrude 2 :taper 0.5 (circle :r 1))", [0.0, 0.75, 0.0], [0.0, quarter * 0.75]),
-        ("(sweep :taper 0.5 [[0 0 -1] [0 0 1]] (circle :r 1))", [0.0, 0.75, 0.0], [1.0, quarter * 0.75]),
+        ("(sweep :taper 0.5 (polyline [[0 0 -1] [0 0 1]]) (circle :r 1))", [0.0, 0.75, 0.0], [1.0, quarter * 0.75]),
         // A wire: u along it, v around it.
         ("(extrude 2 (circle :r 0.5))", [0.5, 0.0, 0.3], [0.3, 0.0]),
         ("(extrude 2 (circle :r 0.5))", [0.0, 0.5, -0.7], [-0.7, quarter * 0.5]),
@@ -292,8 +316,8 @@ fn texture_coordinates_follow_the_primitives() {
         // A polygon's from its last vertex.
         ("(extrude 2 (polygon [[1 -1] [1 1] [-1 1] [-1 -1]]))", [1.0, 0.5, 0.0], [0.0, 3.5]),
         // Along an arc, to its top and then its end.
-        ("(extrude 2 (polygon (path [-1 0] (arc [1 0] :r 1))))", [0.0, 1.0, 0.0], [0.0, 2.0 + quarter]),
-        ("(extrude 2 (stroke :width 0.5 (path [-1 0] (arc [1 0] :r 1) (line [1 -2]))))", [1.25, -1.0, 0.0], [0.0, 2.0 * quarter + 1.0]),
+        ("(extrude 2 (fill (arc [-1 0] [1 0] :r 1)))", [0.0, 1.0, 0.0], [0.0, 2.0 + quarter]),
+        ("(extrude 2 (stroke :width 0.5 (join (arc [-1 0] [1 0] :r 1) (polyline [[1 0] [1 -2]]))))", [1.25, -1.0, 0.0], [0.0, 2.0 * quarter + 1.0]),
         // A ring: u around the axis at the tube's middle, v around the tube.
         ("(revolve (translate [2 0] (circle :r 0.5)))", [2.5, 0.0, 0.0], [quarter * 2.0, 0.0]),
         ("(revolve (translate [2 0] (circle :r 0.5)))", [0.0, 0.5, -2.0], [0.0, quarter * 0.5]),
@@ -662,15 +686,25 @@ fn the_cpu_measures_what_the_shader_does() {
         "(intersection :smooth 0.6 (box) (translate [0.8 0.6 0] (sphere :r 0.7)))",
         "(difference :smooth 0.6 (box) (translate [0.8 0.6 0] (sphere :r 0.7)))",
         "(difference (shell 0.1 (sphere :r 2)) (translate [1 1 0] (offset 0.2 (box))))",
+        "(interpolate [[0 (box :size [1 2 3])] [1 (translate [0.5 0 0] (torus :r 1))]] 0.3)",
+        "(sweep :taper 0.2 (polyline [[-2 0 0] [0 1 0]]) (interpolate [[0 (circle)] [1 (rectangle)]] 0.6))",
         "(intersection (capsule :r 1 :h 4) (elongate [1 0 2] (sphere :r 1)))",
         "(extrude 2 :taper 0.4 (polygon [[-1 -1] [1 -1] [1.5 0.5] [0 0] [-1 1]]))",
-        "(extrude 1 (polygon (path [0 2] (arc [0 -2] :r 2) (arc [0 2] :r -3))))",
-        "(extrude 1 (stroke :width 0.3 (path [-2 0] (arc [0 0] :r 1) (line [2 1]))))",
+        "(extrude 1 (fill (join (arc [0 2] [0 -2] :r 2) (arc [0 -2] [0 2] :r -3))))",
+        "(extrude 1 (stroke :width 0.3 (join (arc [-2 0] [0 0] :r 1) (polyline [[0 0] [2 1]]))))",
         "(revolve (translate [1.5 0] (rectangle :size [0.5 1])))",
-        "(sweep [[-2 0 0] [0 1 0] [1 1 2]] (rectangle :size [0.6 0.3]))",
-        "(sweep [[-2 0 -2] [2 0 -2] [0 1 2] [-2 0 -2]] (circle :r 0.3))",
-        "(sweep :taper 0.2 [[-2 0 0] [0 1 0] [1 1 2]] (rectangle :size [0.6 0.3]))",
-        "(sweep :taper 0.1 (path [-2 0 0] (bezier [0 3 0] [2 0 2] [0 0 -1])) (circle :r 0.5))",
+        "(sweep (polyline [[-2 0 0] [0 1 0] [1 1 2]]) (rectangle :size [0.6 0.3]))",
+        "(sweep (polyline [[-2 0 -2] [2 0 -2] [0 1 2] [-2 0 -2]]) (circle :r 0.3))",
+        "(sweep :taper 0.2 (polyline [[-2 0 0] [0 1 0] [1 1 2]]) (rectangle :size [0.6 0.3]))",
+        // The nearest piece is found as if this were a circle, so its distance jumps
+        // where two are equally near. No sample may be there: with 0.3 one is.
+        "(sweep :taper 2.5 (polyline [[-2 0 0] [0 1 0] [1 1 2]]) (rectangle :size [0.6 0.3]))",
+        "(sweep :taper 2.5 (polyline [[-2 0 0] [0 1 0] [1 1 2]]) (circle :r 0.3))",
+        "(sweep :taper 0.1 (bezier [-2 0 0] [0 3 0] [2 0 2] [0 0 -1]) (circle :r 0.5))",
+        "(wire :r 0.3 (polyline [[-2 0 0] [0 1 0] [1 1 2]]))",
+        "(wire :r 0.4 (arc [-2 0 0] [2 0 0] :through [0 2 1]))",
+        "(wire :r [[0 0.8] [1 0]] (path [[-2 0 0] [0 1 0] [1 1 2] [2 -1 0]]))",
+        "(translate [1 0 0] (rotate [0.4 0.2 1] (scale 1.4 (wire :r [[0 0.2] [0.4 0.5] [1 0.1]] (path [[-1 0 0] [0 1 0] [1 0 1]])))))",
         "(array :count 4 :axis [1.5 0 0] (translate [-2 0.2 0] (sphere :r 0.6)))",
         "(ring 7 (translate [2 0 0.3] (box :size [1 0.4 0.5])))",
         "(extrude 1 (ring 5 (translate [2 0] (circle :r 0.5))))",
@@ -685,6 +719,7 @@ fn the_cpu_measures_what_the_shader_does() {
         "(displace \"textures/hills.png\" :height 1.3 :scale 4 (box :size [3.99 0.1 3.99]))",
         "(union :smooth 0.3 (sphere) (displace \"textures/hills.png\" :height 0.5 :scale 4 (box :size [5 0.5 5])))",
         "(difference :smooth 0.3 (displace \"textures/hills.png\" :height 0.5 :scale 4 (box :size [5 0.5 5])) (sphere))",
+        "(interpolate [[0 (displace \"textures/hills.png\" :height 0.5 :scale 4 (box :size [5 0.5 5]))] [1 (sphere)]] 0.4)",
     ] {
         let source = format!("(defn myshape [] {body})");
         let program = crate::slime::encode_with(&source, "myshape", &[], &examples);
@@ -716,7 +751,7 @@ fn new_shapes_measure_as_what_they_stand_for() {
             "(revolve (translate [1.5 0] (circle :r 0.3)))",
         ),
         (
-            "(extrude 1 (stroke :width 0.6 [[-1 0] [1 0]]))",
+            "(extrude 1 (stroke :width 0.6 (polyline [[-1 0] [1 0]])))",
             "(extrude 1 (offset 0.3 (polygon [[-1 0] [1 0] [0 0]])))",
         ),
         (
@@ -732,9 +767,14 @@ fn new_shapes_measure_as_what_they_stand_for() {
             "(rotate [1.5707964 0 0] (extrude 1 (polygon [[0 0] [2 0] [0 1]])))",
         ),
         ("(elongate [1 0 2] (box :size 1))", "(box :size [2 1 3])"),
+        // Halfway between two balls around one point is the ball between them.
+        (
+            "(interpolate [[0 (sphere :r 1)] [1 (sphere :r 2)]] 0.25)",
+            "(sphere :r 1.25)",
+        ),
         (
             "(extrude 1 (elongate [1.5 0] (circle :r 0.5)))",
-            "(extrude 1 (stroke :width 1 [[-0.75 0] [0.75 0]]))",
+            "(extrude 1 (stroke :width 1 (polyline [[-0.75 0] [0.75 0]])))",
         ),
         (
             "(elongate [0 2 0] (union (sphere :r 0.5) (box :size [2 0.5 0.5]) (translate [1 0 0] (sphere :r 0.6))))",
@@ -754,27 +794,27 @@ fn new_shapes_measure_as_what_they_stand_for() {
         ),
         // x goes along the path and y stays up.
         (
-            "(populate :count 3 (translate [0.5 1 0] (sphere :r 0.3)) [[-2 0 0] [0 0 0] [0 0 -2]])",
+            "(populate :count 3 (translate [0.5 1 0] (sphere :r 0.3)) (polyline [[-2 0 0] [0 0 0] [0 0 -2]]))",
             "(union (translate [-1.5 1 0] (sphere :r 0.3)) (translate [0 1 -2.5] (sphere :r 0.3)) \
              (translate [0.35355339 1 -0.35355339] (sphere :r 0.3)))",
         ),
         (
-            "(populate :count 4 (translate [0.2 0.7 0] (sphere :r 0.3)) [[-3 0 0] [3 0 0]])",
+            "(populate :count 4 (translate [0.2 0.7 0] (sphere :r 0.3)) (polyline [[-3 0 0] [3 0 0]]))",
             "(union (for [x [-3 -1 1 3]] (translate [(+ x 0.2) 0.7 0] (sphere :r 0.3))))",
         ),
         // In a profile, y points away from a curve that goes around clockwise.
         (
             "(extrude 1 (populate :count 4 (translate [0 0.5] (circle :r 0.3)) \
-             (path [0 2] (arc [0 -2] :r 2) (arc [0 2] :r 2))))",
+             (join (arc [0 2] [0 -2] :r 2) (arc [0 -2] [0 2] :r 2))))",
             "(extrude 1 (ring 4 (translate [2.5 0] (circle :r 0.3))))",
         ),
         // A straight sweep is an extrusion.
         (
-            "(sweep [[1 0 -1] [1 0 0] [1 0 2]] (polygon [[0 0] [1 0] [0 0.5]]))",
+            "(sweep (polyline [[1 0 -1] [1 0 0] [1 0 2]]) (polygon [[0 0] [1 0] [0 0.5]]))",
             "(translate [1 0 0.5] (extrude 3 (polygon [[0 0] [1 0] [0 0.5]])))",
         ),
         (
-            "(sweep [[0 0 0] [1 1 2]] (rectangle :size [1 0.5]))",
+            "(sweep (polyline [[0 0 0] [1 1 2]]) (rectangle :size [1 0.5]))",
             "(extrude :from [0 0 0] :to [1 1 2] (rectangle :size [1 0.5]))",
         ),
         (
@@ -835,27 +875,28 @@ fn arcs_measure_as_circles_and_as_many_lines() {
         }
     }
     let disc = "(circle :r 1.5)";
-    let half = "(union (stroke :width 0.5 (path [-1.5 0] (arc [1.5 0] :r 1.5))))";
-    let pie = "(polygon (path [0 0] (line [0 2]) (arc [2 0] :r 2) (line [0 0])))";
+    let half = "(union (stroke :width 0.5 (arc [-1.5 0] [1.5 0] :r 1.5)))";
+    let pie =
+        "(fill (join (polyline [[0 0] [0 2]]) (arc [0 2] [2 0] :r 2) (polyline [[2 0] [0 0]])))";
     for (arcs, same) in [
-        ("(polygon (path [-1.5 0] (arc [1.5 0] :r 1.5) (arc [-1.5 0] :r 1.5)))", disc),
-        ("(polygon (path [0 1.5] (arc [0 -1.5] :r -1.5) (arc [0 1.5] :r -1.5)))", disc),
-        ("(polygon (path [0.9 1.2] (arc [0.9 -1.2] :through [-1.5 0]) (arc [0.9 1.2] :r -1.5)))", disc),
+        ("(fill (join (arc [-1.5 0] [1.5 0] :r 1.5) (arc [1.5 0] [-1.5 0] :r 1.5)))", disc),
+        ("(fill (join (arc [0 1.5] [0 -1.5] :r -1.5) (arc [0 -1.5] [0 1.5] :r -1.5)))", disc),
+        ("(fill (join (arc [0.9 1.2] [0.9 -1.2] :through [-1.5 0]) (arc [0.9 -1.2] [0.9 1.2] :r -1.5)))", disc),
         // A line of this width with round ends.
-        (half, "(polygon (path [-1.75 0] (arc [1.75 0] :r 1.75) (arc [1.25 0] :r 0.25) (arc [-1.25 0] :r -1.25) (arc [-1.75 0] :r 0.25)))"),
-        (pie, "(polygon (for [p (path :tolerance 1e-5 [0 0] (line [0 2]) (arc [2 0] :r 2))] p))"),
+        (half, "(fill (join (arc [-1.75 0] [1.75 0] :r 1.75) (arc [1.75 0] [1.25 0] :r 0.25) (arc [1.25 0] [-1.25 0] :r -1.25) (arc [-1.25 0] [-1.75 0] :r 0.25)))"),
+        (pie, "(polygon (points-of (join :tolerance 1e-5 (polyline [[0 0] [0 2]]) (arc [0 2] [2 0] :r 2))))"),
         // Cut out of a square, around the other way, and flat.
         (
-            "(polygon (path [-1 -1] (line [1 -1]) (arc [1 1] :r 1) (line [-1 1]) (arc [-1 -1] :r -4)))",
-            "(polygon (for [p (path :tolerance 1e-5 [-1 -1] (line [1 -1]) (arc [1 1] :r 1) (line [-1 1]) (arc [-1 -1] :r -4))] p))",
+            "(fill (join (polyline [[-1 -1] [1 -1]]) (arc [1 -1] [1 1] :r 1) (arc [-1 1] [-1 -1] :r -4)))",
+            "(polygon (points-of (join :tolerance 1e-5 (polyline [[-1 -1] [1 -1]]) (arc [1 -1] [1 1] :r 1) (arc [-1 1] [-1 -1] :r -4))))",
         ),
         (
-            "(polygon (path :tolerance 1e-4 [-2 0] (bezier [-2 3] [2 3] [2 0]) (bezier [1 -3] [-1 2] [-2 0])))",
-            "(polygon (for [p (path :tolerance 3e-5 [-2 0] (bezier [-2 3] [2 3] [2 0]) (bezier [1 -3] [-1 2] [-2 0]))] p))",
+            "(fill (join :tolerance 1e-4 (bezier [-2 0] [-2 3] [2 3] [2 0]) (bezier [2 0] [1 -3] [-1 2] [-2 0])))",
+            "(polygon (points-of (join :tolerance 3e-5 (bezier [-2 0] [-2 3] [2 3] [2 0]) (bezier [2 0] [1 -3] [-1 2] [-2 0]))))",
         ),
         (
-            "(stroke :width 0.3 (path :tolerance 1e-4 [-2 0] (bezier [-2 3] [2 -3] [2 1])))",
-            "(stroke :width 0.3 (for [p (path :tolerance 3e-5 [-2 0] (bezier [-2 3] [2 -3] [2 1]))] p))",
+            "(stroke :width 0.3 (bezier :tolerance 1e-4 [-2 0] [-2 3] [2 -3] [2 1]))",
+            "(stroke :width 0.3 (polyline (points-of (bezier :tolerance 3e-5 [-2 0] [-2 3] [2 -3] [2 1]))))",
         ),
     ] {
         let measured = |profile: &str| probe.measure(&format!("(extrude 20 {profile})"));
@@ -874,7 +915,7 @@ fn arcs_measure_as_circles_and_as_many_lines() {
 fn a_sweep_meets_itself_in_mitres() {
     let probe = Probe::new(4.0);
     let swept = probe.measure(
-        "(sweep [[-2 0 -2] [2 0 -2] [2 0 2] [-2 0 2] [-2 0 -2]] (rectangle :size [0.6 1]))",
+        "(sweep (polyline [[-2 0 -2] [2 0 -2] [2 0 2] [-2 0 2] [-2 0 -2]]) (rectangle :size [0.6 1]))",
     );
     let frame = probe.measure("(difference (box :size [4.6 1 4.6]) (box :size [3.4 2 3.4]))");
     let mut inside = 0;
@@ -945,7 +986,7 @@ fn a_tapered_sweep_is_whole_and_safe_to_trace() {
     for (taper, top) in [("0.4", "0.6"), ("0", "0.0015"), ("2", "3")] {
         let straight = "[[0 -1 0] [0 -0.3 0] [0 0.2 0] [0 1 0]]";
         let sweep = probe.measure(&format!(
-            "(sweep :taper {taper} {straight} (circle :r 1.5))"
+            "(sweep :taper {taper} (polyline {straight}) (circle :r 1.5))"
         ));
         let cone = probe.measure(&format!("(cone :r 1.5 :top {top} :h 2)"));
         for ((a, b), p) in sweep.iter().zip(&cone).zip(&probe.points) {
@@ -972,7 +1013,10 @@ fn a_tapered_sweep_is_whole_and_safe_to_trace() {
         .iter()
         .map(|(p, _)| format!("[{} {} {}]", p[0], p[1], p[2]))
         .collect();
-    let body = format!("(sweep :taper 0.1 [{}] (circle :r 0.6))", list.join(" "));
+    let body = format!(
+        "(sweep :taper 0.1 (polyline [{}]) (circle :r 0.6))",
+        list.join(" ")
+    );
     let spread = probe.points.clone();
     probe.points = spread.iter().map(|p| p.map(|x| 0.6 * x)).collect();
     let found = probe.measure(&body);
@@ -1002,8 +1046,12 @@ fn a_tapered_sweep_is_whole_and_safe_to_trace() {
     probe.points = spread;
     // Around sharp corners no two samples differ by more than they are apart.
     for body in [
-        "(sweep :taper 0.2 [[-2 0 -1] [1.5 0 -1] [1.5 0 2]] (rectangle :size [0.8 0.5]))",
-        "(sweep :taper 3 [[-2 0 -1] [1.5 0 -1] [1.5 1 2]] (circle :r 0.3))",
+        "(sweep :taper 0.2 (polyline [[-2 0 -1] [1.5 0 -1] [1.5 0 2]]) (rectangle :size [0.8 0.5]))",
+        "(sweep :taper 3 (polyline [[-2 0 -1] [1.5 0 -1] [1.5 1 2]]) (circle :r 0.3))",
+        "(wire :r [[0 0.15] [0.3 0.6] [0.7 0.18] [1 0.45]] (polyline [[-2 0 -1] [1.5 0 -1] [1.5 1 2]]))",
+        "(wire :r [[0 0.2] [0.3 0.6] [0.6 0.3] [1 0.5]] (path [[-2 0 -1] [0 1 0] [1.5 0 -1] [1 1 2]]))",
+        "(wire :r [[0 0.1] [0.5 0.65] [1 0.1]] (arc [-1 0 0] [1 0 0] :through [0 1 0]))",
+        "(wire :r 0.4 (bezier [-2 0 0] [0 3 0] [2 0 2] [0 0 -1]))",
     ] {
         let here = probe.measure(body);
         for step in [[0.01, 0.0, 0.0], [0.0, 0.0, 0.01], [0.005, 0.005, -0.00707]] {
@@ -1050,6 +1098,7 @@ fn skipping_changes_nothing() {
               (union (for [i (range 120 140)] (thing i)) (translate [3 3 0] (box :size 3)))
               (for [i (range 140 170)] (thing i)))
             (intersection :smooth 0.4 (translate [-3 3 0] (box :size 3)) (union (for [i (range 170 190)] (thing i))))
+            (union :smooth 0.8 (for [i (range 12)] (translate [(* 0.1 i) -5 0] (box :size [1 0.2 1]))))
             (mirror [1 0 0] (translate [6 0 0] (scale 0.4 (union (for [i (range 110 120)] (thing i))))))
             (array 3 [0 2 0] (translate [0 -4 0] (sphere :r 0.5)))))";
     // A region has boxes to skip as well.

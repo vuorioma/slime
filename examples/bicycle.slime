@@ -28,7 +28,7 @@
       (paint steel (tube 0.018 (+ crank [0 0 (* -0.13 side)]) end))
       (paint rubber (translate (+ end [0 0 (* -0.08 side)]) (box :size [0.2 0.04 0.14]))))))
 
-(defn bicycle [(spokes 18)]
+(defn bicycle [[spokes :default 18]]
   (translate [0 -0.3 0]
     (union
       (translate rear (wheel spokes))

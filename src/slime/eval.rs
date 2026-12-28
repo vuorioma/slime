@@ -9,20 +9,25 @@ use std::hash::{BuildHasherDefault, Hasher};
 #[derive(Clone)]
 pub enum Value {
     Num(f32),
+    Bool(bool),
     Text(Rc<str>),
     List(Rc<Vec<Value>>),
     Shape(Shape),
     Material(Rc<Material>),
-    /// A piece of a path, which only `path` can use.
-    Segment(Rc<Segment>),
-    Path(Rc<Path>),
+    Curve(Rc<Curve>),
 }
 
-/// What `path` makes: a list of points, for whatever reads one.
-pub struct Path {
+/// What `arc`, `bezier` and `join` make. A file cannot read it as a list.
+pub struct Curve {
+    /// Points along it, for what goes along a curve in short lines.
     points: Vec<Value>,
-    /// The same with its arcs, for an outline. A path in 3D has none.
+    /// The same with its arcs, for an outline. A curve in 3D has none.
     knots: Vec<Knot>,
+    /// What it was made from, for `join` to make it again as a part of a
+    /// longer one.
+    start: Vec<f32>,
+    segments: Vec<Rc<Segment>>,
+    tolerance: Option<f32>,
 }
 
 impl Value {
@@ -37,8 +42,53 @@ impl Value {
             Ok(*x)
         } else if let Self::Text(text) = self {
             Err(format!("expected a scalar, got string {text:?}"))
+        } else if let Self::Bool(x) = self {
+            Err(format!("expected a scalar, got {x}"))
         } else {
             Err("expected a scalar".into())
+        }
+    }
+    /// What `if`, `and`, `or` and `not` decide by.
+    fn truth(&self) -> Result<bool> {
+        match self {
+            Self::Bool(x) => Ok(*x),
+            Self::Num(x) => Err(format!(
+                "expected true or false, got the number {x}. Compare it, as in (> x 0)"
+            )),
+            _ => Err(format!("expected true or false, got a {}", self.kind())),
+        }
+    }
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Num(_) => "number",
+            Self::Bool(_) => "boolean",
+            Self::Text(_) => "string",
+            Self::List(_) => "list",
+            Self::Shape(_) => "shape",
+            Self::Material(_) => "material",
+            Self::Curve(_) => "curve",
+        }
+    }
+    /// Whether the two are equal, also all through a list. Values of two
+    /// kinds never are, so comparing them is a mistake.
+    fn equals(&self, other: &Self) -> Result<bool> {
+        match (self, other) {
+            (Self::Num(a), Self::Num(b)) => Ok(a == b),
+            (Self::Bool(a), Self::Bool(b)) => Ok(a == b),
+            (Self::Text(a), Self::Text(b)) => Ok(a == b),
+            (Self::List(a), Self::List(b)) => {
+                let mut same = a.len() == b.len();
+                for (a, b) in a.iter().zip(&**b) {
+                    same &= a.equals(b)?;
+                }
+                Ok(same)
+            }
+            (a, b) if a.kind() == b.kind() => Err(format!("= cannot compare a {}", a.kind())),
+            (a, b) => Err(format!(
+                "= compares two values of one kind, not a {} and a {}",
+                a.kind(),
+                b.kind()
+            )),
         }
     }
     /// Adds words to `key` that no other value has: the value itself, or the
@@ -56,8 +106,8 @@ impl Value {
             }
             Self::Shape(shape) => key.extend([3, Rc::as_ptr(shape) as usize]),
             Self::Material(material) => key.extend([4, Rc::as_ptr(material) as usize]),
-            Self::Segment(segment) => key.extend([5, Rc::as_ptr(segment) as usize]),
-            Self::Path(path) => key.extend([6, Rc::as_ptr(path) as usize]),
+            Self::Curve(curve) => key.extend([5, Rc::as_ptr(curve) as usize]),
+            Self::Bool(x) => key.extend([6, *x as usize]),
         }
     }
     /// Whether it is a shape or a list with one in it.
@@ -87,7 +137,7 @@ impl Value {
     fn items(&self) -> Result<&[Value]> {
         match self {
             Self::List(v) => Ok(v),
-            Self::Path(path) => Ok(&path.points),
+            Self::Curve(_) => Err("expected a list, and a curve is not one".into()),
             _ => Err("expected a vector or list".into()),
         }
     }
@@ -219,6 +269,9 @@ pub(super) const BUILT_IN: &[&str] = &[
     "let",
     "for",
     "if",
+    "and",
+    "or",
+    "not",
     "+",
     "-",
     "*",
@@ -248,15 +301,17 @@ pub(super) const BUILT_IN: &[&str] = &[
     "interpolate",
     "reach",
     "axes",
-    "path",
-    "line",
     "arc",
     "bezier",
+    "path",
+    "polyline",
+    "join",
     "sphere",
     "circle",
     "box",
     "rectangle",
     "polygon",
+    "fill",
     "cylinder",
     "cone",
     "torus",
@@ -264,6 +319,7 @@ pub(super) const BUILT_IN: &[&str] = &[
     "card",
     "stroke",
     "sweep",
+    "wire",
     "union",
     "intersection",
     "difference",
@@ -442,12 +498,28 @@ fn upright(shape: Shape, between: Option<[[f32; 3]; 2]>) -> Result<Shape> {
     placed(shape, from_y(way), [0, 1, 2].map(|i| (a[i] + b[i]) / 2.0))
 }
 
-/// The points of a line, without those that repeat the one before.
-fn line(value: &Value, dim: usize) -> Result<Vec<[f32; 3]>> {
+/// The curve that a shape is made from. A list of points is not one, since it
+/// does not say what goes between them.
+fn curved(a: &mut Args, name: &str) -> Result<Rc<Curve>> {
+    match a.need("curve")? {
+        Value::Curve(curve) => Ok(curve),
+        Value::List(_) => Err(format!(
+            "{name} takes a curve, not a list. For straight lines between points, use (polyline \
+             points)"
+        )),
+        _ => Err(format!(
+            "{name} takes a curve, which polyline, path, arc, bezier and join make"
+        )),
+    }
+}
+
+/// The points along a curve, without those that repeat the one before.
+fn line(curve: &Curve, dim: usize) -> Result<Vec<[f32; 3]>> {
     let mut points: Vec<[f32; 3]> = Vec::new();
-    for point in value.items()? {
+    for point in &curve.points {
         let mut p = [0.0; 3];
-        p[..dim].copy_from_slice(&point.vector(dim)?);
+        let xyz = point.vector(dim);
+        p[..dim].copy_from_slice(&xyz.map_err(|_| format!("this needs a curve in {dim}D"))?);
         if points.last() != Some(&p) {
             points.push(p);
         }
@@ -458,17 +530,78 @@ fn line(value: &Value, dim: usize) -> Result<Vec<[f32; 3]>> {
     Ok(points)
 }
 
-/// The size at the end of a path, where it is 1 at the start.
+/// A list of [part size]: parts of the way from 0 to 1, which go up, and the
+/// size at each. `what` names the size and `example` shows a list.
+fn graph(list: &Value, what: &str, example: &str) -> Result<Vec<(f32, f32)>> {
+    let wrong =
+        || format!("a {what} is a number, or a list of [part-of-the-way {what}], as {example}");
+    let Value::List(items) = list else {
+        return Err(wrong());
+    };
+    let mut stops: Vec<(f32, f32)> = Vec::new();
+    for stop in items.iter() {
+        let stop = stop.vector(2).map_err(|_| wrong())?;
+        let (at, size) = (stop[0], stop[1]);
+        if !(-1e-4..=1.0001).contains(&at) {
+            return Err(format!(
+                "the parts of the way go from 0 to 1, but one is {at}"
+            ));
+        }
+        if size < 0.0 {
+            return Err(format!("a {what} cannot be negative, as it is at {at}"));
+        }
+        match stops.last() {
+            Some(last) if *last == (at, size) => continue,
+            Some((last, _)) if at <= *last => {
+                return Err(format!(
+                    "the parts of the way go up, but {at} is after {last}"
+                ));
+            }
+            _ => stops.push((at, size)),
+        }
+    }
+    if stops.is_empty() {
+        return Err(wrong());
+    }
+    Ok(stops)
+}
+
+/// The sizes of copies along a curve. One number is the size at the end, where
+/// it is 1 at the start.
+fn sizes(a: &mut Args) -> Result<Vec<wire::Stop>> {
+    let stops = match a.option("taper") {
+        None => return Ok(vec![wire::Stop::even(1.0)]),
+        Some(Value::Num(end)) => vec![(0.0, 1.0), (1.0, thick(end)?)],
+        Some(list) => graph(&list, "taper", "[[0 1] [0.3 1.4] [1 0.1]]")?
+            .into_iter()
+            .map(|(at, size)| Ok((at, thick(size)?)))
+            .collect::<Result<_>>()?,
+    };
+    Ok(wire::smooth(&stops))
+}
+
+/// The size at the far end of a solid, where it is 1 at the near one.
 fn tapering(a: &mut Args) -> Result<f32> {
     let Some(taper) = a.option("taper") else {
         return Ok(1.0);
     };
-    let taper = taper.scalar()?;
-    if taper < 0.0 {
+    let Value::Num(taper) = taper else {
+        return Err(
+            "a taper is one number, the size at the far end. For a size along the way, wire takes a \
+             list as its :r"
+                .into(),
+        );
+    };
+    thick(taper)
+}
+
+/// A size that a taper can have.
+fn thick(size: f32) -> Result<f32> {
+    if size < 0.0 {
         return Err("a taper cannot be negative. 0 ends in a point".into());
     }
     // Even a point keeps some width, to divide by.
-    Ok(taper.max(1e-3))
+    Ok(size.max(1e-3))
 }
 
 /// The records of a sweep's path: each point, and between two points the
@@ -619,6 +752,8 @@ pub fn construct(
     for (key, n) in [("pi", std::f32::consts::PI), ("tau", std::f32::consts::TAU)] {
         vm.globals.insert(key, Value::num(n));
     }
+    vm.globals.insert("true", Value::Bool(true));
+    vm.globals.insert("false", Value::Bool(false));
     for form in parts.iter().map(|part| &part.form) {
         located(form.line, vm.define(form))?
     }
@@ -641,7 +776,7 @@ pub fn construct(
         // Nothing calls this function, so nothing can give it an argument.
         let Some(form) = spec else {
             return Err(format!(
-                "line {}: {entry} cannot be drawn by itself: its parameter {name} has no default. Write ({name} 1)",
+                "line {}: {entry} cannot be drawn by itself: its parameter {name} has no default. Write [{name} :default 1]",
                 written.line
             ));
         };
@@ -652,22 +787,33 @@ pub fn construct(
             located(form.line, slider(name, &default, &range))
         });
         let range = range.transpose()?;
-        // Only numbers are adjustable in the viewer.
-        let Value::Num(default) = default else {
-            env.insert(name, default);
-            continue;
+        // Only numbers and booleans are adjustable in the viewer.
+        let (default, switch) = match default {
+            Value::Num(x) => (x, false),
+            Value::Bool(x) => (x as u8 as f32, true),
+            other => {
+                env.insert(name, other);
+                continue;
+            }
         };
         let value = chosen
             .iter()
-            .find(|p| p.name == name)
+            // The file may have made a boolean of a number since then.
+            .find(|p| p.name == name && p.switch == switch)
             .map_or(default, |p| p.value);
         vm.params.push(Parameter {
             name: name.into(),
             value,
             default,
+            switch,
             range,
         });
-        env.insert(name, Value::Num(value));
+        let value = if switch {
+            Value::Bool(value != 0.0)
+        } else {
+            Value::Num(value)
+        };
+        env.insert(name, value);
     }
     let shape = vm.eval(body, &env)?;
     let mut shape = vm.solid(shape)?;
@@ -787,6 +933,10 @@ impl<'a> Eval<'a> {
         self.depth -= 1;
         located(form.line, r)
     }
+    fn truth(&mut self, test: &'a Form, env: &Env<'a>) -> Result<bool> {
+        let value = self.eval(test, env)?;
+        located(test.line, value.truth())
+    }
     fn call(&mut self, form: &'a Form, env: &Env<'a>) -> Result<Value> {
         let (name, forms) = form.call()?;
         if name == "let" || name == "for" {
@@ -818,13 +968,27 @@ impl<'a> Eval<'a> {
             let ([test, yes] | [test, yes, _]) = forms else {
                 return Err("expected (if test then) or (if test then else)".into());
             };
-            return if self.eval(test, env)?.scalar()? != 0.0 {
+            return if self.truth(test, env)? {
                 self.eval(yes, env)
             } else if let Some(no) = forms.get(2) {
                 self.eval(no, env)
             } else {
                 Ok(Value::list(Vec::new()))
             };
+        }
+        if name == "and" || name == "or" {
+            // The first test that decides it is the last to be evaluated, so
+            // it can guard the ones after it.
+            if forms.is_empty() {
+                return Err(format!("{name} needs at least one test"));
+            }
+            let decides = name == "or";
+            for test in forms {
+                if self.truth(test, env)? == decides {
+                    return Ok(Value::Bool(decides));
+                }
+            }
+            return Ok(Value::Bool(!decides));
         }
         let mut args = Args::default();
         let mut it = forms.iter();
@@ -884,19 +1048,39 @@ impl<'a> Eval<'a> {
         }
         let value = match name {
             "+" | "-" | "*" | "/" | "min" | "max" | "sqrt" | "abs" | "sin" | "cos" | "dot"
-            | "length" | "normalize" | "cross" | "range" | "mod" | "floor" | "<" | ">" | "<="
-            | ">=" | "=" | "randf" | "randn" => self.numeric(name, &mut args)?,
+            | "length" | "normalize" | "cross" | "range" | "mod" | "floor" | "randf" | "randn" => {
+                self.numeric(name, &mut args)?
+            }
+            "<" | ">" | "<=" | ">=" => {
+                let (Value::Num(x), Value::Num(y)) = (args.need("x")?, args.need("y")?) else {
+                    return Err(format!("{name} compares two numbers"));
+                };
+                Value::Bool(match name {
+                    "<" => x < y,
+                    ">" => x > y,
+                    "<=" => x <= y,
+                    _ => x >= y,
+                })
+            }
+            "=" => Value::Bool(args.need("x")?.equals(&args.need("y")?)?),
+            "not" => Value::Bool(!args.need("x")?.truth()?),
             "nth" => nth(&mut args)?,
             "count" => match args.need("list")?.items() {
                 Ok(items) => Value::num(items.len() as f32),
                 Err(_) => return Err("count needs a list".into()),
             },
+            // Tests compare a curve with the lines that it is cut into.
+            #[cfg(test)]
+            "points-of" => Value::list(curved(&mut args, "points-of")?.points.clone()),
             "interpolate" => self.interpolate(&mut args)?,
             "reach" => self.reach(&mut args)?,
             "axes" => axes(&mut args)?,
             "rotate" => self.rotate(&mut args)?,
+            "arc" => self.arc(&mut args)?,
+            "bezier" => self.bezier(&mut args)?,
             "path" => self.path(&mut args)?,
-            "line" | "arc" | "bezier" => Value::Segment(Rc::new(segment(name, &mut args)?)),
+            "polyline" => self.polyline(&mut args)?,
+            "join" => self.join(&mut args)?,
             "material" => Value::Material(Rc::new(material(&mut args)?)),
             _ => Value::Shape(self.geometry(name, &mut args)?),
         };
@@ -1019,6 +1203,7 @@ impl<'a> Eval<'a> {
         moved.collect::<Result<_>>().map(Value::list)
     }
     /// The value at a number, from a list of numbers and the values there.
+    /// Between two shapes it is a morph.
     fn interpolate(&mut self, a: &mut Args) -> Result<Value> {
         let list = a.need("list")?;
         let at = a.need("at")?.scalar()?;
@@ -1028,7 +1213,8 @@ impl<'a> Eval<'a> {
             Some(Value::Text(name)) if &*name == "smooth" => true,
             Some(_) => return Err("ease can be \"linear\" or \"smooth\"".into()),
         };
-        let mut stops: Vec<(f32, &Value)> = Vec::new();
+        let shapes = list.has_shape();
+        let mut stops: Vec<(f32, Value)> = Vec::new();
         for item in list.items()? {
             let Value::List(pair) = item else {
                 return Err("interpolate needs a list of [number value]".into());
@@ -1037,14 +1223,25 @@ impl<'a> Eval<'a> {
                 return Err("interpolate needs a list of [number value]".into());
             };
             // All of them, or a mistake would only show at some numbers.
-            let (last, first) = *stops.last().unwrap_or(&(*x, value));
+            let last = stops.last().map_or(*x, |(last, _)| *last);
             if *x < last {
                 return Err(format!(
                     "the numbers of interpolate go up, but {x} is after {last}"
                 ));
             }
-            let size = alike(first, value).ok_or_else(|| {
-                format!("the value at {x} is not made of numbers in the same way as the others")
+            let value = if shapes {
+                let shape = self.solid(value.clone());
+                Value::Shape(shape.map_err(|e| format!("the value at {x}: {e}"))?)
+            } else {
+                value.clone()
+            };
+            let first = stops.first().map_or(&value, |(_, first)| first);
+            let size = alike(first, &value).ok_or_else(|| {
+                if shapes {
+                    format!("the value at {x} cannot be a profile beside a solid")
+                } else {
+                    format!("the value at {x} is not made of numbers in the same way as the others")
+                }
             })?;
             self.tick(size)?;
             stops.push((*x, value));
@@ -1063,7 +1260,15 @@ impl<'a> Eval<'a> {
         }
         let u = (at - before.0) / (after.0 - before.0);
         let u = if smooth { u * u * (3.0 - 2.0 * u) } else { u };
-        between(before.1, after.1, u)
+        match (&before.1, &after.1) {
+            // At a stop there is only its own shape to draw.
+            (Value::Shape(_), _) if u <= 0.0 => Ok(before.1.clone()),
+            (Value::Shape(_), _) if u >= 1.0 => Ok(after.1.clone()),
+            (Value::Shape(a), Value::Shape(b)) => {
+                fold(MORPH, u, vec![a.clone(), b.clone()]).map(Value::Shape)
+            }
+            (a, b) => between(a, b, u),
+        }
     }
     /// The dot product of two vectors.
     fn dot(&mut self, x: &Value, y: &Value) -> Result<Value> {
@@ -1141,7 +1346,7 @@ impl<'a> Eval<'a> {
                     vm.binary("/", x, &len)
                 }
             }),
-            "mod" | "<" | ">" | "<=" | ">=" | "=" => self.binary(name, &x, &a.need("y")?),
+            "mod" => self.binary(name, &x, &a.need("y")?),
             "dot" => self.each(1, &x, &a.need("y")?, &Self::dot),
             "cross" => self.each(1, &x, &a.need("y")?, &|_, x, y| {
                 let u = x.vector(3)?;
@@ -1183,37 +1388,15 @@ impl<'a> Eval<'a> {
         Ok(shapes)
     }
 
-    /// (path start segment ...): the points of a line, in as many dimensions
-    /// as the start has.
-    fn path(&mut self, a: &mut Args) -> Result<Value> {
-        let tolerance = match a.option("tolerance") {
-            Some(x) => {
-                let x = x.scalar()?;
-                positive(x, "tolerance")?;
-                Some(x)
-            }
-            None => None,
-        };
-        let start = a.need("start")?.numbers()?;
+    /// A curve from its start, in as many dimensions as that has.
+    fn curve(
+        &mut self,
+        start: Vec<f32>,
+        segments: Vec<Rc<Segment>>,
+        tolerance: Option<f32>,
+    ) -> Result<Value> {
         if !(2..=3).contains(&start.len()) {
-            return Err("a path starts at a point, [x y] or [x y z]".into());
-        }
-        let mut segments = Vec::new();
-        let mut pending: Vec<_> = a.pos.drain(..).rev().collect();
-        while let Some(value) = pending.pop() {
-            match value {
-                Value::Segment(segment) => segments.push(segment),
-                Value::List(items) => {
-                    self.tick(items.len())?;
-                    pending.extend(items.iter().rev().cloned());
-                }
-                _ => {
-                    return Err(
-                        "after its start, a path takes line, arc and bezier, as in (line [1 0])"
-                            .into(),
-                    )
-                }
-            }
+            return Err("a curve starts at a point, [x y] or [x y z]".into());
         }
         let points = curve::flatten(&start, &segments, tolerance)?;
         self.tick(points.len())?;
@@ -1223,8 +1406,153 @@ impl<'a> Eval<'a> {
             Vec::new()
         };
         let point = |p: Vec<f32>| Value::list(p.into_iter().map(Value::Num).collect());
-        let points = points.into_iter().map(point).collect();
-        Ok(Value::Path(Rc::new(Path { points, knots })))
+        Ok(Value::Curve(Rc::new(Curve {
+            points: points.into_iter().map(point).collect(),
+            knots,
+            start,
+            segments,
+            tolerance,
+        })))
+    }
+    /// (arc start end :r radius) or (arc start end :through point).
+    fn arc(&mut self, a: &mut Args) -> Result<Value> {
+        let tolerance = tolerance(a)?;
+        let bend = match (a.option("r|radius"), a.option("through")) {
+            (Some(r), None) => {
+                let r = r.scalar()?;
+                positive(r.abs(), "the size of the radius")?;
+                Bend::Radius(r)
+            }
+            (None, Some(middle)) => Bend::Through(middle.numbers()?),
+            _ => return Err("arc needs either :r or :through".into()),
+        };
+        let start = a.need("start")?.numbers()?;
+        let end = a.need("end")?.numbers()?;
+        if start.len() == 3 && matches!(bend, Bend::Radius(_)) {
+            return Err("an arc in 3D needs :through, a point on the way".into());
+        }
+        self.curve(start, vec![Rc::new(Segment::Arc { end, bend })], tolerance)
+    }
+    /// (bezier start control end), with one or two control points.
+    fn bezier(&mut self, a: &mut Args) -> Result<Value> {
+        let tolerance = tolerance(a)?;
+        let points = a.pos.drain(..).map(|p| p.numbers());
+        let mut points = points.collect::<Result<Vec<_>>>()?;
+        if !matches!(points.len(), 3 | 4) {
+            return Err("bezier needs a start, one or two control points, and an end".into());
+        }
+        let start = points.remove(0);
+        self.curve(start, vec![Rc::new(Segment::Bezier(points))], tolerance)
+    }
+    /// The points that path and polyline go through, all of one dimension.
+    fn through(&mut self, a: &mut Args, name: &str) -> Result<Vec<Vec<f32>>> {
+        let wrong = || format!("{name} takes a list of points, as in ({name} [[0 0] [1 1] [2 0]])");
+        let Value::List(items) = a.need("points")? else {
+            return Err(wrong());
+        };
+        self.tick(items.len())?;
+        let mut points = Vec::new();
+        for item in items.iter() {
+            points.push(item.numbers().map_err(|_| wrong())?);
+        }
+        let dim = points.first().map_or(0, Vec::len);
+        if !(2..=3).contains(&dim) {
+            return Err(wrong());
+        }
+        if let Some(other) = points.iter().find(|p| p.len() != dim) {
+            return Err(format!(
+                "the {name} starts at a point of {dim} numbers, and a later point has {}",
+                other.len()
+            ));
+        }
+        // A point that repeats the one before adds nothing.
+        points.dedup();
+        if points.len() < 2 {
+            return Err(format!("{name} needs at least 2 different points"));
+        }
+        Ok(points)
+    }
+    /// (polyline points): straight lines from each point to the next.
+    fn polyline(&mut self, a: &mut Args) -> Result<Value> {
+        let mut points = self.through(a, "polyline")?;
+        let rest = points.split_off(1);
+        self.curve(
+            points.swap_remove(0),
+            vec![Rc::new(Segment::Line(rest))],
+            None,
+        )
+    }
+    /// (path points): a smooth curve through the points, as a chain of Béziers.
+    fn path(&mut self, a: &mut Args) -> Result<Value> {
+        let tolerance = tolerance(a)?;
+        let mut points = self.through(a, "path")?;
+        let pieces = curve::through(&points)?;
+        let segments = pieces.into_iter().map(|p| Rc::new(Segment::Bezier(p)));
+        self.curve(points.swap_remove(0), segments.collect(), tolerance)
+    }
+    /// (join curve ...): the curves in order, with a straight line from the
+    /// end of each to the start of the next.
+    fn join(&mut self, a: &mut Args) -> Result<Value> {
+        let given = tolerance(a)?;
+        // Without one of its own, it is as fine as its finest part.
+        let mut finest: Option<f32> = None;
+        let mut start = Vec::new();
+        let mut segments = Vec::new();
+        let mut last: Vec<f32> = Vec::new();
+        // The largest coordinate so far, which rounding is measured by.
+        let mut largest = 0.0f32;
+        let mut pending: Vec<_> = a.pos.drain(..).rev().collect();
+        while let Some(value) = pending.pop() {
+            let curve = match &value {
+                Value::Curve(curve) => curve,
+                // What a for makes.
+                Value::List(items)
+                    if items
+                        .iter()
+                        .all(|x| matches!(x, Value::Curve(_) | Value::List(_)))
+                        && !items.iter().any(|x| x.numbers().is_ok()) =>
+                {
+                    self.tick(items.len())?;
+                    pending.extend(items.iter().rev().cloned());
+                    continue;
+                }
+                _ => {
+                    return Err(
+                        "join takes curves, not points. For straight lines between points, \
+                                use (polyline points)"
+                            .into(),
+                    )
+                }
+            };
+            let from = curve.start.clone();
+            for x in curve.points.iter().flat_map(Value::numbers).flatten() {
+                largest = largest.max(x.abs());
+            }
+            // Two ends that only rounding keeps apart are one point. The line
+            // between them would go in any direction.
+            let meets = last.len() == from.len()
+                && last
+                    .iter()
+                    .zip(&from)
+                    .all(|(a, b)| (a - b).abs() <= 1e-6 * largest);
+            if last.is_empty() {
+                start.clone_from(&from);
+            } else if !meets {
+                segments.push(Rc::new(Segment::Line(vec![from])));
+            }
+            segments.extend(curve.segments.iter().cloned());
+            if let Some(end) = curve.points.last() {
+                last = end.numbers()?;
+            }
+            finest = match (finest, curve.tolerance) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+        }
+        if start.is_empty() {
+            return Err("join needs at least one curve".into());
+        }
+        self.curve(start, segments, given.or(finest))
     }
 
     /// Copies of a shape at equal distances along a path, turned to it.
@@ -1248,7 +1576,7 @@ impl<'a> Eval<'a> {
             _ => return Err("populate needs either :count or :spacing".into()),
         };
         let up = a.option("up");
-        let taper = tapering(a)?;
+        let taper = sizes(a)?;
         let mut number = |key: &str| a.option(key).map(|x| x.scalar()).transpose();
         let radius = number("radius")?.unwrap_or(0.0);
         let turn = number("turn")?;
@@ -1262,7 +1590,7 @@ impl<'a> Eval<'a> {
         if s.dim == 2 && (turn.is_some() || spread.is_some()) {
             return Err(":turn and :turn-spread are for solids along a 3D path".into());
         }
-        let points = line(&a.need("path|points")?, s.dim as usize)?;
+        let points = line(&*curved(a, "populate")?, s.dim as usize)?;
         let up = match up {
             Some(_) if s.dim == 2 => return Err(":up is for solids along a 3D path".into()),
             Some(up) => direction(&up, 3)?,
@@ -1296,7 +1624,7 @@ impl<'a> Eval<'a> {
                 };
                 (y, curve::angles(way, y))
             };
-            let size = 1.0 + (taper - 1.0) * k as f32 / gaps as f32;
+            let size = wire::radius(&taper, k as f32 / gaps as f32);
             let at = if radius == 0.0 {
                 at
             } else {
@@ -1304,7 +1632,8 @@ impl<'a> Eval<'a> {
             };
             turned.push((at, angles, size));
         }
-        let alike = turn.is_none() && spread.is_none() && taper == 1.0;
+        let even = taper.iter().all(wire::Stop::is_one);
+        let alike = turn.is_none() && spread.is_none() && even;
         let gap = (points.len() == 2 && turned.len() > 2 && alike).then(|| {
             let gaps = (turned.len() - 1) as f32;
             [0, 1, 2].map(|i| (points[1][i] - points[0][i]) / gaps)
@@ -1406,6 +1735,24 @@ impl<'a> Eval<'a> {
             .iter()
             .map(|(at, angles, size)| placed(sized(s.clone(), *size)?, *angles, *at));
         fold(UNION, 0.0, copies.collect::<Result<_>>()?)
+    }
+
+    /// The radius along a wire: a number, or a list of [part radius] that it
+    /// goes through smoothly.
+    fn radii(&mut self, a: &mut Args) -> Result<Vec<wire::Stop>> {
+        let example = "[[0 0.1] [0.3 0.14] [1 0.02]]";
+        let list = match a.option("r|radius") {
+            None => return Err("a wire needs :r, its radius".into()),
+            Some(Value::Num(r)) => {
+                positive(r, "radius")?;
+                return Ok(vec![wire::Stop::even(r)]);
+            }
+            Some(list) => graph(&list, "radius", example)?,
+        };
+        let largest = list.iter().map(|(_, r)| *r).fold(0.0, f32::max);
+        positive(largest, "the largest radius")?;
+        self.tick(list.len())?;
+        Ok(wire::smooth(&list))
     }
 
     /// A profile that is made of corners. `wide` is how far it goes from them.
@@ -1611,42 +1958,63 @@ impl<'a> Eval<'a> {
             "stroke" => {
                 let width = a.option("width").unwrap_or(Value::num(0.1)).scalar()?;
                 positive(width, "width")?;
-                let points = match a.need("points")? {
-                    Value::Path(path) if path.knots.len() > 1 => path.knots.clone(),
-                    points => line(&points, 2)?,
+                let curve = curved(a, "stroke")?;
+                let points = if curve.knots.len() > 1 {
+                    curve.knots.clone()
+                } else {
+                    line(&curve, 2)?
                 };
                 let op = [STROKE, points.len() as u32, (width * 0.5).to_bits(), 0];
                 self.outline(op, &points, width * 0.5)
             }
             "sweep" => {
                 let taper = tapering(a)?;
-                let points = line(&a.need("points|path")?, 3)?;
+                let points = line(&*curved(a, "sweep")?, 3)?;
                 let s = self.shape(a, "profile|shape")?;
                 if s.dim != 2 {
                     return Err("sweep needs a 2D profile".into());
                 }
                 let closed = points[0] == *points.last().unwrap();
-                let path = path(&points)?;
-                self.tick(path.len())?;
-                let op = if taper == 1.0 {
-                    [SWEEP, path.len() as u32, closed as u32, 0]
+                let (op, path) = if taper == 1.0 {
+                    let path = path(&points)?;
+                    ([SWEEP, path.len() as u32, closed as u32, 0], path)
                 } else if closed {
-                    return Err("a closed path cannot taper: its ends would not meet".into());
+                    return Err("a closed path cannot taper".into());
                 } else {
-                    let total: f32 = points.windows(2).map(|p| distance(p[0], p[1])).sum();
-                    let gained = (taper - 1.0) / total;
-                    [
+                    let widths = curve::widths(&points, taper);
+                    let mut path = path(&points)?;
+                    // A side is as long as the profile is wide where it starts.
+                    for (side, wide) in path.iter_mut().skip(1).step_by(2).zip(&widths) {
+                        for x in &mut side[1..] {
+                            *x = (f32::from_bits(*x) * wide).to_bits();
+                        }
+                    }
+                    let op = [
                         TAPERED,
                         path.len() as u32,
-                        gained.to_bits(),
+                        taper.to_bits(),
                         s.extent.to_bits(),
-                    ]
+                    ];
+                    (op, path)
                 };
+                self.tick(path.len())?;
                 // A corner sticks out by at most ten times the profile.
                 let far = |p: &[f32; 3]| distance(*p, [0.0; 3]);
                 let radius =
                     points.iter().map(far).fold(0.0, f32::max) + 10.0 * s.radius * taper.max(1.0);
                 Node::new(3, radius, Kind::Sweep(op, path, s))
+            }
+            "wire" => {
+                let stops = self.radii(a)?;
+                let curve = curved(a, "wire")?;
+                line(&curve, 3)?;
+                let arcs = wire::arcs(&curve.start, &curve.segments, curve.tolerance)?;
+                let (op, records) = wire::records(&arcs, &stops);
+                self.tick(records.len())?;
+                let far = |(at, r): (_, f32)| distance(at, [0.0; 3]) + r;
+                let balls = wire::balls(&records).into_iter();
+                let radius = balls.map(far).fold(0.0, f32::max);
+                Node::new(3, radius, Kind::Points(op, records))
             }
             "ring" => {
                 let count = a.need("count")?.scalar()?.floor();
@@ -1756,29 +2124,36 @@ impl<'a> Eval<'a> {
                 )
             }
             "polygon" => {
-                let points = a.need("points|vertices")?;
+                let wrong = "polygon takes a list of 2D points. To fill a curve, use (fill curve)";
+                let Value::List(points) = a.need("points")? else {
+                    return Err(wrong.into());
+                };
                 let mut knots = Vec::new();
-                match &points {
-                    Value::Path(path) if !path.knots.is_empty() => {
-                        knots.clone_from(&path.knots);
-                        // A path that returns to its start ends there.
-                        let last = knots[knots.len() - 1];
-                        if knots.len() > 2 && last[..2] == knots[0][..2] {
-                            knots.pop();
-                            knots[0][2] = last[2];
-                        }
-                    }
-                    _ => {
-                        for point in points.items()? {
-                            let xy = point.vector(2)?;
-                            knots.push([xy[0], xy[1], 0.0]);
-                        }
-                    }
+                for point in points.iter() {
+                    let xy = point.vector(2)?;
+                    knots.push([xy[0], xy[1], 0.0]);
+                }
+                if !(3..=1024).contains(&knots.len()) {
+                    return Err("polygon needs 3 to 1024 points".into());
+                }
+                self.outline([POLYGON, knots.len() as u32, 0, 0], &knots, 0.0)
+            }
+            "fill" => {
+                let curve = curved(a, "fill")?;
+                if curve.start.len() != 2 {
+                    return Err("fill needs a curve in 2D".into());
+                }
+                let mut knots = curve.knots.clone();
+                // A curve that returns to its start ends there.
+                let last = knots[knots.len() - 1];
+                if knots.len() > 2 && last[..2] == knots[0][..2] {
+                    knots.pop();
+                    knots[0][2] = last[2];
                 }
                 // With an arc, two are enough.
                 let least = 3 - knots.iter().any(|p| p[2] != 0.0) as usize;
                 if !(least..=1024).contains(&knots.len()) {
-                    return Err("polygon needs 3 to 1024 vertices".into());
+                    return Err("fill needs a curve with 3 to 1024 corners".into());
                 }
                 self.outline([POLYGON, knots.len() as u32, 0, 0], &knots, 0.0)
             }
@@ -2092,10 +2467,11 @@ fn turned(p: &Value, angle: &Value) -> Result<Value> {
 }
 
 /// How many numbers are in both, if they are made of nothing else and in the
-/// same way.
+/// same way. Two shapes are alike if both are solids or both are profiles.
 fn alike(a: &Value, b: &Value) -> Option<usize> {
     match (a, b) {
         (Value::Num(_), Value::Num(_)) => Some(1),
+        (Value::Shape(a), Value::Shape(b)) if a.dim == b.dim => Some(1),
         (Value::List(a), Value::List(b)) if a.len() == b.len() => {
             a.iter().zip(&**b).map(|(a, b)| alike(a, b)).sum()
         }
@@ -2127,31 +2503,14 @@ fn nth(a: &mut Args) -> Result<Value> {
     Ok(items[index as usize].clone())
 }
 
-fn segment(name: &str, a: &mut Args) -> Result<Segment> {
-    if name == "arc" {
-        let bend = match (a.option("r|radius"), a.option("through")) {
-            (Some(r), None) => {
-                let r = r.scalar()?;
-                positive(r.abs(), "the size of the radius")?;
-                Bend::Radius(r)
-            }
-            (None, Some(middle)) => Bend::Through(middle.numbers()?),
-            _ => return Err("arc needs either :r or :through".into()),
-        };
-        let end = a.need("end")?.numbers()?;
-        if end.len() == 3 && matches!(bend, Bend::Radius(_)) {
-            return Err("an arc in 3D needs :through, a point on the way".into());
-        }
-        return Ok(Segment::Arc { end, bend });
-    }
-    let points = a.pos.drain(..).map(|p| p.numbers());
-    let points = points.collect::<Result<Vec<_>>>()?;
-    match (name, points.len()) {
-        ("line", 1..) => Ok(Segment::Line(points)),
-        ("line", _) => Err("line needs a point to go to".into()),
-        (_, 2 | 3) => Ok(Segment::Bezier(points)),
-        _ => Err("bezier needs one or two control points, and then the end".into()),
-    }
+/// How far the points of a curve may be off it, if that is given.
+fn tolerance(a: &mut Args) -> Result<Option<f32>> {
+    let Some(x) = a.option("tolerance") else {
+        return Ok(None);
+    };
+    let x = x.scalar()?;
+    positive(x, "tolerance")?;
+    Ok(Some(x))
 }
 
 /// Combines shapes of one kind, at least one. `k` is the width of the blend
@@ -2246,11 +2605,9 @@ fn material(a: &mut Args) -> Result<Material> {
         material.metallic = share(&metallic, "metallic")?;
     }
     if let Some(reflections) = a.option("reflections") {
-        material.reflections = match reflections.scalar()? {
-            0.0 => false,
-            1.0 => true,
-            x => return Err(format!("reflections is 1 for on or 0 for off, not {x}")),
-        };
+        material.reflections = reflections
+            .truth()
+            .map_err(|e| format!("reflections: {e}"))?;
     }
     if let Some(emission) = a.option("emission") {
         let rgb = emission
@@ -2263,19 +2620,23 @@ fn material(a: &mut Args) -> Result<Material> {
     Ok(material)
 }
 
-/// A parameter's name, its default and the range of its slider: r, (r 1) or
-/// (r :default 1 :range [0 2]).
+/// A parameter's name, its default and the range of its slider: r,
+/// [r :default 1] or [r :default 1 :range [0 2]].
 fn param_parts(p: &Form) -> Result<(&str, Option<&Form>, Option<&Form>)> {
-    let Expr::Call(forms) = &p.expr else {
-        return Ok((p.name()?, None, None));
-    };
     let wrong =
-        || "expected a parameter: name, (name default) or (name :default 1 :range [0 2])".into();
+        || "expected a parameter: name, [name :default 1] or [name :default 1 :range [0 2]]".into();
+    let forms = match &p.expr {
+        Expr::Vector(forms) => forms,
+        // It would look like a call.
+        Expr::Call(_) => {
+            return Err(
+                "a parameter with a default is in square brackets: [name :default 1]".into(),
+            );
+        }
+        _ => return Ok((p.name()?, None, None)),
+    };
     let (name, rest) = forms.split_first().ok_or_else(wrong)?;
     let name = name.name()?;
-    if let [default] = rest {
-        return Ok((name, Some(default), None));
-    }
     let (mut default, mut range) = (None, None);
     for pair in rest.chunks(2) {
         let [key, value] = pair else {

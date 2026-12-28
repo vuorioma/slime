@@ -1,4 +1,4 @@
-; One function, two walls: arched is a switch, 1 for an arch and 0 for a square door.
+; One function, two walls: arched is a switch, true for an arch and false for a square door.
 (def brick (material :color "textures/brick.png" :roughness 0.9 :scale 1.2))
 (def stone (material :color "textures/concrete.png" :roughness 0.85 :scale 1.2))
 (def planks (material :color "textures/planks.png" :roughness 0.7 :scale 1))
@@ -7,7 +7,7 @@
 (defn opening [wide tall arched]
   (let [half (/ wide 2) spring (- tall half)]
     (if arched
-      (polygon (path [(- half) -0.01] (line [(- half) spring]) (arc [half spring] :r half) (line [half -0.01])))
+      (fill (join (polyline [[(- half) -0.01] [(- half) spring]]) (arc [(- half) spring] [half spring] :r half) (polyline [[half spring] [half -0.01]])))
       (polygon [[(- half) -0.01] [(- half) tall] [half tall] [half -0.01]]))))
 
 ; The door fills the opening it is given, a little smaller all around.
@@ -23,7 +23,7 @@
         (for [y [0.3 1]] (translate [(* -0.1 wide) y -0.045] (extrude 0.02 :axis [0 0 1] (offset 0.01 (polygon [[(* -0.38 wide) -0.03] [(* 0.42 wide) -0.008] [(* 0.42 wide) 0.008] [(* -0.38 wide) 0.03]])))))
         (translate [(* 0.36 wide) 0.68 -0.07] (rotate [(/ pi 2) 0 0] (torus :r 0.05 :tube 0.012)))))))
 
-(defn doorway [(arched 1) (wide 0.95) (tall 1.7) (ajar 0.6)]
+(defn doorway [[arched :default true] [wide :default 0.95] [tall :default 1.7] [ajar :default 0.6]]
   (let [shape (opening wide tall arched)]
     (translate [0 -1.1 0]
       (union

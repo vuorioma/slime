@@ -159,7 +159,11 @@ pub fn extent(kind: &Kind) -> f32 {
         Kind::Extrude(_, s) | Kind::Sweep(_, _, s) | Kind::Copies(_, s) => s.extent,
         Kind::Region(_, _, s) => s.extent,
         Kind::Fold(op, shapes) => {
-            let blend = if blends(op) { n(op, 1) } else { 0.0 };
+            let blend = if blends(op) && op[0] != MORPH {
+                n(op, 1)
+            } else {
+                0.0
+            };
             shapes.iter().map(|s| s.extent).fold(0.0, f32::max) + blend
         }
     }
@@ -192,6 +196,11 @@ pub fn of(dim: u8, radius: f32, kind: &Kind, tight: bool) -> Aabb {
             }
             _ => loose,
         },
+        Kind::Points(op, points) if op[0] == WIRE => {
+            let balls = wire::balls(points).into_iter();
+            let boxes = balls.map(|(at, r)| Aabb { min: at, max: at }.grow(r));
+            boxes.reduce(Aabb::join).unwrap_or(loose)
+        }
         Kind::Points(op, points) => {
             let flat = pieces(op, points).map(|(a, b)| {
                 let [x, y] = [[1.0, 0.0], [0.0, 1.0]].map(|way| curve::reach(a, b, way));
@@ -282,13 +291,9 @@ pub fn of(dim: u8, radius: f32, kind: &Kind, tight: bool) -> Aabb {
                 return line.grow(reach);
             }
             // Each point has the width that the path has there.
-            let (mut walked, mut last) = (0.0, point(0));
-            let around = (0..=ends).map(|i| {
+            let around = widths(op, path).into_iter().enumerate().map(|(i, wide)| {
                 let at = point(2 * i);
-                let step = AXES.map(|k| at[k] - last[k]);
-                walked += step[0].hypot(step[1]).hypot(step[2]);
-                last = at;
-                Aabb { min: at, max: at }.grow(reach * (1.0 + n(op, 2) * walked).max(1e-3))
+                Aabb { min: at, max: at }.grow(reach * wide)
             });
             around.reduce(Aabb::join).unwrap_or(loose)
         }
@@ -341,15 +346,22 @@ pub fn of(dim: u8, radius: f32, kind: &Kind, tight: bool) -> Aabb {
             let mut boxes = ss.iter().map(bound);
             let all = |boxes: &mut dyn Iterator<Item = Aabb>| boxes.reduce(Aabb::join);
             let whole = match op[0] {
-                UNION => all(&mut boxes),
-                // A blend bulges past both operands by at most a quarter of its width.
-                SMOOTH => all(&mut boxes).map(|b| b.grow(n(op, 1) / 4.0)),
+                // What is in a morph is in one of its shapes.
+                UNION | MORPH => all(&mut boxes),
+                SMOOTH => all(&mut boxes).map(|b| b.grow(n(op, 1) * bulge(ss.len()))),
                 DIFFERENCE => boxes.next(),
                 _ => overlap(boxes, dim, tight),
             };
             whole.unwrap_or(loose)
         }
     }
+}
+
+/// How far a smooth union of this many shapes can bulge past them all, as a
+/// part of its width. Two add a quarter. Each one more adds to the bulge of
+/// those before it, most where all of them are equally far away.
+fn bulge(shapes: usize) -> f32 {
+    (1..shapes).fold(0.0, |b: f32, _| b + 0.25 * (1.0 - b) * (1.0 - b))
 }
 
 /// The box of an intersection from those of its shapes: what they share, or
@@ -422,6 +434,11 @@ pub fn placed(s: &Shape, at: &Placement, tight: bool, budget: &mut usize) -> Aab
             }),
             _ => return whole,
         },
+        Kind::Points(op, points) if op[0] == WIRE => {
+            let balls = wire::balls(points).into_iter();
+            let boxes = balls.map(|(ball, radius)| around(ball, &|r| radius * size(r)));
+            boxes.reduce(Aabb::join).unwrap_or(whole)
+        }
         Kind::Points(op, points) => {
             let wide = if op[0] == STROKE { n(op, 2) } else { 0.0 };
             let piece = |(a, b): ([f32; 2], curve::Knot)| {
@@ -491,7 +508,7 @@ pub fn placed(s: &Shape, at: &Placement, tight: bool, budget: &mut usize) -> Aab
                 .take(if op[0] == DIFFERENCE { 1 } else { shapes.len() })
                 .map(|s| down(s, at))
                 .collect();
-            let blend = if op[0] == SMOOTH { n(op, 1) / 4.0 } else { 0.0 };
+            let blend = if op[0] == SMOOTH { n(op, 1) * bulge(shapes.len()) } else { 0.0 };
             let more = AXES.map(|i| blend * size(row(i)));
             let all = if op[0] == INTERSECTION {
                 overlap(parts.into_iter(), s.dim, tight)

@@ -16,11 +16,11 @@
     (polygon [[-0.09 -0.04] [0.09 -0.04] [0 0.14]])
     ; a mouth between two arcs, less its teeth
     (difference
-      (polygon (path [-0.62 -0.12] (arc [0.62 -0.12] :through [0 (- -0.2 grin)]) (arc [-0.62 -0.12] :through [0 (- -0.02 grin)])))
+      (fill (join (arc [-0.62 -0.12] [0.62 -0.12] :through [0 (- -0.2 grin)]) (arc [0.62 -0.12] [-0.62 -0.12] :through [0 (- -0.02 grin)])))
       (for [[x y] [[-0.22 -0.24] [0.2 -0.24] [-0.02 -0.56] [0.4 -0.44] [-0.4 -0.44]]]
         (translate [x (- y (- grin 0.35))] (rectangle :size [0.12 0.12]))))))
 
-(defn jack-o-lantern [(ribs 10) (grin 0.35)]
+(defn jack-o-lantern [[ribs :default 10] [grin :default 0.35]]
   (union
     (difference
       (paint orange (ribbed ribs 1))

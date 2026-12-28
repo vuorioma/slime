@@ -314,7 +314,7 @@
     (paint m-trim (mirror [1 0 0] (for [i (range 4) j (range 7)]
       (let [w (- 9.12 i) a (* (+ j 0.6) 0.143)]
         (translate [(- (* w (cos a)) (/ w 2)) (+ 6.5 (* w (sin a))) (+ -38.55 i)]
-          (rotate [0 0 a] (west-seated (mod (+ i j) 2))))))))))
+          (rotate [0 0 a] (west-seated (= (mod (+ i j) 2) 1))))))))))
 ; Jamb statues on colonnettes under canopies, one on each step.
 (defn west-jambs []
   (mirror [1 0 0] (for [i (range 4)]
@@ -1351,8 +1351,8 @@
 
 ; RIBS. One diagonal of a vault bay: half width a, springing h, half length l; it lies on the pointed barrel.
 (defn interior-diagonal [a h l t]
-  (sweep (for [i (range 17)] (let [s (sin (* (- i 8) (/ pi 16.2)))]
-      [(* a s) (+ h (sqrt (max 0 (- (* 4 a a) (* a a (+ 1 (abs s)) (+ 1 (abs s))))))) (* l s)]))
+  (sweep (polyline (for [i (range 17)] (let [s (sin (* (- i 8) (/ pi 16.2)))]
+      [(* a s) (+ h (sqrt (max 0 (- (* 4 a a) (* a a (+ 1 (abs s)) (+ 1 (abs s))))))) (* l s)])))
     (circle :r t)))
 (defn interior-diagonals [a h l t] (union (interior-diagonal a h l t) (interior-diagonal a h (- l) t)))
 (defn interior-boss [y r] (paint m-gold (translate [0 y 0] (union (sphere :r r) (ring 8 (translate [(* 1.05 r) 0 0] (sphere :r (* 0.42 r))))))))
@@ -1501,8 +1501,8 @@
   (translate [0 0 44] (union
     (for [a [-67.5 -22.5 22.5 67.5]] (rotate [0 (* a (/ pi 180)) 0] (union
       (translate [0 0 5.65] (interior-shaft 0.26 17))
-      (paint m-trim (sweep (for [i (range 9)] (let [s (sin (* i (/ pi 16.2)))]
-        [0 (+ 17 (sqrt (max 0 (- 134.56 (* 33.64 (+ 1 s) (+ 1 s)))))) (* 5.75 s)])) (circle :r 0.17))))))
+      (paint m-trim (sweep (polyline (for [i (range 9)] (let [s (sin (* i (/ pi 16.2)))]
+        [0 (+ 17 (sqrt (max 0 (- 134.56 (* 33.64 (+ 1 s) (+ 1 s)))))) (* 5.75 s)]))) (circle :r 0.17))))))
     (for [a [-45 0 45]] (rotate [0 (* a (/ pi 180)) 0] (translate [0 8.2 5.5] (union
       (k-window 3 8.6 (if (= a 0) m-glass-red m-glass-blue))
       (paint m-glass-gold (union (translate [0 9.53 0] (extrude 0.14 (circle :r 0.6)))

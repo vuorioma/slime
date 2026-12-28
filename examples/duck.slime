@@ -5,7 +5,7 @@
 (def bill (material :color [0.95 0.3 0.05] :roughness 0.4))
 (def pupil (material :color [0.02 0.02 0.02] :roughness 0.15))
 
-(defn duck [(tail 0.5) (beak 0.4)]
+(defn duck [[tail :default 0.5] [beak :default 0.4]]
   (translate [-0.1 0 0]
     ; rubber is the outer paint, so it colours what bill and pupil leave
     (paint rubber (union

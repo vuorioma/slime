@@ -12,13 +12,13 @@
     ; from above: round at the stern, pointed at the bow
     (extrude 2 :axis [0 1 0]
       (mirror [0 1]
-        (polygon (path [-1.2 -0.01] (line [-1.2 0.26]) (bezier [-0.5 0.5] [0.6 0.42] [1.35 0]) (line [1.35 -0.01])))))
+        (fill (join (polyline [[-1.2 -0.01] [-1.2 0.26]]) (bezier [-1.2 0.26] [-0.5 0.5] [0.6 0.42] [1.35 0]) (polyline [[1.35 0] [1.35 -0.01]])))))
     ; from the side: a raised bow over a rounded belly
     (extrude 2
-      (polygon (path [-1.25 0.12] (bezier [-0.4 0.02] [0.5 0.06] [1.4 0.24]) (bezier [1.1 -0.2] [0.6 -0.42] [0 -0.42]) (bezier [-0.6 -0.42] [-1.1 -0.2] [-1.25 0.12]))))
+      (fill (join (bezier [-1.25 0.12] [-0.4 0.02] [0.5 0.06] [1.4 0.24]) (bezier [1.4 0.24] [1.1 -0.2] [0.6 -0.42] [0 -0.42]) (bezier [0 -0.42] [-0.6 -0.42] [-1.1 -0.2] [-1.25 0.12]))))
     ; and from the front
     (extrude 4 :axis [1 0 0]
-      (polygon (path [-0.6 0.4] (line [0.6 0.4]) (bezier [0.5 -0.2] [0.25 -0.42] [0 -0.46]) (bezier [-0.25 -0.42] [-0.5 -0.2] [-0.6 0.4]))))))
+      (fill (join (polyline [[-0.6 0.4] [0.6 0.4]]) (bezier [0.6 0.4] [0.5 -0.2] [0.25 -0.42] [0 -0.46]) (bezier [0 -0.46] [-0.25 -0.42] [-0.5 -0.2] [-0.6 0.4]))))))
 
 ; A sail bellies out: a thin slice of a large cylinder, cut to a triangle.
 (defn sail [corners]
@@ -26,7 +26,7 @@
     (extrude 1 (polygon corners))
     (translate [0 0 2.4] (shell 0.012 (cylinder :r 2.5 :h 8)))))
 
-(defn sailboat [(heel 0.12)]
+(defn sailboat [[heel :default 0.12]]
   (translate [0 -0.9 0]
     (rotate [heel -0.2 0]
       (union

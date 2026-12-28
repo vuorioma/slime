@@ -22,7 +22,7 @@
       (rotate [-0.4 0.2 0.8] (box :size [1.8 1.7 1.8]))
       (rotate [0.9 -0.5 -0.4] (box :size [1.7 1.8 1.9]))))))
 
-(defn grass [(size 4) (height 0.8) (tufts 9000) (stalks 500) (stones 6)]
+(defn grass [[size :default 4] [height :default 0.8] [tufts :default 9000] [stalks :default 500] [stones :default 6]]
   (let [turf (ground size height)]
     (union
       (paint soil turf)

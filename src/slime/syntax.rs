@@ -23,6 +23,9 @@ impl Form {
     }
     pub fn name(&self) -> Result<&str> {
         let s = self.atom()?;
+        if matches!(s, "true" | "false") {
+            return Err(format!("{s} is a value and cannot name anything else"));
+        }
         if !s.starts_with(|c: char| c.is_alphabetic() || c == '_')
             || !s.chars().all(|c| c.is_alphanumeric() || "_-".contains(c))
         {
@@ -265,11 +268,11 @@ pub fn defaults<'a>(source: &'a str, function: &str) -> Vec<(&'a str, Range<usiz
         last = [last[1], last[2], token];
     }
     let mut found = Vec::new();
-    // In the list, a parameter with a default is a name and a form in
-    // brackets: the list is at depth 1, and they are at depth 2.
+    // In the list, a parameter with a default is in brackets of its own: the
+    // list is at depth 1, and its name and what follows are at depth 2.
     let (mut depth, mut name) = (0, None);
     // What a :range says is not a default.
-    let (mut from, mut key) = (None, ":default");
+    let (mut from, mut key) = (None, "");
     for (place, token) in tokens {
         let closes = matches!(token, ")" | "]");
         depth -= closes as usize;
@@ -277,7 +280,7 @@ pub fn defaults<'a>(source: &'a str, function: &str) -> Vec<(&'a str, Range<usiz
             break;
         }
         if depth == 1 && closes {
-            (name, key) = (None, ":default");
+            (name, key) = (None, "");
         }
         if depth == 2 {
             match name {

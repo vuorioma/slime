@@ -25,7 +25,7 @@
       (rotate [(* 3 (randf [i 3])) (* 3 (randf [i 4])) 0]
         (offset 0.05 (intersection (box :size (* 1.5 size)) (rotate [0.7 0.7 0] (box :size (* 1.5 size)))))))))
 
-(defn lighthouse [(bands 7) (tall 2)]
+(defn lighthouse [[bands :default 7] [tall :default 2]]
   (translate [0 -1.5 0]
     (union
       (paint sea (translate [0 -0.2 0] (cylinder :r 1.7 :h 0.2)))
@@ -33,7 +33,7 @@
       (difference
         (for [i (range bands)] (band i bands tall))
         ; a door, and windows that climb around the tower
-        (paint dark (translate [0 0.24 -0.5] (extrude 0.4 (polygon (path [-0.09 -0.2] (line [-0.09 0.06]) (arc [0.09 0.06] :r 0.09) (line [0.09 -0.2]))))))
+        (paint dark (translate [0 0.24 -0.5] (extrude 0.4 (fill (join (polyline [[-0.09 -0.2] [-0.09 0.06]]) (arc [-0.09 0.06] [0.09 0.06] :r 0.09) (polyline [[0.09 0.06] [0.09 -0.2]]))))))
         (paint dark
           (for [i (range 4)]
             (rotate [0 (* 1.1 (+ i 1)) 0]

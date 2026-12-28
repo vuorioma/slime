@@ -33,7 +33,7 @@ A code change should appear on screen fast. This not only covers rendering time,
 
 ## 3. Compact
 
-Everything an agent needs to write Slime is contained in `web/slime.html` and the `examples`. This context should be kept minimal: any language change that enlarges the context should be justified by an improvement in speed, correctness or readability. Note that new examples and benchmarks are always welcome.
+Everything an agent needs to write Slime is contained in `web/slime.html` and the `examples`. This context should be kept minimal: any language change that enlarges the context should be justified by an improvement in speed, correctness or readability. This touches how the code is written and how verbose the built-in library is. Note that new examples and benchmarks are always welcome.
 
 **How to measure compactness after a language change**:
 
@@ -43,7 +43,7 @@ Everything an agent needs to write Slime is contained in `web/slime.html` and th
 
 ## 4. Readable
 
-Slime should say how the shape is constructed, and not hide it under the language. An agent reading Slime without context should have a general idea what it constructs. For example, builtins have descriptive names and optional argument names are written out explicitly.
+Slime should say how the shape is constructed, and not hide it under the syntax. An agent reading Slime without context should have a general idea what it constructs. For example, builtins have descriptive names and optional argument names are written out explicitly.
 
 **How to measure readability after a language change**:
 

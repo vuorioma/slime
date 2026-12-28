@@ -63,7 +63,7 @@
       (translate [-3.5 -0.05 -3.5]
         (union (box :size [1 0.1 1]) (translate [1 0 1] (box :size [1 0.1 1])))))))
 
-(defn chess [(tilt 0.6)]
+(defn chess [[tilt :default 0.6]]
   (rotate [(- tilt) 0 0] (scale 0.36
     (union
       (paint dark (squares))

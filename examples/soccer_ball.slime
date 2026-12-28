@@ -13,7 +13,7 @@
 
 ; Along the ball from one corner to the next.
 (defn seam [a b]
-  (sweep (path a (arc b :through (normalize (+ a b)))) (circle :r 0.018)))
+  (sweep (arc a b :through (normalize (+ a b))) (circle :r 0.018)))
 
 (defn cap []
   (let [high 0.447214]
@@ -26,7 +26,7 @@
           (seam (corner k high) (corner (+ k 1) high))
           (seam (corner k high) (corner (+ k 0.5) (- high))))))))
 
-(defn soccer-ball [(size 1.5)]
+(defn soccer-ball [[size :default 1.5]]
   (rotate [0.4 0.3 0.2]
     (scale size
       (union

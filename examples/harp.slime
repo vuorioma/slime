@@ -8,7 +8,7 @@
 (defn low [t] [(+ -0.75 (* 1.45 t)) (+ -1.35 (* 2.2 t)) 0])
 (defn high [t] [(+ -0.9 (* 1.6 t)) (+ 1.5 (* -0.75 t) (* 0.55 (sin (* t t pi)))) 0])
 
-(defn harp [(strings 28)]
+(defn harp [[strings :default 28]]
   (union
     (paint walnut
       (union
@@ -16,7 +16,7 @@
         (translate [-0.75 -1.6 0] (offset 0.04 (box :size [0.8 0.16 0.7])))))
     (paint gold
       (union
-        (sweep (for [i (range 25)] (+ (high (/ i 23)) [0 0.09 0])) (offset 0.03 (rectangle :size [0.08 0.12])))
+        (sweep (polyline (for [i (range 25)] (+ (high (/ i 23)) [0 0.09 0]))) (offset 0.03 (rectangle :size [0.08 0.12])))
         (cylinder :r 0.07 :from [-1 -1.55 0] :to [-0.92 1.55 0])
         (for [y [-1.45 1.4]] (translate [(+ -0.96 (* 0.025 y)) y 0] (cylinder :r 0.12 :h 0.12)))
         (translate [-0.92 1.68 0] (sphere :r 0.14))))

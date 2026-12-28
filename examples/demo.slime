@@ -42,7 +42,7 @@
 ; sweep: a rectangle along a path, with mitred corners.
 (defn arch []
   (paint stone
-    (sweep [[-0.6 0 0] [-0.6 1.1 0] [-0.3 1.4 0] [0.3 1.4 0] [0.6 1.1 0] [0.6 0 0]]
+    (sweep (polyline [[-0.6 0 0] [-0.6 1.1 0] [-0.3 1.4 0] [0.3 1.4 0] [0.6 1.1 0] [0.6 0 0]])
       (rectangle :size [0.3 0.2]))))
 
 ; stroke: a line drawn on a floor plan, made solid along y.
@@ -50,8 +50,8 @@
   (paint copper
     (extrude 0.08 :axis [0 1 0]
       (stroke :width 0.1
-        (for [i (range 44)]
-          [(* 0.014 i (cos (* 0.4 i))) (* 0.014 i (sin (* 0.4 i)))])))))
+        (polyline (for [i (range 44)]
+          [(* 0.014 i (cos (* 0.4 i))) (* 0.014 i (sin (* 0.4 i)))]))))))
 
 ; A round mirror on a stand. In the Mesh view it reflects the sky, but not the
 ; things around it.
@@ -74,7 +74,7 @@
         (translate [(* far (cos turn)) 0.2 (* far (sin turn))]
           (sphere :r (* 0.035 (randn 1 3 i))))))))
 
-(defn demo [(posts 8) (branches 4)]
+(defn demo [[posts :default 8] [branches :default 4]]
   (translate [0 -1 0]
     (union
       (paint stone (cylinder :r 3.2 :h 0.4))

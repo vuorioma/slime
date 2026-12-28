@@ -298,15 +298,7 @@ pub fn boxes(
     let wanted = Wanted::new(names)?;
     let mut memory = Memory::new(source, folder)?;
     let (whole, params) = eval::construct(&mut memory, entry, chosen, Some(&wanted))?;
-    if let Some(set) = chosen
-        .iter()
-        .find(|c| params.iter().all(|p| p.name != c.name))
-    {
-        return Err(format!(
-            "--set {}: {entry} has no such numeric parameter",
-            set.name
-        ));
-    }
+    known(entry, &params, chosen)?;
     if whole.dim != 3 {
         return Err(format!(
             "{entry} returns a profile. Use extrude or revolve to make a solid"

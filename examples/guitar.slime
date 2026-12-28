@@ -8,10 +8,10 @@
 
 (defn body []
   (mirror [1 0]
-    (polygon
-      (path [-0.01 -1.5] (line [0 -1.5]) (bezier [0.55 -1.5] [0.72 -1.2] [0.68 -0.85])
-        (bezier [0.64 -0.5] [0.42 -0.5] [0.44 -0.25]) (bezier [0.46 0] [0.56 0] [0.52 0.25])
-        (bezier [0.47 0.5] [0.2 0.48] [0 0.45]) (line [-0.01 0.45])))))
+    (fill
+      (join (polyline [[-0.01 -1.5] [0 -1.5]]) (bezier [0 -1.5] [0.55 -1.5] [0.72 -1.2] [0.68 -0.85])
+        (bezier [0.68 -0.85] [0.64 -0.5] [0.42 -0.5] [0.44 -0.25]) (bezier [0.44 -0.25] [0.46 0] [0.56 0] [0.52 0.25])
+        (bezier [0.52 0.25] [0.47 0.5] [0.2 0.48] [0 0.45]) (polyline [[0 0.45] [-0.01 0.45]])))))
 
 (def bridge -0.95)
 (def nut 1.35)
@@ -19,7 +19,7 @@
 (def semitone 0.943874)
 (defn string-length [n] (if (> n 0) (* semitone (string-length (- n 1))) (- nut bridge)))
 
-(defn guitar [(frets 17)]
+(defn guitar [[frets :default 17]]
   (rotate [0 0 -0.35]
     (union
       (paint spruce (difference (extrude 0.36 (body)) (translate [0 -0.12 -0.15] (extrude 0.3 (circle :r 0.17)))))

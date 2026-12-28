@@ -6,7 +6,7 @@
 (defn link []
   (elongate [0.32 0 0] (torus :r 0.2 :tube 0.07)))
 
-(defn chain [(links 3)]
+(defn chain [[links :default 3]]
   (let [step 0.54]
     (rotate [0.3 0.3 0.3]
       (translate [(* step (- 0.5 links)) 0 0]

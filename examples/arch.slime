@@ -14,7 +14,7 @@
     (translate [0 0.15 0] (offset 0.02 (box :size [0.74 0.26 0.74])))
     (translate [0 (+ 0.36 (* 0.4 blocks)) 0] (box :size [0.74 0.12 0.74]))))
 
-(defn arch [(stones 13) (blocks 4)]
+(defn arch [[stones :default 13] [blocks :default 4]]
   (let [spring (+ 0.42 (* 0.4 blocks))]
     (paint stone
       (translate [0 -1.8 0]
@@ -24,7 +24,7 @@
             (extrude 0.6
               (intersection
                 (populate :count stones (voussoir stones)
-                  (path [-1.2 0] (arc [1.2 0] :r 1.2)))
+                  (arc [-1.2 0] [1.2 0] :r 1.2))
                 (translate [0 1] (rectangle :size [4 2])))))
           ; the keystone stands proud
           (translate [0 (+ spring 1.25) 0]

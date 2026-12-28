@@ -13,7 +13,7 @@
 (defn needles [line]
   (populate :spacing 0.05 :up [0 -1 0] :turn-spread 2.2 :radius 0.02
     (rotate [0 0.5 -0.9] (card "textures/needles.png" :size 0.8))
-    line))
+    (polyline line)))
 
 ; Bare wood through n + 1 points, thinner toward the end.
 (defn wood [r n points]
@@ -57,7 +57,7 @@
             (+ (* droop (- 1 (* 0.85 f))) (between -0.17 0.17 [seed k 5]))
             (if (< f 0.66) 2 0) (+ (* 10 seed) k)))))))
 
-(defn spruce [(height 16.8) (width 1.5) (droop 0.48) (seed 46)]
+(defn spruce [[height :default 16.8] [width :default 1.5] [droop :default 0.48] [seed :default 46]]
   (union
     (paint snow (translate [0 -0.5 0] (box :size [40 1 40])))
     (paint bark (cone :from [0 0 0] :to [0 height 0] :r (* 0.018 height) :top (* 0.002 height)))

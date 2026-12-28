@@ -15,6 +15,7 @@ const TRACE: &str = include_str!("trace.wgsl");
 const INTERPRETER: &str = include_str!("interpreter.wgsl");
 const DISPLACE: &str = include_str!("displace.wgsl");
 const TAPER: &str = include_str!("taper.wgsl");
+const WIRE: &str = include_str!("wire.wgsl");
 
 /// What a model needs of the interpreter beyond the plain one. The code for
 /// it would slow down every other model.
@@ -24,20 +25,30 @@ pub struct Extras {
     displaced: bool,
     /// It has a TAPERED.
     tapered: bool,
+    /// It has a MORPH.
+    morphed: bool,
+    /// It has a WIRE.
+    wired: bool,
 }
 
 impl Extras {
     /// How many there are of them.
-    const KINDS: usize = 4;
+    const KINDS: usize = 16;
 
     fn of(program: &Program) -> Self {
+        let [tapered, morphed, wired] = program.rare();
         Self {
             displaced: !program.heights.is_empty(),
-            tapered: program.tapered(),
+            tapered,
+            morphed,
+            wired,
         }
     }
     fn index(self) -> usize {
-        self.displaced as usize + 2 * self.tapered as usize
+        let rare = [self.displaced, self.tapered, self.morphed, self.wired];
+        rare.iter()
+            .rev()
+            .fold(0, |index, has| 2 * index + *has as usize)
     }
     /// The mark of the lines that a shader has to leave out: those for a
     /// model with a DISPLACE, or those for one without.
@@ -96,16 +107,29 @@ fn tracer(extras: Extras, carded: bool, triplanar: bool, orm: bool) -> &'static 
         } else {
             (without(INTERPRETER, &["// taper", "// taper uv"]), "")
         };
+        let interpreter = if extras.morphed {
+            interpreter
+        } else {
+            without(&interpreter, &["// morph", "// morph uv"])
+        };
+        let (interpreter, wire) = if extras.wired {
+            (interpreter, WIRE)
+        } else {
+            (without(&interpreter, &["// wire", "// wire uv"]), "")
+        };
         let (interpreter, displace) = if extras.displaced {
             (interpreter, DISPLACE)
         } else {
             let plain = without(&interpreter, &["// displace"]);
             (plain, "const MOST_STEPS = 512;")
         };
-        let measures = without(&interpreter, &["// uv", "// taper uv"]);
+        let measures = without(
+            &interpreter,
+            &["// uv", "// taper uv", "// morph uv", "// wire uv"],
+        );
         let places = without(&interpreter, &["// distance"]);
         let sky = sky::SKY;
-        format!("{trace}\n{sky}\n{displace}\n{taper}\n{measures}\n{places}")
+        format!("{trace}\n{sky}\n{displace}\n{taper}\n{wire}\n{measures}\n{places}")
     })
 }
 

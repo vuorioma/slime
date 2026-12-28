@@ -54,7 +54,7 @@
     (mirror [1 0 0] (translate [(/ w -2) 0 0] (look-at [-1 0 0] b)))))
 (defn arch [w h]
   (let [x (/ w 2) y (- h (/ w 2))]
-    (polygon (path [(- 0 x) 0] (line [(- 0 x) y]) (arc [x y] :r x) (line [x 0])))))
+    (fill (join (polyline [[(- 0 x) 0] [(- 0 x) y]]) (arc [(- 0 x) y] [x y] :r x) (polyline [[x y] [x 0]])))))
 
 ; ---- Street life ----
 (defn tree []
@@ -215,7 +215,7 @@
 (defn p1-turn [x z a s] (translate [x 0 z] (rotate [0 a 0] s)))
 (defn p1-arch-line [w h]
   (let [x (/ w 2) y (- h (/ w 2))]
-    (path [(- 0 x) 0] (line [(- 0 x) y]) (arc [x y] :r x) (line [x 0]))))
+    (join (polyline [[(- 0 x) 0] [(- 0 x) y]]) (arc [(- 0 x) y] [x y] :r x) (polyline [[x y] [x 0]]))))
 
 ; A row of n copies along x, centred.
 (defn p1-row [n step s] (translate [(* -0.5 (- n 1) step) 0 0] (array :count n :axis [step 0 0] s)))
@@ -468,7 +468,7 @@
 (defn p1-ribbed-dome [r ribs]
   (union
     (difference (sphere :r r) (p1-box 0 (- 0 r) 0 (* 2.2 r) (* 2 r) (* 2.2 r)))
-    (ring ribs (extrude (* 0.05 r) (stroke :width (* 0.07 r) (path [r 0] (arc [(* 0.25 r) (* 0.968 r)] :r (* -1 r))))))
+    (ring ribs (extrude (* 0.05 r) (stroke :width (* 0.07 r) (arc [r 0] [(* 0.25 r) (* 0.968 r)] :r (* -1 r)))))
     (translate [0 0.01 0] (cylinder :r (* 1.1 r) :h (* 0.12 r)))
     (translate [0 (* 0.98 r) 0] (cylinder :r (* 0.28 r) :h (* 0.12 r)))
     (cone :r (* 0.12 r) :top (* 0.2 r) :from [0 (* 1.02 r) 0] :to [0 (* 1.2 r) 0])
@@ -548,7 +548,7 @@
     ; the shell with its ribs, hoops and round dormers
     (translate [0 2.45 0] (union
       (paint p1-marble (difference (translate [0 0 0] (elongate [0 0.12 0] (sphere :r 1.42))) (p1-box 0 -2 0 4 4 4)))
-      (paint p1-marble-dim (ring 24 (extrude 0.045 (stroke :width 0.06 (path [1.42 0.05] (arc [0.36 1.435] :r -1.42))))))
+      (paint p1-marble-dim (ring 24 (extrude 0.045 (stroke :width 0.06 (arc [1.42 0.05] [0.36 1.435] :r -1.42)))))
       (paint p1-marble (for [[y r] [[0.42 1.385] [0.8 1.24] [1.13 0.97]]] (translate [0 y 0] (torus :r r :tube 0.022))))
       (ring 12 (rotate [0 (/ pi 24) 0] (translate [1.33 0.62 0] (rotate [0 0 0.42] (union
         (paint p1-marble (cylinder :r 0.13 :from [-0.1 0 0] :to [0.06 0 0])) (paint shade (cylinder :r 0.085 :from [0 0 0] :to [0.075 0 0])))))))
@@ -574,7 +574,7 @@
       (p1-box 0 2.34 -0.76 2.68 0.2 0.66) (p1-box 0 2.5 -0.78 2.6 0.14 0.6)
       (translate [0 2.6 -1.08] (p1-cornice 2.6))
       (translate [0 2.68 -0.76] (extrude 0.62 (polygon [[-1.42 0] [1.42 0] [0 0.62]])))
-      (translate [0 2.68 -1.09] (extrude 0.12 (stroke :width 0.07 [[-1.46 0.02] [0 0.66] [1.46 0.02]])))))
+      (translate [0 2.68 -1.09] (extrude 0.12 (stroke :width 0.07 (polyline [[-1.46 0.02] [0 0.66] [1.46 0.02]]))))))
     (paint p1-marble-dim (union
       (translate [0 2.52 -1.085] (p1-row 13 0.2 (union (p1-box 0 0 0 0.05 0.1 0.03))))))
     ; figures in the gable
@@ -713,8 +713,8 @@
       (post 0.07 0.45) (cone :r 0.05 :top 0.22 :from [0 0.36 0] :to [0 0.44 0]) (post 0.035 0.7) (cone :r 0.03 :top 0.12 :from [0 0.64 0] :to [0 0.7 0]) (p1-ball 0 0.74 0 0.045)))
     (paint sea (union (translate [0 0.1 0] (cylinder :r (- r 0.05) :h 0.06)) (translate [0 0.44 0] (cylinder :r 0.19 :h 0.015))))
     (paint white (union
-      (ring 9 (extrude 0.012 (stroke :width 0.012 (path [0.05 0.72] (bezier [0.13 0.88] [0.17 0.45])))))
-      (ring 12 (extrude 0.012 (stroke :width 0.012 (path [0.2 0.45] (bezier [0.28 0.5] [0.3 0.12])))))
+      (ring 9 (extrude 0.012 (stroke :width 0.012 (bezier [0.05 0.72] [0.13 0.88] [0.17 0.45]))))
+      (ring 12 (extrude 0.012 (stroke :width 0.012 (bezier [0.2 0.45] [0.28 0.5] [0.3 0.12]))))
       (ring 9 (translate [0.3 0.14 0] (cylinder :r 0.035 :h 0.012)))))))
 (defn p1-plot [w d ms seed feature]
   (let [bx (- (* 0.5 w) 0.6) bz (- (* 0.5 d) 0.5)]
@@ -928,7 +928,7 @@
 
 ; ---- Boats, bow toward -z, waterline at y=0 ----
 (defn p1-hull [w l h m trim]
-  (let [plan (polygon (path [0 (* -0.5 l)] (bezier [(* 0.55 w) (* -0.3 l)] [(* 0.5 w) (* 0.45 l)]) (line [(* -0.5 w) (* 0.45 l)]) (bezier [(* -0.55 w) (* -0.3 l)] [0 (* -0.5 l)])))]
+  (let [plan (fill (join (bezier [0 (* -0.5 l)] [(* 0.55 w) (* -0.3 l)] [(* 0.5 w) (* 0.45 l)]) (bezier [(* -0.5 w) (* 0.45 l)] [(* -0.55 w) (* -0.3 l)] [0 (* -0.5 l)])))]
     (union
       (paint m (difference (translate [0 (* 0.35 h) 0] (extrude h :axis [0 1 0] :taper 1.25 (scale 0.8 plan)))
         (paint wood (translate [0 (* 0.6 h) 0] (extrude h :axis [0 1 0] :taper 1.2 (scale 0.73 plan))))))
@@ -1100,7 +1100,7 @@
   (scale (/ h 1.3)
     (for [i (range n)]
       (translate [(- (* 1.15 i) (+ 0.4 (* 0.575 (- n 1)))) 0 0]
-        (extrude 0.3 (union (for [l (nth p2-glyphs (nth items i))] (stroke :width 0.24 l))))))))
+        (extrude 0.3 (union (for [l (nth p2-glyphs (nth items i))] (stroke :width 0.24 (polyline l)))))))))
 
 ; ---- People, 0.35 high ----
 (defn p2-body [top skin left right seed]
@@ -1248,7 +1248,7 @@
     (paint p2-thatch (ring 16 (p2-rod 0.014 [(* 0.96 r) 0.38 0] [(* 0.72 r) 0.545 0])))))
 (defn p2-surfboard [m]
   (union
-    (paint m (translate [0 0.33 0] (extrude 0.025 (polygon (path [0 -0.33] (bezier [0.13 -0.2] [0.12 0.15] [0 0.36]) (bezier [-0.12 0.15] [-0.13 -0.2] [0 -0.33]))))))
+    (paint m (translate [0 0.33 0] (extrude 0.025 (fill (join (bezier [0 -0.33] [0.13 -0.2] [0.12 0.15] [0 0.36]) (bezier [0 0.36] [-0.12 0.15] [-0.13 -0.2] [0 -0.33]))))))
     (paint white (p2-bit [0.016 0.62 0.035] [0 0.33 0]))))
 (defn p2-lifeguard []
   (union
@@ -1430,12 +1430,12 @@
 ; Lawn with a boardwalk along its edge to the sand.
 (defn p2-lawn []
   (union
-    (paint lawn (p2-plan 0.06 0.2 (polygon (path [4.98 -4.98] (line [-0.5 -4.98]) (bezier [-1.3 -2] [0 1.5] [-0.8 4.98]) (line [4.98 4.98])))))
-    (paint p2-deck (populate   :spacing 0.2 (box :size [0.17 0.06 0.44]) (path :tolerance 0.05 [-0.5 0.07 -4.9] (bezier [-1.3 0.07 -2] [0 0.07 1.5] [-0.8 0.07 4.9]))))))
+    (paint lawn (p2-plan 0.06 0.2 (fill (join (polyline [[4.98 -4.98] [-0.5 -4.98]]) (bezier [-0.5 -4.98] [-1.3 -2] [0 1.5] [-0.8 4.98]) (polyline [[-0.8 4.98] [4.98 4.98]])))))
+    (paint p2-deck (populate   :spacing 0.2 (box :size [0.17 0.06 0.44]) (bezier :tolerance 0.05 [-0.5 0.07 -4.9] [-1.3 0.07 -2] [0 0.07 1.5] [-0.8 0.07 4.9])))))
 (defn p2-walkway [w points]
   (union
-    (paint white (p2-plan 0.075 0.1 (stroke :width (+ w 0.1) points)))
-    (paint p2-stone (p2-plan 0.09 0.1 (stroke :width w points)))))
+    (paint white (p2-plan 0.075 0.1 (stroke :width (+ w 0.1) (polyline points))))
+    (paint p2-stone (p2-plan 0.09 0.1 (stroke :width w (polyline points))))))
 (defn p2-rocks [n long seed]
   (for [i (range n)]
     (translate [(* long (- (/ (+ i 0.5) n) 0.5)) (* 0.1 (- (randf (p2-s (p2-s seed i) 1)) 0.5)) (* 0.3 (- (randf (p2-s (p2-s seed i) 2)) 0.5))]
@@ -1655,7 +1655,7 @@
       (translate [-0.5 1.75 0.2] (rotate [0.5 0.5 0.3] (union (paint red (extrude 0.015 (polygon [[0 0.24] [0.16 0.06] [0 -0.22] [-0.16 0.06]]))) (paint yellow (extrude 0.02 (polygon [[0 0.24] [0.16 0.06] [0 0.06]]))) (paint yellow (extrude 0.02 (polygon [[0 -0.22] [-0.16 0.06] [0 0.06]]))) (paint blue (for [i (range 4)] (p2-bit [0.05 0.03 0.015] [(* 0.03 (sin (* 2 i))) (- -0.28 (* 0.08 i)) 0]))))))))
     ; a hammock between two palms
     (translate [-1.4 0.04 -0.05] (union (at 0 -0.45 (p2-palm 1.5 756)) (at 0 0.45 (p2-palm 1.7 757))
-      (paint p2-magenta (sweep (path :tolerance 0.02 [0 0.36 -0.42] (bezier [0 0.1 -0.1] [0 0.1 0.1] [0 0.36 0.42])) (rectangle :size [0.2 0.015])))
+      (paint p2-magenta (sweep (bezier :tolerance 0.02 [0 0.36 -0.42] [0 0.1 -0.1] [0 0.1 0.1] [0 0.36 0.42]) (rectangle :size [0.2 0.015])))
       (translate [0 0.16 -0.17] (p2-lie 758))))
     (for [[x z s] [[-3.3 -3.7 1] [-3.45 -1.7 2] [-3.4 0.2 3] [-3.2 3.6 4] [-1.15 -2.5 5] [-1.1 2.55 6] [-1.3 -4.7 7]]] (p2-face x (p2-dune x z) z [-1 0 (- (randf (p2-s s 68)) 0.5)] (if (< s 5) (p2-bather (p2-s s 66)) (p2-walk (p2-s s 67)))))))
 (defn p2-sea-26 []
@@ -1726,7 +1726,7 @@
 ; Hulls: a plan with its bow at -z, 1.9 long, 0.6 wide, scaled by k.
 (defn p2-hull [k top m y h]
   (paint m (translate [0 (+ y (/ h 2)) 0] (extrude h :axis [0 1 0] :taper top
-    (scale k (polygon (path :tolerance 0.03 [0 -0.98] (bezier [0.27 -0.62] [0.29 -0.35] [0.3 0]) (line [0.27 0.85] [-0.27 0.85] [-0.3 0]) (bezier [-0.29 -0.35] [-0.27 -0.62] [0 -0.98]))))))))
+    (scale k (fill (join :tolerance 0.03 (bezier [0 -0.98] [0.27 -0.62] [0.29 -0.35] [0.3 0]) (polyline [[0.27 0.85] [-0.27 0.85]]) (bezier [-0.3 0] [-0.29 -0.35] [-0.27 -0.62] [0 -0.98]))))))))
 (defn p2-trawler [m seed]
   (union
     (p2-hull 0.84 1.06 red -0.12 0.15)
@@ -1800,7 +1800,7 @@
       (translate [(* 0.27 w) (+ h (* 0.5 r)) (* 0.18 d)] (union (paint p2-stone (slab 0.17 0.5 0.17)) (paint orange (p2-up 0.5 (post 0.045 0.1)))))
       (translate [(if (< (randf seed) 0.5) (* -0.25 w) (* 0.25 w)) 0 (/ d -2)] (union (p2-door (pick [red yellow teal white] 4 (p2-s seed 1))) (paint p2-stone (translate [0 0 -0.12] (slab 0.4 0.07 0.2)))))
       (for [f (range (floor (/ h 0.75))) k [-1 1]]
-        (if (if (= f 0) (= k (if (< (randf seed) 0.5) 1 -1)) 1)
+        (if (or (not (= f 0)) (= k (if (< (randf seed) 0.5) 1 -1)))
           (translate [(* 0.25 k w) (+ 0.48 (* 0.72 f)) (/ d -2)] (union
             (p2-window 0.25 0.28 white)
             (paint (pick [teal blue red p2-roof-light] 4 (p2-s seed 2)) (mirror [1 0 0] (p2-bit [0.1 0.33 0.04] [0.215 0 -0.02])))
@@ -1962,7 +1962,7 @@
 (def p3-R [[[0 0] [0 1] [0.6 1] [0.6 0.5] [0 0.5]] [[0.3 0.5] [0.6 0]]])
 (def p3-S [[[0.6 1] [0 1] [0 0.52] [0.6 0.48] [0.6 0] [0 0]]])
 (def p3-T [[[0.3 0] [0.3 1]] [[0 1] [0.6 1]]])
-(defn p3-letter [strokes] (extrude 0.2 (for [l strokes] (stroke :width 0.2 l))))
+(defn p3-letter [strokes] (extrude 0.2 (for [l strokes] (stroke :width 0.2 (polyline l)))))
 ; n letters of height s, centred, standing on y=0 and read from -z.
 (defn p3-word [n ls s m]
   (paint m (for [i (range n)]
@@ -2251,7 +2251,7 @@
 
 ; The glass front with its round corner; r lets the plan grow. The narrower glass tower stands behind and above.
 (defn p3-front-plan [r]
-  (polygon (path [2.6 0.7] (line [2.6 (- -2.55 r)] [-0.2 (- -2.55 r)]) (arc [(- -1.35 r) -1.4] :r (+ 1.15 r)) (line [(- -1.35 r) 0.7]))))
+  (fill (join (polyline [[2.6 0.7] [2.6 (- -2.55 r)]]) (arc [-0.2 (- -2.55 r)] [(- -1.35 r) -1.4] :r (+ 1.15 r)) (polyline [[(- -1.35 r) -1.4] [(- -1.35 r) 0.7]]))))
 (defn p3-glass-front []
   (union
     (paint p3-glass-dark (translate [0 4.85 0] (extrude 5.5 :axis [0 1 0] (p3-front-plan 0))))
@@ -2308,7 +2308,7 @@
   (union
     (for [[y t m g] [[9.17 0.16 white 0] [9.1 0.06 p3-mauve 0.02]]]
       (paint m (translate [0 y 0] (extrude t :axis [0 1 0] (difference
-        (polygon (path [4.1 (- g 2.35)] (line [4.1 -0.86] [-0.3 -0.86] [-2.5 0.45]) (bezier [-2.5 -1.5] [-1.7 -2.65] [-0.3 (- g 2.6)])))
+        (fill (join (polyline [[4.1 (- g 2.35)] [4.1 -0.86] [-0.3 -0.86]]) (bezier [-2.5 0.45] [-2.5 -1.5] [-1.7 -2.65] [-0.3 (- g 2.6)])))
         (translate [-1.15 -1.5] (circle :r 0.33)))))))
     (paint white (for [x [0.2 0.9 1.6 2.3]] (p3-ln 0.03 [x 7.6 -1.15] [x 9.1 -1.15])))
     (paint p3-lit (for [i (range 9)] (translate [(- (* 0.45 i) 0.4) 9.06 -2.1] (cylinder :r 0.05 :h 0.03))))))
@@ -2427,8 +2427,8 @@
           (if (= k 2) (paint p3-lit (p3-bx 0 0.1 -0.042 (* w 0.3) 0.3 0.01))))))))
 ; Half of the red map pin, right of the corner it is folded around. s is 1 or -1.
 (defn p3-half-pin [s]
-  (paint red (extrude 0.5 (polygon
-    (path [(* -0.25 s) 1] (line [0 1]) (arc [(* 0.93 s) -0.36] :r s) (bezier [(* 0.7 s) -0.95] [0 -1.7]) (line [(* -0.25 s) -1.7]))))))
+  (paint red (extrude 0.5 (fill
+    (join (polyline [[(* -0.25 s) 1] [0 1]]) (arc [0 1] [(* 0.93 s) -0.36] :r s) (bezier [(* 0.93 s) -0.36] [(* 0.7 s) -0.95] [0 -1.7]) (polyline [[0 -1.7] [(* -0.25 s) -1.7]]))))))
 
 (defn p3-pin-hotel []
   (union
@@ -2786,7 +2786,7 @@
 
 ; ---- Windows, on a wall that faces -z ----
 (defn p4-arc [w h]
-  (let [x (/ w 2) y (- h x)] (path [(- 0 x) 0] (line [(- 0 x) y]) (arc [x y] :r x) (line [x 0]))))
+  (let [x (/ w 2) y (- h x)] (join (polyline [[(- 0 x) 0] [(- 0 x) y]]) (arc [(- 0 x) y] [x y] :r x) (polyline [[x y] [x 0]]))))
 ; kind 0: stone lattice, 1: glass, 2: open shutters, 3: curtain
 (defn p4-win [w h kind]
   (union
@@ -3201,7 +3201,7 @@
       (paint board (p4-b 0 0 0 (+ w (* 0.5 h)) (* 1.7 h) 0.05))
       (paint ink (for [i (range n)]
         (translate [(+ (* -0.5 w) (* h (+ 0.15 (* 0.9 i)))) (* -0.5 h) -0.03]
-          (scale h (extrude 0.12 (for [l (nth word i)] (stroke :width 0.17 l))))))))))
+          (scale h (extrude 0.12 (for [l (nth word i)] (stroke :width 0.17 (polyline l)))))))))))
 
 ; ---- House parts, on a wall that faces -z ----
 ; kind 0: shutters, 1: iron bars, 2: a small balcony with a plant, 3: an air conditioner under it
@@ -3613,7 +3613,7 @@
 (def p5-S [[[0.6 1] [0 1] [0 0.5] [0.6 0.5] [0.6 0] [0 0]]])
 (def p5-T [[[0.3 0] [0.3 1]] [[0 1] [0.6 1]]])
 (def p5-X [[[0 0] [0.6 1]] [[0 1] [0.6 0]]])
-(defn p5-letter [l] (extrude 0.12 (union (for [s l] (stroke :width 0.17 s)))))
+(defn p5-letter [l] (extrude 0.12 (union (for [s l] (stroke :width 0.17 (polyline s))))))
 ; A word of n letters, size high, centred; down stands them under each other.
 (defn p5-word [m size n word]
   (paint m (for [i (range n)]
@@ -3984,7 +3984,7 @@
     (paint p5-honey (cylinder :r 0.115 :from [(* 0.5 l) 0.11 0] :to [(+ 0.06 (* 0.5 l)) 0.11 0]))
     (paint m (translate [(+ l 0.25) 0.08 0.1] (rotate [0.2 0.6 0] (cylinder :r 0.1 :h 0.16)))))))
 ; A pointed arch in a broken brick wall, facing -z. gap is the opening
-(defn p5-pointed [w h] (let [x (/ w 2) y (* 0.6 h)] (polygon (path [(- 0 x) -0.1] (line [(- 0 x) y]) (arc [0 h] :r (* 1.25 w)) (arc [x y] :r (* 1.25 w)) (line [x -0.1])))))
+(defn p5-pointed [w h] (let [x (/ w 2) y (* 0.6 h)] (fill (join (polyline [[(- 0 x) -0.1] [(- 0 x) y]]) (arc [(- 0 x) y] [0 h] :r (* 1.25 w)) (arc [0 h] [x y] :r (* 1.25 w)) (polyline [[x y] [x -0.1]])))))
 (defn p5-ruin [w h gap rise seed]
   (union
     (paint p5-amber (difference (slab w h 0.46) (extrude 1 (p5-pointed gap rise))))
@@ -4563,7 +4563,7 @@
     (paint m
       (for [i (range n)]
         (translate [(* k (- (* 1.2 (- i (/ n 2))) -0.2)) 0 0]
-          (scale k (extrude 0.16 (union (for [l (nth p6-abc (nth codes i))] (stroke :width 0.24 l))))))))))
+          (scale k (extrude 0.16 (union (for [l (nth p6-abc (nth codes i))] (stroke :width 0.24 (polyline l)))))))))))
 
 ; ---- Plants ----
 (def p6-blooms [red yellow white p6-rose orange lilac])
@@ -5502,7 +5502,7 @@
         (paint roofing (translate [0 4.5 0.6] (extrude 2.4 (polygon [[-1.22 0] [1.22 0] [0 0.8]]))))
         (paint p6-snow (translate [0 4.52 -0.61] (extrude 0.05 (polygon [[-1.05 0] [1.05 0] [0 0.68]]))))
         (paint wood (translate [0 4.75 -0.65] (union (extrude 0.05 (circle :r 0.19))))) (paint white (translate [0 4.75 -0.67] (extrude 0.05 (circle :r 0.16))))
-        (paint p6-hair (translate [0 4.75 -0.7] (extrude 0.02 (union (stroke :width 0.025 [[0 0] [0 0.12]]) (stroke :width 0.025 [[0 0] [0.08 -0.03]])))))
+        (paint p6-hair (translate [0 4.75 -0.7] (extrude 0.02 (union (stroke :width 0.025 (polyline [[0 0] [0 0.12]])) (stroke :width 0.025 (polyline [[0 0] [0.08 -0.03]]))))))
         (translate [0 0 -0.43] (union
           (for [x [-0.5 0 0.5] y [1.35 3.98]] (translate [x y 0] (p6-win 0.32 0.5 white (+ (* 9 x) y 500))))
           (paint red (p6-bx 0 1.85 -0.05 1.86 1.6 0.12))
@@ -5619,7 +5619,7 @@
   (paint m
     (for [i (range n)]
       (translate [(* size (- (* 0.86 (- i (/ (- n 1) 2))) 0.3)) (* -0.5 size) 0]
-        (scale size (for [l (nth ls i)] (extrude 0.16 (stroke :width 0.17 l))))))))
+        (scale size (for [l (nth ls i)] (extrude 0.16 (stroke :width 0.17 (polyline l)))))))))
 ; A board with a word on it.
 (defn p7-board [ls n size back m]
   (union
@@ -6061,7 +6061,7 @@
     ; flower beds at the foot of the house
     (at -1 -1.82 (p7-bed 6 2 p7-magenta white 3)) (at -2.62 1.2 (p7-turn (/ pi 2) (p7-bed 16 2 orange p7-violet 4))) (at -0.9 -4.2 (p7-bed 5 3 p7-violet p7-blossom 6))
     ; clipped figures along a round path
-    (paint p7-sandy (translate [-3.7 0 2] (extrude 0.05 :axis [0 1 0] (stroke :width 0.32 [[0 -2.6] [0.35 -1.7] [0 -0.8] [-0.35 0.2] [0.1 1.2] [0 2.4]]))))
+    (paint p7-sandy (translate [-3.7 0 2] (extrude 0.05 :axis [0 1 0] (stroke :width 0.32 (polyline [[0 -2.6] [0.35 -1.7] [0 -0.8] [-0.35 0.2] [0.1 1.2] [0 2.4]])))))
     (at -4.2 -0.9 (p7-poms 0.9)) (at -3.1 -0.75 (p7-spiral 1)) (at -4.25 0.75 (p7-turn 0.5 (p7-elephant))) (at -3.35 1.45 (p7-cube-tree)) (at -4.3 1.85 (p7-rabbit))
     (at -3.4 2.75 (p7-peacock)) (at -4.3 3 (p7-spiral 1.2)) (at -3.3 3.7 (p7-poms 1.1)) (at -4.25 4.1 (p7-cube-tree)) (at -2.4 4.25 (p7-poms 0.8))
     ; trees
@@ -6306,7 +6306,7 @@
     (p7-folk 33 [[-1.6 -4.2] [-1.1 -4.15] [0.1 -4.2] [1 -4.2] [2.2 -4.3] [3.7 -4.3] [-0.9 -2.5] [0.5 -2.6] [0.8 -2.4] [1.9 -2.3] [3.4 -2.6] [-2.5 -1.6] [-2.9 -1.2] [-3.8 -4.5] [-2.7 -0.2] [-2.5 2.6] [-3 4.3] [-4.3 -3.9] [-0.3 -1.7]])))
 
 ; ---- The park ----
-(defn p7-trail [w pts] (paint p7-sandy (extrude 0.05 :axis [0 1 0] (stroke :width w pts))))
+(defn p7-trail [w line] (paint p7-sandy (extrude 0.05 :axis [0 1 0] (stroke :width w line))))
 (defn p7-player [bat s]
   (union (p7-walker white white (pick p7-skins 5 s) (pick [shade white blue] 3 [s 1]) s)
     (if bat (union (paint ochre (p7-bar [0.07 0.14 -0.06] [0.11 0 -0.1] [0.035 0.015])) (paint cream (union (p7-b [0.026 0 -0.02] 0.04 0.12 0.03) (p7-b [-0.026 0 -0.02] 0.04 0.12 0.03)))))))
@@ -6318,10 +6318,10 @@
     (paint white (translate [0 0.02 0] (torus :r 2.18 :tube 0.018)))
     (paint p7-sandy (p7-b [0 0 0] 1.7 0.042 0.34)) (paint white (mirror [1 0 0] (p7-b [0.66 0 0] 0.02 0.048 0.34)))
     (translate [0 0.04 0] (union (mirror [1 0 0] (at 0.76 0 (p7-wicket)))
-      (at -0.62 0.05 (p7-turn -1.6 (p7-player 1 1))) (at 0.55 -0.12 (p7-turn 1.6 (p7-player 1 2)))
-      (at 0.95 0.13 (p7-turn 1.6 (p7-waver white white wood 3))) (at -1.05 0 (p7-turn -1.6 (p7-player 0 4)))
+      (at -0.62 0.05 (p7-turn -1.6 (p7-player true 1))) (at 0.55 -0.12 (p7-turn 1.6 (p7-player true 2)))
+      (at 0.95 0.13 (p7-turn 1.6 (p7-waver white white wood 3))) (at -1.05 0 (p7-turn -1.6 (p7-player false 4)))
       (at 1 -0.1 (p7-walker white shade p7-skin white 5)) (at -0.6 0.75 (p7-walker white shade p7-skin white 6))
-      (for [[x z a] [[-1.35 0.35 1] [-0.2 -1.1 3] [1.3 -1.3 2] [2.1 0.4 1.5] [0.9 1.4 0.2] [-0.9 1.6 5.5] [-1.9 -0.8 4.4] [-1.95 0.6 4.8]]] (at x z (p7-turn a (p7-player 0 (+ x (* 9 z))))))
+      (for [[x z a] [[-1.35 0.35 1] [-0.2 -1.1 3] [1.3 -1.3 2] [2.1 0.4 1.5] [0.9 1.4 0.2] [-0.9 1.6 5.5] [-1.9 -0.8 4.4] [-1.95 0.6 4.8]]] (at x z (p7-turn a (p7-player false (+ x (* 9 z))))))
       (paint red (p7-s [0.25 0.16 0.04] 0.018))))))
 (defn p7-pavilion []
   (union (paint white (p7-b [0 0 0.15] 2.2 0.75 0.6)) (paint wood (union (p7-b [0 0 -0.35] 2.3 0.1 0.5) (p7-b [0 0 -0.6] 2.3 0.05 0.12))) (translate [0 0.75 -0.05] (p7-hip 2.5 1.3 0.35 p7-ivy))
@@ -6374,9 +6374,9 @@
   (translate [0 0.06 0] (union
     (paint lawn (p7-b [0 -0.1 0] 9.7 0.1 9.7))
     ; paths
-    (p7-trail 0.42 (path [-4.62 -0.75] (line [-2.6 -0.85]) (bezier [-1.5 -0.9] [-1.4 0] [-1.35 1]) (line [-1.35 4.62])))
-    (p7-trail 0.42 (path [-2.4 -0.85] (bezier [-1 -1] [0.3 -0.7] [1.4 -1.05]) (line [4.62 -1.05])))
-    (p7-trail 0.36 [[0.55 -4.65] [0.55 -0.85]]) (at -2.9 -2.95 (paint p7-sandy (p7-c [0 0 0] 1.42 0.022))) (p7-trail 0.36 [[-2.9 -1.7] [-2.9 -0.8]])
+    (p7-trail 0.42 (join (polyline [[-4.62 -0.75] [-2.6 -0.85]]) (bezier [-2.6 -0.85] [-1.5 -0.9] [-1.4 0] [-1.35 1]) (polyline [[-1.35 1] [-1.35 4.62]])))
+    (p7-trail 0.42 (join (bezier [-2.4 -0.85] [-1 -1] [0.3 -0.7] [1.4 -1.05]) (polyline [[1.4 -1.05] [4.62 -1.05]])))
+    (p7-trail 0.36 (polyline [[0.55 -4.65] [0.55 -0.85]])) (at -2.9 -2.95 (paint p7-sandy (p7-c [0 0 0] 1.42 0.022))) (p7-trail 0.36 (polyline [[-2.9 -1.7] [-2.9 -0.8]]))
     ; the things to do
     (at 2 1.55 (p7-cricket)) (at 3 4.35 (p7-pavilion)) (at 0.55 4.55 (p7-scoreboard))
     (at -2.9 -2.95 (p7-bandstand))
@@ -6855,7 +6855,7 @@
 (defn p8-pool [] (union
   (paint cream (difference (slab 2.1 0.1 1.3) (paint blue (translate [0 0.03 0] (slab 1.8 0.3 1)))))
   (paint p8-water (translate [0 0.02 0] (slab 1.82 0.045 1.02)))
-  (paint p8-metal (mirror [0 0 1] (translate [0.86 0.05 0.09] (scale 0.5 (extrude 0.05 (stroke :width 0.05 (path [-0.2 0] (line [-0.2 0.25]) (arc [0.2 0.25] :r 0.2) (line [0.2 0.05]))))))))
+  (paint p8-metal (mirror [0 0 1] (translate [0.86 0.05 0.09] (scale 0.5 (extrude 0.05 (stroke :width 0.05 (join (polyline [[-0.2 0] [-0.2 0.25]]) (arc [-0.2 0.25] [0.2 0.25] :r 0.2) (polyline [[0.2 0.25] [0.2 0.05]]))))))))
   (paint white (for [[x z] [[-0.6 0.2] [-0.1 -0.25] [0.4 0.1]]] (translate [x 0.068 z] (box :size [0.26 0.008 0.02]))))
   (paint red (translate [-0.4 0.08 -0.15] (torus :r 0.1 :tube 0.035)))
   (translate [-0.4 0.02 -0.15] (union (paint yellow (translate [0 0.05 0] (sphere :r 0.05))) (p8-arm 1 [-0.08 0.09] p8-skin) (paint p8-skin (translate [0 0.14 0] (sphere :r 0.036))) (paint shade (translate [0 0.15 0.01] (sphere :r 0.035)))))
@@ -7437,7 +7437,7 @@
   (for [i (range n)]
     (translate [(* 0.92 h (- i (* 0.5 (- n 1)))) 0 0]
       (extrude 0.03
-        (union (for [l (nth letters i)] (stroke :width (* 0.19 h) (for [q l] (* h q)))))))))
+        (union (for [l (nth letters i)] (stroke :width (* 0.19 h) (polyline (for [q l] (* h q))))))))))
 
 ; ---- People ----
 (defn p9-head [skin hair y]
@@ -7600,8 +7600,8 @@
       (mirror [0 0 1] (union
         (paint m (translate [0 0 0.206]
           (extrude 0.024 (union
-            (stroke :width 0.03 [[a low] [b top] [c top] [d low]])
-            (stroke :width 0.03 [[mid low] [mid top]])))))
+            (stroke :width 0.03 (polyline [[a low] [b top] [c top] [d low]]))
+            (stroke :width 0.03 (polyline [[mid low] [mid top]]))))))
         (paint shade (translate [mid (- low 0.09) 0.238] (box :size [0.01 0.15 0.01])))
         (paint shade (translate [(- a 0.04) (- low 0.09) 0.238] (box :size [0.01 0.15 0.01])))
         (paint m (translate [(- a 0.03) (+ low 0.035) 0.255] (box :size [0.03 0.04 0.05])))))
@@ -8160,7 +8160,7 @@
           (at (+ c (* 2.4 side)) (+ r (* 1.54 side)) (p9-turn (if (= side 1) 0 1) (p9-street-lamp v)))
           (at (- c (* 1.2 side)) (- r (* 1.6 side)) (translate [0 0.18 0] (p9-kerb-thing (randn 0 4 [v 41]))))
           ; and in z, but for the end by the station
-          (if (if (= r 19.5) (> c 0) 1)
+          (if (or (not (= r 19.5)) (> c 0))
             (union
               (at (- r (* 1.54 side)) (+ c (* 1.4 side)) (p9-turn (if (= side 1) 2 3) (p9-street-lamp (+ v 1))))
               (at (+ r (* 1.6 side)) (- c (* 2.6 side)) (p9-turn 3 (translate [0 0.18 0] (p9-kerb-thing (randn 0 4 [v 42]))))))))))
@@ -8390,7 +8390,7 @@
       (at 0.9 1.55 (union (p9-bench) (at 0.1 0 (p9-sitter 623))))
       (at 1.3 1.1 (paint red (slab 0.2 0.46 0.3))) (at 1.18 1.1 (paint p9-lamp (translate [0 0.28 0] (box :size [0.03 0.24 0.22]))))
       (at -1.3 1.2 (p9-bin))
-      (translate [0 0.8 1.05] (union (paint white (cylinder :r 0.1 :from [0 0 -0.03] :to [0 0 0.03])) (paint shade (extrude 0.08 (stroke :width 0.014 [[0 0.07] [0 0] [0.045 0.02]])))))
+      (translate [0 0.8 1.05] (union (paint white (cylinder :r 0.1 :from [0 0 -0.03] :to [0 0 0.03])) (paint shade (extrude 0.08 (stroke :width 0.014 (polyline [[0 0.07] [0 0] [0.045 0.02]]))))))
       (for [[x z a k v] [[-1.25 0.75 0 0 631] [-0.95 0.8 0.3 1 632] [-0.6 0.72 0 3 633] [-0.3 0.95 -0.4 7 634] [0.05 0.75 0 4 635] [0.35 0.9 1.5 6 636] [0.65 0.74 0 0 637] [0.95 0.95 0.5 2 638] [1.2 0.76 0 1 639] [0.1 1.6 2.8 5 640]]]
         (at x z (look-at [(sin a) 0 (- 0 (cos a))] (p9-walker k v))))))))
 (defn p9-railway [] (translate [0 0 -18.75] (union (p9-viaduct) (p9-train) (p9-station))))
@@ -8424,7 +8424,7 @@
 
 ; ---- Block 39, 0: filling station in front, bus station behind ----
 (defn p9-hose []
-  (translate [0.14 0 0] (extrude 0.02 (stroke :width 0.02 (path [0 0.36] (bezier [0.12 0.3] [0.1 0.05] [0.02 0.14]))))))
+  (translate [0.14 0 0] (extrude 0.02 (stroke :width 0.02 (bezier [0 0.36] [0.12 0.3] [0.1 0.05] [0.02 0.14])))))
 (defn p9-pump [m]
   (union
     (paint white (slab 0.24 0.5 0.18))
@@ -8514,7 +8514,7 @@
     (for [way [[0 0 -1] [-1 0 0]]] (look-at way (translate [0 0 -0.45] (union
       (translate [0 2.95 0] (union
         (paint white (cylinder :r 0.34 :from [0 0 -0.04] :to [0 0 0.04]))
-        (paint shade (extrude 0.1 (stroke :width 0.035 [[0 0.24] [0 0] [0.15 -0.08]])))
+        (paint shade (extrude 0.1 (stroke :width 0.035 (polyline [[0 0.24] [0 0] [0.15 -0.08]]))))
         (paint shade (extrude 0.1 (ring 12 (translate [0.29 0] (circle :r 0.018)))))))
       (for [y [0.9 1.7]] (translate [0 y 0] (p9-pane 0.3 0.45 (* 10 y))))))))))
 (defn p9-kiosk [m v goods]
@@ -8567,9 +8567,9 @@
       (paint teal (extrude 0.045 (polygon [[1.48 -0.93] [0.1 -0.93] [1.48 -0.1]])))
       (paint p9-sky (for [i (range 4)] (translate [-1 (- 0.8 (* 0.12 i)) 0] (box :size [(- 0.8 (* 0.14 i)) 0.05 0.05]))))
       ; two blank heads and shoulders
-      (paint red (extrude 0.07 (polygon (path [-0.95 -0.93] (bezier [-0.9 -0.3] [0.05 -0.3] [0.1 -0.93])))))
+      (paint red (extrude 0.07 (fill (bezier [-0.95 -0.93] [-0.9 -0.3] [0.05 -0.3] [0.1 -0.93]))))
       (paint cream (translate [-0.42 -0.1 0] (scale 0.3 (elongate [0 0.4 0] (cylinder :r 1 :from [0 0 -0.16] :to [0 0 0.1])))))
-      (paint white (extrude 0.09 (polygon (path [0.05 -0.93] (bezier [0.1 -0.45] [0.85 -0.45] [0.9 -0.93])))))
+      (paint white (extrude 0.09 (fill (bezier [0.05 -0.93] [0.1 -0.45] [0.85 -0.45] [0.9 -0.93]))))
       (paint p9-skin (translate [0.48 -0.3 0] (cylinder :r 0.25 :from [0 0 -0.06] :to [0 0 0.03])))
       (paint shade (extrude 0.14 (translate [0.48 -0.12] (rectangle :size [0.62 0.08]))))
       (paint shade (extrude 0.14 (translate [0.48 0] (rectangle :size [0.36 0.22]))))))))

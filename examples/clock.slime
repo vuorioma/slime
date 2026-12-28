@@ -9,7 +9,7 @@
 ; A door or a dial: a rectangle under a half circle. It stands on y = 0.
 (defn arched [w h]
   (let [r (/ w 2)]
-    (polygon (path [(- r) 0] (line [(- r) (- h r)]) (arc [r (- h r)] :r r) (line [r 0])))))
+    (fill (join (polyline [[(- r) 0] [(- r) (- h r)]]) (arc [(- r) (- h r)] [r (- h r)] :r r) (polyline [[r (- h r)] [r 0]])))))
 
 (defn hand [turn length width]
   (rotate [0 0 (- turn)]
@@ -41,7 +41,7 @@
 
 (defn plank [w h d y] (translate [0 (+ y (/ h 2)) 0] (offset 0.012 (box :size [(- w 0.024) (- h 0.024) (- d 0.024)]))))
 
-(defn clock [(hour 10.15) (swing 0.06)]
+(defn clock [[hour :default 10.15] [swing :default 0.06]]
   (translate [0 -1.9 0]
     (union
       (paint walnut

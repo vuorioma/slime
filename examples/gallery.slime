@@ -74,9 +74,9 @@
 ; One world-space field. Each object rotates about its own local origin.
 (def rotation 0.55)
 
-(defn gallery [(height 1.1) (ring 0.16)
-              (bore 0.22) (depth 0.3)
-              (wall 0.11) (blend 0.12)]
+(defn gallery [[height :default 1.1] [ring :default 0.16]
+              [bore :default 0.22] [depth :default 0.3]
+              [wall :default 0.11] [blend :default 0.12]]
   (union
     (translate [-2.35 0 0] (lantern rotation height ring))
     (wheel rotation bore depth)

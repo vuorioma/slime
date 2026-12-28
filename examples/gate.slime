@@ -8,8 +8,8 @@
 
 (defn scroll []
   (stroke :width 0.022
-    (path [0.03 0.02] (arc [-0.05 0] :through [0 0.05]) (arc [0.09 0] :through [0.02 -0.07])
-      (arc [-0.12 0.05] :through [0 0.12]) (line [-0.16 -0.22]))))
+    (join (arc [0.03 0.02] [-0.05 0] :through [0 0.05]) (arc [-0.05 0] [0.09 0] :through [0.02 -0.07])
+      (arc [0.09 0] [-0.12 0.05] :through [0 0.12]) (polyline [[-0.12 0.05] [-0.16 -0.22]]))))
 
 (defn leaf []
   (union
@@ -22,7 +22,7 @@
               (cone :r 0.034 :from [x (rise x) 0] :to [x (+ (rise x) 0.14) 0]))))
         (for [x [0.03 1.1]] (box :size 0.045 :from [x -1 0] :to [x (rise x) 0]))
         (for [y [-0.95 -0.45]] (box :size 0.035 :from [0.03 y 0] :to [1.1 y 0]))
-        (extrude 0.04 (stroke :width 0.04 (for [i (range 12)] [(* 0.1 i) (- (rise (* 0.1 i)) 0.12)])))
+        (extrude 0.04 (stroke :width 0.04 (polyline (for [i (range 12)] [(* 0.1 i) (- (rise (* 0.1 i)) 0.12)]))))
         (extrude 0.03
           (for [x [0.3 0.58 0.86]]
             (translate [x -0.68] (scale 0.95 (scroll)))))))
@@ -35,7 +35,7 @@
     (translate [1.4 0.86 0] (offset 0.015 (box :size [0.5 0.08 0.5])))
     (translate [1.4 1.12 0] (sphere :r 0.2))))
 
-(defn gate [(open 0.35)]
+(defn gate [[open :default 0.35]]
   (mirror [1 0 0]
     (union
       (paint stone (post))

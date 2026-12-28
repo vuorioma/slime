@@ -4,7 +4,7 @@
 (def grass (material :color [0.2 0.38 0.12] :roughness 0.95))
 (def dirt (material :color [0.45 0.34 0.22] :roughness 0.95))
 
-(def line (path :tolerance 0.02 [-1.9 0 0.9] (bezier [-0.6 0 1.6] [-0.6 0 -1.1] [0.4 0 -0.6]) (bezier [1.3 0 -0.2] [1.2 0 0.9] [1.9 0 1])))
+(def line (join :tolerance 0.02 (bezier [-1.9 0 0.9] [-0.6 0 1.6] [-0.6 0 -1.1] [0.4 0 -0.6]) (bezier [0.4 0 -0.6] [1.3 0 -0.2] [1.2 0 0.9] [1.9 0 1])))
 
 (defn picket [tall]
   (extrude 0.03 (polygon [[-0.05 0] [0.05 0] [0.05 tall] [0 (+ tall 0.09)] [-0.05 tall]])))
@@ -14,7 +14,7 @@
     (box :size 0.11 :from [0 0 0.06] :to [0 (+ tall 0.1) 0.06])
     (extrude :from [0 (+ tall 0.1) 0.06] :to [0 (+ tall 0.2) 0.06] :taper 0 (rectangle :size 0.15))))
 
-(defn fence [(gap 0.16) (tall 0.7)]
+(defn fence [[gap :default 0.16] [tall :default 0.7]]
   (translate [0 -0.4 0]
     (union
       (paint white

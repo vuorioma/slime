@@ -1,10 +1,10 @@
-//! Paths of lines, arcs and Béziers, cut into points when the file is read,
+//! Curves of lines, arcs and Béziers, cut into points when the file is read,
 //! and where copies stand along one.
 use super::Result;
 
 pub type Point = [f32; 3];
 
-/// One piece of a path. It starts where the piece before it ends.
+/// One piece of a curve. It starts where the piece before it ends.
 pub enum Segment {
     Line(Vec<Vec<f32>>),
     Arc {
@@ -25,17 +25,17 @@ pub enum Bend {
 
 /// The most points that one arc or Bézier becomes.
 const MAX_STEPS: f32 = 1024.0;
-/// How far a line may be off its curve, as a part of the path's size.
+/// How far a line may be off its curve, as a part of the curve's size.
 const TOLERANCE: f32 = 0.0005;
 
 fn map(f: impl Fn(usize) -> f32) -> Point {
     [f(0), f(1), f(2)]
 }
-fn sub(a: Point, b: Point) -> Point {
+pub fn sub(a: Point, b: Point) -> Point {
     map(|i| a[i] - b[i])
 }
 /// a, and b this many times.
-fn add(a: Point, b: Point, times: f32) -> Point {
+pub fn add(a: Point, b: Point, times: f32) -> Point {
     map(|i| a[i] + b[i] * times)
 }
 pub fn dot(a: Point, b: Point) -> f32 {
@@ -47,7 +47,7 @@ pub fn cross(a: Point, b: Point) -> Point {
         a[j] * b[k] - a[k] * b[j]
     })
 }
-fn length(a: Point) -> f32 {
+pub fn length(a: Point) -> f32 {
     a[0].hypot(a[1]).hypot(a[2])
 }
 
@@ -160,8 +160,8 @@ fn bend(a: [f32; 2], b: [f32; 2], way: [f32; 2]) -> f32 {
     }
 }
 
-/// The corners of a 2D path, with its arcs as they are and each Bézier as a
-/// few arcs that go on in each other's direction. The path must have gone
+/// The corners of a 2D curve, with its arcs as they are and each Bézier as a
+/// few arcs that go on in each other's direction. The curve must have gone
 /// through `flatten`, which finds what is wrong with it.
 pub fn knots(
     start: &[f32],
@@ -315,7 +315,31 @@ fn arcs(controls: &[[f32; 2]], t: [f32; 2], tolerance: f32, halves: u32, out: &m
     arcs(controls, [half, t[1]], tolerance, halves + 1, out);
 }
 
-/// The points of a path from `start`, all of its dimension. `tolerance` is
+/// How far lines and arcs may be off a curve that has no tolerance of its own.
+/// The curve must have gone through `flatten`.
+pub fn fine(start: &[f32], segments: &[std::rc::Rc<Segment>]) -> f32 {
+    let mut named = vec![start];
+    for segment in segments {
+        match &**segment {
+            Segment::Line(points) | Segment::Bezier(points) => {
+                named.extend(points.iter().map(Vec::as_slice))
+            }
+            Segment::Arc { end, bend } => {
+                named.push(end);
+                if let Bend::Through(middle) = bend {
+                    named.push(middle);
+                }
+            }
+        }
+    }
+    let side = |i: usize| {
+        let all = named.iter().map(|p| p.get(i).copied().unwrap_or(0.0));
+        all.clone().fold(f32::MIN, f32::max) - all.fold(f32::MAX, f32::min)
+    };
+    TOLERANCE * length(map(side))
+}
+
+/// The points of a curve from `start`, all of its dimension. `tolerance` is
 /// how far they may be off the curves.
 pub fn flatten(
     start: &[f32],
@@ -326,14 +350,14 @@ pub fn flatten(
     let point = |v: &[f32]| -> Result<Point> {
         if v.len() != dim {
             return Err(format!(
-                "the path starts at a point of {dim} numbers, and a later point has {}",
+                "the curve starts at a point of {dim} numbers, and a later point has {}",
                 v.len()
             ));
         }
         Ok(map(|i| v.get(i).copied().unwrap_or(0.0)))
     };
     let start = point(start)?;
-    // Every point that the file names, for the size of the path.
+    // Every point that the file names, for the size of the curve.
     let mut named = vec![start];
     for segment in segments {
         let (points, through) = match &**segment {
@@ -385,7 +409,7 @@ pub fn flatten(
 fn steps(count: f32) -> Result<usize> {
     if count.is_nan() || count > MAX_STEPS {
         return Err(format!(
-            "a curve would become more than {MAX_STEPS} points. Give the path a larger :tolerance"
+            "a curve would become more than {MAX_STEPS} points. Give it a larger :tolerance"
         ));
     }
     Ok(count.ceil().max(1.0) as usize)
@@ -393,22 +417,22 @@ fn steps(count: f32) -> Result<usize> {
 
 /// An arc by its centre, the way from there to its start, the direction it
 /// sets out in, as long as the radius, and how far it turns.
-struct Circle {
+pub struct Circle {
     centre: Point,
-    out: Point,
-    onward: Point,
-    angle: f32,
+    pub out: Point,
+    pub onward: Point,
+    pub angle: f32,
 }
 
 impl Circle {
-    fn at(&self, angle: f32) -> Point {
+    pub fn at(&self, angle: f32) -> Point {
         let (sin, cos) = angle.sin_cos();
         add(add(self.centre, self.out, cos), self.onward, sin)
     }
 }
 
 /// The circle of an arc, or None for one that is a line.
-fn circle(
+pub fn circle(
     from: Point,
     to: Point,
     bend: &Bend,
@@ -513,6 +537,62 @@ fn bezier(controls: &[Point], tolerance: f32, out: &mut Vec<Point>) -> Result<()
     Ok(())
 }
 
+/// The control points of the Béziers that make a smooth curve through points,
+/// each without its start. Points on a circle give that circle, very nearly.
+/// A curve that ends where it starts is smooth there too.
+pub fn through(points: &[Vec<f32>]) -> Result<Vec<Vec<Vec<f32>>>> {
+    let mix = |a: &[f32], x: f32, b: &[f32], y: f32| -> Vec<f32> {
+        a.iter().zip(b).map(|(a, b)| a * x + b * y).collect()
+    };
+    let along = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f32>();
+    // From each point to the next: how far, and the direction.
+    let mut chords: Vec<(f32, Vec<f32>)> = Vec::new();
+    for ends in points.windows(2) {
+        let chord = mix(&ends[1], 1.0, &ends[0], -1.0);
+        let size = along(&chord, &chord).sqrt();
+        chords.push((size, chord.iter().map(|x| x / size).collect()));
+    }
+    // Where two chords meet, the direction of the circle through their ends.
+    let between = |a: &(f32, Vec<f32>), b: &(f32, Vec<f32>)| {
+        let way = mix(&a.1, b.0 / (a.0 + b.0), &b.1, a.0 / (a.0 + b.0));
+        let size = along(&way, &way).sqrt();
+        if size < 1e-4 {
+            // It turns straight back, so there is no such circle.
+            return b.1.clone();
+        }
+        way.iter().map(|x| x / size).collect()
+    };
+    let (Some(first), Some(last)) = (chords.first(), chords.last()) else {
+        return Err("path needs at least two different points".into());
+    };
+    let mut ways: Vec<Vec<f32>> = chords.windows(2).map(|p| between(&p[0], &p[1])).collect();
+    let (start, end) = if points.len() > 3 && points.first() == points.last() {
+        let way = between(last, first);
+        (way.clone(), way)
+    } else {
+        // The same circle goes on to the end, as steep to the chord there.
+        let on = |chord: &[f32], inner: Option<&Vec<f32>>| match inner {
+            Some(inner) => mix(chord, 2.0 * along(chord, inner), inner, -1.0),
+            None => chord.to_vec(),
+        };
+        (on(&first.1, ways.first()), on(&last.1, ways.last()))
+    };
+    ways.insert(0, start);
+    ways.push(end);
+    let controls = chords.iter().enumerate().map(|(i, (size, chord))| {
+        // How far a Bézier reaches out for an arc that sets out at this angle
+        // to its chord. Past a right angle it would only make a loop.
+        let reach = |way: &[f32]| size / (1.5 * (1.0 + along(way, chord).max(0.0)));
+        let (a, b) = (&ways[i], &ways[i + 1]);
+        vec![
+            mix(&points[i], 1.0, a, reach(a)),
+            mix(&points[i + 1], 1.0, b, -reach(b)),
+            points[i + 1].clone(),
+        ]
+    });
+    Ok(controls.collect())
+}
+
 /// How many copies stand along a path.
 pub enum Many {
     Count(usize),
@@ -587,28 +667,42 @@ pub fn places(points: &[Point], many: Many) -> Result<Vec<(Point, Point)>> {
     Ok(out)
 }
 
-/// How fast the distance to a tapered sweep grows at most, where 1 is right.
-/// `gained` is how much wider the profile gets for each unit of the path and
-/// `extent` its reach. The inside of a bend is shorter than the path, so the
+/// How wide the profile of a sweep is at each point of its path, from 1 at the
+/// start evenly to `end`.
+pub fn widths(points: &[Point], end: f32) -> Vec<f32> {
+    let mut walked = vec![0.0f32];
+    for ends in points.windows(2) {
+        walked.push(walked.last().unwrap() + length(sub(ends[1], ends[0])));
+    }
+    let total = walked[walked.len() - 1];
+    let at = |far: &f32| 1.0 + (end - 1.0) * far / total;
+    walked.iter().map(at).collect()
+}
+
+/// How fast the distance to a tapered sweep grows at most, where 1 is right:
+/// as it is, and once each piece is corrected for its own slope.
+/// `widths` says how wide the profile is at each point and `extent` is its
+/// reach where that is 1. The inside of a bend is shorter than the path, so the
 /// width changes faster there.
-pub fn slant(points: &[Point], gained: f32, extent: f32) -> f32 {
+pub fn slant(points: &[Point], widths: &[f32], extent: f32) -> [f32; 2] {
     let ways: Vec<Point> = points.windows(2).map(|p| sub(p[1], p[0])).collect();
     // How far the mitre between two pieces leans, as a tangent.
     let lean = |a: Point, b: Point| {
         let cosine = dot(a, b) / (length(a) * length(b));
         ((1.0 - cosine).max(0.0) / (1.0 + cosine).max(1e-4)).sqrt()
     };
-    let (mut walked, mut most) = (0.0, 1.0f32);
+    let mut most = [1.0f32; 2];
     for (i, way) in ways.iter().enumerate() {
         let size = length(*way);
         let before = if i > 0 { lean(ways[i - 1], *way) } else { 0.0 };
         let after = ways.get(i + 1).map_or(0.0, |next| lean(*way, *next));
-        let wide = extent * (1.0 + gained * walked).max(1.0 + gained * (walked + size));
+        let wide = extent * widths[i].max(widths[i + 1]);
         // A bend tighter than the profile is wide has no inside to speak of.
         let inside = (size - wide * (before + after)).max(0.25 * size);
-        let steep = extent * gained.abs() * size / inside;
-        most = most.max(steep.hypot(1.0 + steep * before.max(after)));
-        walked += size;
+        let steep = extent * (widths[i + 1] - widths[i]).abs() / inside;
+        let grows = steep.hypot(1.0 + steep * before.max(after));
+        let straight = (extent * (widths[i + 1] - widths[i]) / size).hypot(1.0);
+        most = [most[0].max(grows), most[1].max(grows / straight)];
     }
     most
 }

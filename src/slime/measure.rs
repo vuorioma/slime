@@ -265,8 +265,14 @@ fn swept(p: Point, path: &[Instruction], closed: bool) -> ([f32; 2], f32) {
 }
 
 /// Where the sample is across the path of a TAPERED, how far beyond its ends,
-/// and how wide the profile is there.
-fn swept_taper(p: Point, path: &[Instruction], gained: f32, extent: f32) -> ([f32; 2], f32, f32) {
+/// how wide the profile is there, and how much nearer the wall is than it is
+/// straight across. See taper.wgsl.
+fn swept_taper(
+    p: Point,
+    path: &[Instruction],
+    end_wide: f32,
+    extent: f32,
+) -> ([f32; 2], f32, [f32; 2]) {
     let last = path.len() / 2 - 1;
     let point = |i: usize| data(&path[2 * i]);
     let way = |i: usize| {
@@ -274,9 +280,14 @@ fn swept_taper(p: Point, path: &[Instruction], gained: f32, extent: f32) -> ([f3
         let size = length(way);
         (way.map(|x| x / size), size)
     };
-    let (mut closest, mut walked) = (1e30f32, 0.0);
-    let slant = 1.0 / (gained * extent).hypot(1.0);
-    let mut out = ([0.0; 2], 0.0, 1.0);
+    // The width where a piece starts is the length of its side.
+    let width = |i: usize| match path.get(2 * i + 1) {
+        Some(side) => length(data(side)),
+        None => end_wide,
+    };
+    let mut closest = 1e30f32;
+    let (mut others, mut depth) = (1e30f32, 0.0f32);
+    let mut out = ([0.0; 2], 0.0, [1.0, 1.0]);
     let mut before = way(0).0;
     let (mut here, mut size) = way(0);
     for i in 0..=last {
@@ -287,34 +298,64 @@ fn swept_taper(p: Point, path: &[Instruction], gained: f32, extent: f32) -> ([f3
         let lean = [dot(here, low), dot(here, high)];
         let within = [dot(offset, low) / lean[0], dot(left, high) / lean[1]];
         let part = within.map(|x| x.max(0.0));
-        let wide = 1.0 + gained * (walked + size * part[0] / (part[0] + part[1]).max(1e-3 * size));
+        let (first, gained) = (width(i), width(i + 1) - width(i));
+        let mut wide = first + gained * part[0] / (part[0] + part[1]).max(1e-3 * size);
         let out_of = [0, 1].map(|k| -within[k] * (0.5 * lean[k]).sqrt());
-        let beyond = out_of[0].max(out_of[1]);
+        let mut end = out_of[0].max(out_of[1]);
+        let rise = gained / size * extent;
+        let on = wide + rise / extent * (within[0].min(0.0) - within[1].min(0.0));
         let line = length(along(offset, here, -dot(offset, here)));
-        let away = corner(beyond, (line - extent * wide) * slant);
-        if away < closest {
-            closest = away;
-            let mut end = -1e10f32;
+        let outside = line - extent * on;
+        let mut slope = 1.0 / rise.hypot(1.0);
+        let mut away = outside * slope;
+        let farther = away * slope * rise;
+        let left = [within[0] + farther, within[1] - farther];
+        let on_wall = left[0].min(left[1]) >= 0.0;
+        let inside = end <= 0.0 && outside <= 0.0;
+        let mut tip = false;
+        if inside {
+            end = -1e10;
             if i == 0 {
                 end = out_of[0];
             }
             if i == last {
                 end = end.max(out_of[1]);
             }
-            if beyond > 0.0 {
-                end = beyond;
+        } else {
+            if on_wall {
+                others = others.min(away.abs());
             }
-            let side = data(&path[2 * i + 1]);
+            if outside > 0.0 && on_wall {
+                (wide, end) = (on, -1e10);
+                tip = on < 1e-3;
+                if tip {
+                    (wide, end) = (1e-3, away);
+                }
+            } else {
+                let ends = if outside > 0.0 { left } else { within };
+                let k = (ends[0] >= ends[1]) as usize;
+                (wide, end, slope) = (width(i + k), out_of[k].abs(), 1.0);
+                away = corner(end, line - extent * wide);
+                others = others.min(end.hypot(line - extent * wide));
+            }
+        }
+        if away < closest {
+            closest = away;
+            depth = if inside { -outside } else { 0.0 };
+            let side = data(&path[2 * i + 1]).map(|x| x / first);
             let up = [
                 here[1] * side[2] - here[2] * side[1],
                 here[2] * side[0] - here[0] * side[2],
                 here[0] * side[1] - here[1] * side[0],
             ];
-            out = ([dot(offset, side), dot(offset, up)], end, wide);
+            let across = [dot(offset, side), dot(offset, up)];
+            out = (if tip { [0.0; 2] } else { across }, end, [wide, slope]);
         }
-        walked += size;
         before = here;
         (here, size) = (next, next_size);
+    }
+    if depth > 0.0 {
+        out.2[1] = out.2[1].min(others / depth);
     }
     out
 }
@@ -476,6 +517,7 @@ impl Measure {
         let mut distances = [0.0f32; STACK_SIZE];
         distances[0] = LIMIT;
         let (mut sp, mut sd, mut pc) = (0, 1, 0);
+        let mut slope = 1.0;
         let mut steep = [[LIMIT, 1.0]; LEVELS];
         while pc < self.ops.len() {
             let op = &self.ops[pc];
@@ -527,6 +569,7 @@ impl Measure {
                 SPHERE => push(length([q[0], q[1] - q[1].clamp(-a[1], a[1]), q[2]]) - a[0]),
                 CYLINDER => push(corner(q[0].hypot(q[2]) - a[0], q[1].abs() - a[1])),
                 CONE => push(cone(q, a)),
+                WIRE => push(wire::distance(q, own)),
                 TORUS => push((q[0].hypot(q[2]) - a[0]).hypot(q[1]) - a[1]),
                 CIRCLE => push(q[0].hypot(q[1]) - a[0]),
                 RECTANGLE => push(corner(q[0].abs() - a[0], q[1].abs() - a[1])),
@@ -545,8 +588,9 @@ impl Measure {
                     p = [x, y, 0.0];
                 }
                 TAPERED => {
-                    let ([x, y], beyond, wide) = swept_taper(p, own, a[1], a[2]);
+                    let ([x, y], beyond, [wide, nearer]) = swept_taper(p, own, a[1], a[2]);
                     push(beyond);
+                    slope = nearer;
                     p = [x / wide, y / wide, wide];
                 }
                 EXTRUDE => {
@@ -556,7 +600,7 @@ impl Measure {
                         let half = (p[2].abs() - beyond).max(0.0);
                         distances[sd] *= (a[2] + a[1] * p[2].clamp(-half, half)) * a[0];
                     } else if a[2] < 0.0 {
-                        distances[sd] *= p[2] * a[0];
+                        distances[sd] *= p[2] * a[0].max(a[1] * slope);
                     }
                     distances[sd - 1] = corner(beyond, distances[sd]);
                 }
@@ -566,6 +610,10 @@ impl Measure {
                     let (x, y) = (a[1] * distances[sd - 1], a[2] * distances[sd]);
                     let h = (a[0] - (x - y).abs()).max(0.0);
                     distances[sd - 1] = a[1] * (x.min(y) - 0.25 * h * (h / a[0]));
+                }
+                MORPH => {
+                    sd -= 1;
+                    distances[sd - 1] += (distances[sd] - distances[sd - 1]) * a[0];
                 }
                 OFFSET => {
                     let d = distances[sd - 1];
