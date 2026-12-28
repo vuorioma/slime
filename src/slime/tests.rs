@@ -1569,7 +1569,7 @@ fn booleans_are_values_of_their_own() {
         ("(= 1 (* 1 (< 1 2)))", "got true"),
         ("(let [true 1] true)", "true is a value"),
     ] {
-        let error = body(&format!("(if {wrong} (box))")).err().expect(wrong);
+        let error = body(&format!("(if {wrong} (box))")).expect_err(wrong);
         assert!(error.contains(why), "{wrong}: {error}");
     }
     // As a parameter: by default, by name, and remembered apart from numbers.
@@ -1981,7 +1981,7 @@ fn outlines_keep_the_arcs_of_a_curve() {
         &[
             [-1., 0., 0.],
             [-1., 3., 0.],
-            [0., 4.7320508, sixth],
+            [0., 4.732_051, sixth],
             [1., 0., 0.],
         ],
     );
@@ -2379,7 +2379,7 @@ fn a_curve_is_not_a_list() {
         format!("(count {arc})"),
         format!("(nth {arc} 0)"),
         format!("(for [p {arc}] p)"),
-        format!("(let [[a b] (join (polyline [[0 0] [1 0]]))] a)"),
+        "(let [[a b] (join (polyline [[0 0] [1 0]]))] a)".to_string(),
         format!("(reach [1 1] 1 {arc})"),
         format!("(interpolate {arc} 1)"),
         format!("(rotate 1 {arc})"),
@@ -2475,7 +2475,7 @@ fn new_operations_have_boxes_and_errors() {
         ),
         (
             "(extrude 2 (rotate 1 (stroke :width 0.2 (arc [-1 0] [1 0] :r 1))))",
-            [-1.1, -0.9414710, -1.],
+            [-1.1, -0.941_471, -1.],
             [0.6403023, 1.1, 1.],
         ),
         // It narrows toward where it goes, whichever way that is.
@@ -2492,8 +2492,8 @@ fn new_operations_have_boxes_and_errors() {
         // So does a sweep, and copies along the same path with it.
         (
             "(sweep :taper 0.5 (polyline [[0 0 0] [0 0 8]]) (rectangle :size 2))",
-            [-1.4142135; 3],
-            [1.4142135, 1.4142135, 8.7071068],
+            [-std::f32::consts::SQRT_2; 3],
+            [std::f32::consts::SQRT_2, std::f32::consts::SQRT_2, 8.707_107],
         ),
         (
             "(populate :count 3 :taper 0.5 :radius 1 (box :size 1) (polyline [[0 0 0] [0 0 8]]))",

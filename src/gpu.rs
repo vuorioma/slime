@@ -2127,6 +2127,7 @@ impl Studio {
 /// front and right on top, back and left below. With `meshed` the image
 /// shows the mesh of that resolution instead of the traced surface, and
 /// the edges of its triangles if the flag is set.
+#[allow(clippy::too_many_arguments)]
 pub fn render(
     studio: &mut Studio,
     program: &Program,

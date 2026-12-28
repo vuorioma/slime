@@ -2,6 +2,10 @@
 name = "slime"
 version = "0.1.0"
 edition = "2021"
+description = "A 3D modeling language built for LLM agents, based on signed distance fields and interpreted on the GPU"
+license = "MIT"
+repository = "https://github.com/vuorioma/slime"
+readme = "README.md"
 publish = false
 
 [dependencies]

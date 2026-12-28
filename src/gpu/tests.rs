@@ -295,7 +295,7 @@ fn texture_coordinates_follow_the_primitives() {
         // The wall of a capsule goes on in v where a sphere would stand still.
         ("(capsule :r 0.5 :h 3)", [0.0, 0.7, -0.5], [0.0, 0.7]),
         ("(capsule :r 0.5 :h 3)", [0.5, -0.4, 0.0], [quarter * 0.5, -0.4]),
-        ("(capsule :r 0.5 :h 3)", [0.0, 1.35355339, -0.35355339], [0.0, 1.0 + quarter * 0.25]),
+        ("(capsule :r 0.5 :h 3)", [0.0, 1.353_553_4, -0.353_553_4], [0.0, 1.0 + quarter * 0.25]),
         // And a sphere after one is a plain sphere.
         (
             "(union (capsule :r 0.5 :h 3) (translate [3 0 0] (sphere :r 1)))",

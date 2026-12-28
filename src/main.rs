@@ -927,7 +927,7 @@ fn size_from(given: &str) -> Result<[u32; 2], String> {
     let side = |n: &str| {
         n.parse()
             .ok()
-            .filter(|n: &u32| (16..=8192).contains(n) && n % 2 == 0)
+            .filter(|n: &u32| (16..=8192).contains(n) && n.is_multiple_of(2))
     };
     given
         .split_once('x')
