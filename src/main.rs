@@ -50,7 +50,7 @@ struct App {
     /// How deeply nested a box the Box view shows. None: as deep as there are
     /// few enough to see through.
     box_depth: Option<u32>,
-    /// How the SDF views shade the model.
+    /// How the traced views shade the model.
     look: gpu::Look,
     /// Which sky picture was last looked for beside the file, and its
     /// modification time, if it was there.
@@ -92,6 +92,9 @@ struct App {
     /// How much of the sharp picture is there, in percent, while it is
     /// traced tile by tile.
     refined: Option<u32>,
+    /// How many samples a pixel has in the Render view, and how many it gets.
+    sampled: Option<u32>,
+    samples: u32,
     /// The file's modification time when it was last loaded or tried.
     modified: Option<SystemTime>,
     last_poll: Instant,
@@ -307,11 +310,6 @@ impl App {
         match loaded.and_then(|program| gpu.fits(&program).map(|()| program)) {
             Ok(program) => {
                 gpu.replace_program(&program);
-                // A ceiling that nobody has moved goes with the model.
-                let ceiling = |program| gpu::Look::for_window(program).ceiling;
-                if self.look.ceiling == ceiling(&self.program) {
-                    self.look.ceiling = ceiling(&program);
-                }
                 self.program = program;
                 self.message = None;
                 self.mesh_stale = true;
@@ -470,35 +468,46 @@ impl App {
                 if !self.view.traced() {
                     return;
                 }
-                let usual = gpu::Look::for_window(&self.program);
+                let usual = gpu::Look::for_window();
                 let look = &mut self.look;
                 ui.checkbox(&mut look.sky, "sky behind (Space)");
-                ui.checkbox(&mut look.contact_shadows, "contact shadows")
-                    .on_hover_text("Darker where something near keeps the light away");
-                ui.add_enabled_ui(look.contact_shadows, |ui| {
-                    ui.horizontal(|ui| {
-                        let slider = egui::Slider::new(&mut look.darkness, 0.0..=gpu::Look::MOST);
-                        ui.add(slider.text("darkness"));
-                        if ui.small_button("reset").clicked() {
-                            look.darkness = usual.darkness;
-                        }
+                let render = self.view == gpu::View::Render;
+                if render {
+                    let samples = egui::Slider::new(&mut self.samples, 1..=4096).logarithmic(true);
+                    ui.add(samples.text("samples"))
+                        .on_hover_text("How many random paths of light each pixel gets. More of them leave less noise");
+                    if !self.program.cards.is_empty() {
+                        ui.weak("Render leaves the cards out");
+                    }
+                    if self.renderer.as_ref().is_some_and(|gpu| !gpu.renders()) {
+                        ui.weak("The window is too large for Render on this GPU");
+                    }
+                } else {
+                    ui.checkbox(&mut look.contact_shadows, "contact shadows")
+                        .on_hover_text("Darker where something near keeps the light away");
+                    ui.add_enabled_ui(look.contact_shadows, |ui| {
+                        ui.horizontal(|ui| {
+                            let slider = egui::Slider::new(&mut look.darkness, 0.0..=gpu::Look::MOST);
+                            ui.add(slider.text("darkness"));
+                            if ui.small_button("reset").clicked() {
+                                look.darkness = usual.darkness;
+                            }
+                        });
                     });
-                });
-                ui.checkbox(&mut look.reflections, "reflections")
-                    .on_hover_text("Smooth surfaces whose material has :reflections 1 reflect the model");
-                ui.checkbox(&mut look.light, "light with shadows")
+                }
+                ui.checkbox(&mut look.light, "own light")
                     .on_hover_text("One light from a direction of its own, in place of the sun");
-                // Above the top of the model there is no ceiling to leave out.
-                let [bottom, top] = self.program.span.map(|corner| corner[1].clamp(-1e4, 1e4));
-                let mut ceiling = look.ceiling.min(top);
                 ui.add_enabled_ui(look.light, |ui| {
                     for (name, value, range, unit, reset, does) in [
                         ("strength", &mut look.strength, 0.0..=gpu::Look::MOST, "", usual.strength, "A sky picture of your own gets darker by as much"),
                         ("light azimuth", &mut look.azimuth, gpu::Look::AZIMUTHS, "°", usual.azimuth, "The side that the light comes from: 0 is +Z, and 90 is +X"),
                         ("light altitude", &mut look.altitude, gpu::Look::ALTITUDES, "°", usual.altitude, "How high the light stands above the horizon. At 90 it shines straight down"),
                         ("size", &mut look.size, gpu::Look::SIZES, "°", usual.size, "How wide the light is. 0 makes hard shadows"),
-                        ("ceiling", &mut ceiling, bottom..=top, "", usual.ceiling.min(top), "Nothing above this height casts a shadow. Set it just below the ceiling of a room"),
                     ] {
+                        // Without shadows its size does not show.
+                        if name == "size" && !render {
+                            continue;
+                        }
                         ui.horizontal(|ui| {
                             ui.add(egui::Slider::new(value, range).suffix(unit).text(name))
                                 .on_hover_text(does);
@@ -508,7 +517,6 @@ impl App {
                         });
                     }
                 });
-                look.ceiling = if ceiling < top { ceiling } else { f32::INFINITY };
                 ui.separator();
                 for (name, value, reset, does) in [
                     (
@@ -524,6 +532,9 @@ impl App {
                         "A warm sun and cool shadows",
                     ),
                 ] {
+                    if name == "warm and cool" && render {
+                        continue;
+                    }
                     ui.horizontal(|ui| {
                         ui.add(egui::Slider::new(value, 0.0..=gpu::Look::MOST).text(name))
                             .on_hover_text(does);
@@ -582,6 +593,8 @@ impl App {
                         text = format!("refining {percent}%, {text}");
                     } else if self.divisor > 1 {
                         text = format!("1/{} resolution, {text}", self.divisor);
+                    } else if let Some(sampled) = self.sampled {
+                        text = format!("{sampled} of {} samples, {text}", self.samples);
                     }
                 }
                 for (what, now) in [("exporting", exporting), ("meshing", meshing)] {
@@ -786,13 +799,13 @@ impl ApplicationHandler<PathBuf> for App {
                     PhysicalKey::Code(KeyCode::Escape) => events.exit(),
                     PhysicalKey::Code(KeyCode::KeyB) => {
                         self.view = match self.view {
-                            gpu::View::Boxes => gpu::View::Sdf,
+                            gpu::View::Boxes => gpu::View::Fast,
                             _ => gpu::View::Boxes,
                         }
                     }
                     PhysicalKey::Code(KeyCode::KeyM) => {
                         self.view = match self.view {
-                            gpu::View::Mesh => gpu::View::Sdf,
+                            gpu::View::Mesh => gpu::View::Fast,
                             _ => gpu::View::Mesh,
                         }
                     }
@@ -841,6 +854,12 @@ impl ApplicationHandler<PathBuf> for App {
                         Err(e) => self.message = Some(e),
                     }
                 }
+                // The same goes for the lamps and the glass.
+                if self.view == gpu::View::Render && !self.unapplied {
+                    if let Err(e) = self.program.light() {
+                        self.message = Some(e);
+                    }
+                }
                 // Mesh when the mesh is looked at, not before. That goes on
                 // in the background, and `collect` gets what it came to.
                 if self.mesh_stale && self.view.meshed() {
@@ -866,7 +885,14 @@ impl ApplicationHandler<PathBuf> for App {
                 }
                 let shapes = ctx.tessellate(output.shapes, output.pixels_per_point);
                 let depth = self.box_depth.unwrap_or(self.program.clear_depth());
-                gpu.update(&self.program, self.view, &self.camera, self.look, depth);
+                gpu.update(
+                    &self.program,
+                    self.view,
+                    &self.camera,
+                    self.look,
+                    depth,
+                    self.samples,
+                );
                 let drawn = gpu.draw(
                     self.view,
                     &shapes,
@@ -875,6 +901,7 @@ impl ApplicationHandler<PathBuf> for App {
                 );
                 self.divisor = gpu.divisor();
                 self.refined = gpu.refined();
+                self.sampled = gpu.sampled();
                 match drawn {
                     // A frame that only showed the stored picture has no time.
                     Ok(time) => self.frame_time = time.unwrap_or(self.frame_time),
@@ -1094,8 +1121,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             box_depth = Some(depth.map_err(|_| "--box-depth needs a whole number")?);
         } else if arg == "--sky" {
             look.sky = true;
-        } else if arg == "--reflections" {
-            look.reflections = true;
         } else if arg == "--uv" {
             overlay = gpu::Overlay::Uv;
         } else if arg == "--keep-images" {
@@ -1169,7 +1194,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ("--light-azimuth", &mut look.azimuth, gpu::Look::AZIMUTHS),
             ("--light-altitude", &mut look.altitude, gpu::Look::ALTITUDES),
             ("--light-size", &mut look.size, gpu::Look::SIZES),
-            ("--ceiling", &mut look.ceiling, -1e6..=1e6),
         ]
         .into_iter()
         .find(|(option, ..)| arg == *option)
@@ -1185,7 +1209,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             look.light |= option.starts_with("--light");
         } else if arg == "--help" || arg == "-h" {
             println!(
-                "slime [--dump] [--boxes [names]] [--render out.png [--frames list.txt] [--size WxH] [--samples n] [--bounds [--box-depth n]] [--uv] [--sky] [--contact-shadows x] [--light x] [--light-azimuth x] [--light-altitude x] [--light-size x] [--ceiling y] [--reflections] [--sky-light x] [--warm-cool x] [--mesh] [--wireframe] [--camera-position x,y,z]\n      \
+                "slime [--dump] [--boxes [names]] [--render out.png [--frames list.txt] [--size WxH] [--samples n] [--bounds [--box-depth n]] [--uv] [--sky] [--contact-shadows x] [--light x] [--light-azimuth x] [--light-altitude x] [--light-size x] [--sky-light x] [--warm-cool x] [--mesh] [--wireframe] [--camera-position x,y,z]\n      \
                  [--camera-target x,y,z]] [--export out.glb] [--resolution n] [--bake-resolution n] [--keep-images] [--shape name] [--set name=value]... [--no-cull]\n      \
                  [file.slime]\n\
                  slime --benchmark [--save-baseline]\n  \
@@ -1204,11 +1228,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                  --uv      Draw a checkerboard of the texture coordinates in the rendered views, instead of the materials.\n  \
                  --sky     Show the sky behind the model in the rendered views, instead of black.\n  \
                  --contact-shadows  Darken the rendered views where something near keeps the light away: 1 is normal, and 3 the most.\n  \
-                 --light   Light the rendered views from one direction, with shadows, in place of the sun. 1 is normal, and 3 the most.\n  \
+                 --light   Light the rendered views from one direction, in place of the sun. It casts shadows with --samples. 1 is normal, and 3 the most.\n  \
                  --light-azimuth, --light-altitude, --light-size  Where that light stands, in degrees around the Y axis and above the\n            \
                  horizon, and how wide it is. -144, 48 and 5 unless given. Size 0 makes hard shadows. Each turns the light on.\n  \
-                 --ceiling  Nothing above this height casts a shadow, so that light gets into a room.\n  \
-                 --reflections  Smooth surfaces whose material has :reflections 1 reflect the model.\n  \
                  --sky-light, --warm-cool  How the surface is shaded, each from 0, the plain look, to 3:\n            \
                  light from the sky, and a warm sun with cool shadows.\n  \
                  --mesh    Render the mesh of the model, at --resolution, instead of tracing its surface.\n  \
@@ -1393,7 +1415,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     let events = EventLoop::<PathBuf>::with_user_event().build()?;
-    let usual = gpu::Look::for_window(&program);
+    let usual = gpu::Look::for_window();
     let mut app = App {
         dropped: events.create_proxy(),
         program,
@@ -1406,7 +1428,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         frame_time: Duration::ZERO,
         divisor: 1,
         refined: None,
-        view: gpu::View::Sdf,
+        sampled: None,
+        samples: 256,
+        view: gpu::View::Fast,
         box_depth: None,
         look: if look == gpu::Look::default() {
             usual

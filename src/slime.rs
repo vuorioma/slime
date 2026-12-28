@@ -69,8 +69,6 @@ pub struct Material {
     /// Whether the image is laid through the world along the three axes,
     /// instead of by the texture coordinates of the shape.
     pub triplanar: bool,
-    /// Whether it reflects the model where it is smooth, when reflections are on.
-    pub reflections: bool,
     /// The light that the surface gives off by itself: red, green and blue
     /// from 0. More than 1 is brighter than a screen shows.
     pub emission: [f32; 3],
@@ -97,7 +95,6 @@ impl Default for Material {
             scale: 1.0,
             offset: [0.0; 2],
             triplanar: false,
-            reflections: false,
             emission: [0.0; 3],
             transmission: 0.0,
         }
@@ -147,6 +144,8 @@ pub struct Program {
     /// The model parted into what is opaque and what is clear, also for the render
     /// mode and by `light`. None without glass.
     pub glass: Option<Glass>,
+    /// Whether `light` has looked for both.
+    lit: bool,
     /// The numeric inputs of the entry function. Their values are written into the
     /// records, so call `refresh` after changing one.
     pub params: Vec<Parameter>,
@@ -257,7 +256,17 @@ impl Program {
     }
 
     /// Finds the lamps and the glass that the render mode needs, if there are any.
+    /// Once is enough for a program.
     pub fn light(&mut self) -> Result<()> {
+        if self.lit {
+            return Ok(());
+        }
+        let found = self.find_light();
+        self.lit = true;
+        found
+    }
+
+    fn find_light(&mut self) -> Result<()> {
         if self.materials.iter().any(|m| m.emission != [0.0; 3]) {
             let shape = self.shape()?;
             self.lamps = lamps::find(&shape, &self.materials);
@@ -689,6 +698,7 @@ fn build(memory: &mut Memory, entry: &str, chosen: &[Parameter]) -> Result<Progr
         outlines: Vec::new(),
         lamps: Vec::new(),
         glass: None,
+        lit: false,
         params,
         span,
         materials,

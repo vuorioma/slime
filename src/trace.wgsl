@@ -27,8 +27,8 @@ struct Frame {
     // Toward the light that falls directly: the sun, or the one that is set.
     // w: how strong it is.
     light: vec4f,
-    // How wide that light is, the tangent of half its angle, 1 if it casts
-    // shadows, the height above which nothing does, and 1 to trace reflections.
+    // For the render mode: how wide the light that is set is, the tangent of half
+    // its angle, and 1 if there is one.
     rays: vec4f,
 }
 @group(0) @binding(1) var<uniform> frame: Frame;
@@ -44,9 +44,8 @@ struct Material {
     // much light goes through it.
     emission: vec4f,
     // For a material with an ORM map, the point of that image that it starts
-    // at, and its layer; without one the layer is -1. In w is 1 if the surface
-    // reflects the model. What material_at gives back has how open the map says
-    // the surface is instead, in x.
+    // at, and its layer; without one the layer is -1. What material_at gives back
+    // has how open the map says the surface is instead, in x.
     map: vec4f,
 }
 // Every material of the model. Paint names one by its place in this list.
@@ -612,7 +611,6 @@ fn material_at(surface: Surface, p: vec3f, normal: vec3f) -> Material {
     var finish = vec4f(0.0);
     var emission = vec4f(0.0);
     var open = 0.0;
-    var reflects = 0.0;
     for (var i = 0u; i < 4u; i++) {
         if weights[i] <= 0.0 { continue; }
         let material = materials[u32(ids[i])];
@@ -636,11 +634,10 @@ fn material_at(surface: Surface, p: vec3f, normal: vec3f) -> Material {
         } // orm
         finish += weights[i] * made;
         open += weights[i] * left;
-        reflects += weights[i] * material.map.w;
         emission += weights[i] * material.emission;
     }
     let all = max(painted_share(surface.paint), 0.000001);
-    return Material(colour / all, finish / all, emission / all, vec4f(open / all, 0.0, 0.0, reflects / all));
+    return Material(colour / all, finish / all, emission / all, vec4f(open / all, 0.0, 0.0, 0.0));
 }
 
 // How much of the sky's reflection a surface shows: a factor for its colour
@@ -729,89 +726,6 @@ fn openness_at(p: vec3f, normal: vec3f) -> f32 {
     return pow(open, frame.look.z);
 }
 
-// How far a ray from here goes until it leaves the box of the model.
-fn way_out(p: vec3f, way: vec3f) -> f32 {
-    if frame.centre.w <= 0.0 { return 4000.0; }
-    let origin = unrotate(p, frame.angles.xyz) - frame.centre.xyz;
-    return through(origin, not_zero(unrotate(way, frame.angles.xyz)), frame.half_size.xyz).y;
-}
-
-// How much of the light that is set reaches p, from 0 to 1. One ray goes toward
-// it. Where the ray only just misses something, that covers a part of the light:
-// more of it the wider the light, and the farther the ray has come. Nothing above
-// the ceiling counts, or the roof of a room would keep all light out.
-fn light_reaching(p: vec3f, normal: vec3f, spread: f32) -> f32 {
-    if frame.rays.y < 0.5 { return 1.0; }
-    let way = frame.light.xyz;
-    let ceiling = frame.rays.z;
-    let start = p + 2.0 * spread * normal;
-    let end = min(way_out(start, way), (ceiling - start.y) / max(way.y, 0.001));
-    let wide = max(frame.rays.x, 0.0005);
-    // Shorter steps for a wide light, or the edge of its shadow gets streaks.
-    let stride = select(1.0, 0.6, frame.rays.x > 0.0);
-    var open = 1.0;
-    var within = 4.0 * spread + 2.0 * grain(p);
-    var t = 0.0;
-    for (var i = 0; i < 160 && t < end; i++) {
-        let q = start + way * t;
-        held_back = 1.0; // displace
-        let raw = distance_within(q, within);
-        var d = raw;
-        d *= held_back; // displace
-        if d < 0.5 * spread { return 0.0; }
-        // What is nearer than the ceiling is not part of it.
-        if d < 0.99 * (ceiling - q.y) {
-            open = min(open, d / (wide * max(t, 0.00001)));
-            if open < 0.01 { return 0.0; }
-        }
-        t += stride * d;
-        within = 1.001 * (raw + stride * d) + 2.0 * grain(q);
-    }
-    return open * open * (3.0 - 2.0 * open);
-}
-
-// What a ray from p meets: its colour, and 1, or 0 when it leaves the model.
-// The surface there gets the light without shadows, and reflects only the
-// picture. `far` is how far p is from the eye.
-fn mirrored(p: vec3f, normal: vec3f, way: vec3f, spread: f32, far: f32) -> vec4f {
-    let start = p + 2.0 * spread * normal;
-    let end = way_out(start, way);
-    var within = 4.0 * spread + 2.0 * grain(p);
-    var t = 0.0;
-    for (var i = 0; i < 256 && t < end; i++) {
-        let q = start + way * t;
-        held_back = 1.0; // displace
-        let raw = distance_within(q, within);
-        var d = raw;
-        d *= held_back; // displace
-        let fine = max(grain(q), 0.0003 * (far + t));
-        if d < 0.5 * fine {
-            // The normal from four samples.
-            var slope = vec3f(0.0);
-            for (var k = 0u; k < 4u; k++) {
-                let corner = vec3f(vec3u((k + 3u) >> 1u, k, k >> 1u) & vec3u(1u)) * 2.0 - 1.0;
-                slope += corner * distance_within(q + fine * corner, max(raw, 0.0) + 4.0 * fine);
-            }
-            let facing = normalize(slope);
-            let lit = max(dot(facing, frame.light.xyz), 0.0);
-            let surface = surface_within(q, max(raw, 0.0) + fine);
-            let material = material_at(surface, q, facing);
-            return vec4f(finished(material, facing, frame.light.xyz, -way, lit, 1.0, vec4f(0.0)), 1.0);
-        }
-        t += d;
-        within = 1.001 * (raw + d) + 2.0 * grain(q);
-    }
-    return vec4f(0.0);
-}
-
-// How much of a reflection is traced: none unless the material asks for it, and
-// less by roughness. One ray is sharp, so a rough surface keeps the blurred
-// picture.
-fn traced_share(material: Material) -> f32 {
-    if frame.rays.w < 0.5 { return 0.0; }
-    return material.map.w * (1.0 - smoothstep(0.2, 0.5, material.finish.x));
-}
-
 // The sky in this direction. Its pixels are larger than the screen's, so they
 // are blended by a cubic B-spline, in four reads.
 fn backdrop(way: vec3f) -> vec3f {
@@ -837,9 +751,8 @@ fn backdrop(way: vec3f) -> vec3f {
 // light falls on it, and open is how open the place is. A rough
 // surface spreads its highlight wide and faint. A smooth one and a metal
 // reflect the sky instead, which has the sun in it, and a metal does so in its
-// own colour and shows little else. seen is what a ray found instead, and in w how
-// much that counts.
-fn finished(material: Material, normal: vec3f, light: vec3f, to_eye: vec3f, lit: f32, open: f32, seen: vec4f) -> vec3f {
+// own colour and shows little else.
+fn finished(material: Material, normal: vec3f, light: vec3f, to_eye: vec3f, lit: f32, open: f32) -> vec3f {
     let base = material.colour.rgb;
     let roughness = clamp(material.finish.x, 0.08, 1.0);
     let metal = clamp(material.finish.y, 0.0, 1.0);
@@ -851,17 +764,16 @@ fn finished(material: Material, normal: vec3f, light: vec3f, to_eye: vec3f, lit:
     let front = mix(vec3f(0.04), base, metal);
     var shine = (1.0 - mirror) * front * min(glint, 8.0);
     if mirror > 0.0 {
-        // Untraced, a picture of one's own would show through whatever stands in
+        // A picture of one's own would show through whatever stands in
         // the model. Blurred, that does not show, nor on a metal, which is mostly
         // small or curved.
-        let untraced = frame.sun.w < 0.5 && (frame.rays.w < 0.5 || material.map.w < 0.5);
-        let rough = select(roughness, max(roughness, 0.5 * (1.0 - metal)), untraced);
+        let rough = select(roughness, max(roughness, 0.5 * (1.0 - metal)), frame.sun.w < 0.5);
         let part = sheen(rough, clamp(dot(normal, to_eye), 0.0, 1.0));
         let blur = rough * f32(textureNumLevels(sky_blurred) - 1u);
         let sky = textureSampleLevel(sky_blurred, sky_evenly, sky_uv(reflect(-to_eye, normal)), blur).rgb;
         // No sun where it does not shine.
         let around = min(sky, vec3f(select(1.0, 1000.0, lit > 0.0 || frame.sun.w < 0.5)));
-        shine += mirror * mix(around, seen.rgb, seen.a) * (front * part.x + part.y);
+        shine += mirror * around * (front * part.x + part.y);
     }
     return (matte + shine) * open * material.map.x + material.emission.rgb;
 }
@@ -955,21 +867,14 @@ fn fs(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
             let normal = normal_at(p, d, spread);
             // Onto the surface, for its paint.
             if last { p -= d * normal; }
-            var lit = max(dot(normal, light), 0.0);
-            if lit > 0.0 { lit *= light_reaching(p, normal, spread); }
+            let lit = max(dot(normal, light), 0.0);
             let open = openness_at(p, normal);
             let surface = surface_within(p, max(d, 0.0) + spread);
             if frame.view.z > 0.5 {
                 color = daylight(normal, lit) * open * checker(surface.place.xy);
             } else {
                 let material = material_at(surface, p, normal);
-                let share = traced_share(material);
-                var seen = vec4f(0.0);
-                if share > 0.0 {
-                    seen = mirrored(p, normal, reflect(ray, normal), spread, t);
-                    seen.a *= share;
-                }
-                color = finished(material, normal, light, -ray, lit, open, seen);
+                color = finished(material, normal, light, -ray, lit, open);
             }
             break;
         }

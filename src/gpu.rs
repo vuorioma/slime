@@ -277,8 +277,10 @@ fn fs_hide(lit: Lit) -> @location(0) vec4f {
 /// What the viewer shows of the model.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum View {
-    /// The traced distance field in its materials.
-    Sdf,
+    /// The traced distance field in its materials, with one ray for a pixel.
+    Fast,
+    /// The same in the render mode.
+    Render,
     /// The edges of the bounding boxes.
     Boxes,
     /// The mesh as lit triangles in their materials.
@@ -307,7 +309,7 @@ impl Overlay {
     }
 }
 
-/// How the SDF views shade the model, and whether the sky is behind it. The
+/// How the traced views shade the model, and whether the sky is behind it. The
 /// numbers say how strongly, up to MOST. With all of them 0 the look is plain.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Look {
@@ -321,7 +323,7 @@ pub struct Look {
     pub contact_shadows: bool,
     /// How dark they are.
     pub darkness: f32,
-    /// One light that casts shadows, in place of the sun.
+    /// One light in place of the sun.
     pub light: bool,
     /// How strong it is, up to MOST.
     pub strength: f32,
@@ -329,13 +331,9 @@ pub struct Look {
     /// above the horizon.
     pub azimuth: f32,
     pub altitude: f32,
-    /// How wide it is, in degrees. At 0 its shadows are hard.
+    /// How wide it is, in degrees. At 0 its shadows are hard. Only the render
+    /// mode has shadows.
     pub size: f32,
-    /// Nothing above this height casts a shadow. Infinite without a ceiling.
-    pub ceiling: f32,
-    /// The materials that ask for it reflect the model, not only the picture
-    /// around it.
-    pub reflections: bool,
 }
 
 impl Default for Look {
@@ -352,36 +350,19 @@ impl Default for Look {
             azimuth: -144.0,
             altitude: 48.0,
             size: 5.0,
-            ceiling: f32::INFINITY,
-            reflections: false,
         }
     }
 }
 
 impl Look {
     /// What the window starts with. Pictures from the command line start plain.
-    pub fn for_window(program: &Program) -> Self {
+    pub fn for_window() -> Self {
         Self {
             sky: true,
             ambient: 1.0,
             tint: 0.3,
             contact_shadows: true,
-            // Steep, so that shadows are short, and so are the rays to the light.
-            altitude: 65.0,
-            ceiling: Self::usual_ceiling(program.span, program.ops.len()),
             ..Self::default()
-        }
-    }
-
-    /// In a wide and flat model of very many records, such as a furnished
-    /// hall, only the lowest quarter casts shadows. A roof would put all of it
-    /// in the shade, and rays that go up to it take several times as long.
-    fn usual_ceiling([low, high]: [[f32; 3]; 2], records: usize) -> f32 {
-        let [x, y, z] = [0, 1, 2].map(|i| high[i] - low[i]);
-        if records > 1_000_000 && x.min(z) > 4.0 * y {
-            low[1] + 0.25 * y
-        } else {
-            f32::INFINITY
         }
     }
 
@@ -409,15 +390,16 @@ impl Look {
         frame[10] = [
             (self.size / 2.0).to_radians().tan(),
             self.light as u8 as f32,
-            self.ceiling.min(1e9),
-            self.reflections as u8 as f32,
+            0.0,
+            0.0,
         ];
     }
 }
 
 impl View {
-    pub const ALL: [View; 6] = [
-        View::Sdf,
+    pub const ALL: [View; 7] = [
+        View::Fast,
+        View::Render,
         View::Boxes,
         View::SdfUv,
         View::Mesh,
@@ -426,7 +408,8 @@ impl View {
     ];
     pub fn name(self) -> &'static str {
         match self {
-            View::Sdf => "SDF",
+            View::Fast => "Fast",
+            View::Render => "Render",
             View::Boxes => "Box",
             View::Mesh => "Mesh",
             View::Wireframe => "Wireframe",
@@ -440,7 +423,7 @@ impl View {
     }
     /// Whether the view traces the distance field.
     pub fn traced(self) -> bool {
-        matches!(self, View::Sdf | View::SdfUv)
+        matches!(self, View::Fast | View::Render | View::SdfUv)
     }
 }
 
@@ -708,6 +691,10 @@ pub struct Renderer {
     sky_stale: bool,
     boxes: Boxes,
     cards: Option<Cards>,
+    /// What draws the traced picture when that is one of the render mode.
+    paths: Option<paths::Paths>,
+    /// How many samples a pixel of it gets.
+    samples: u32,
     gui: egui_wgpu::Renderer,
     /// Tracing is slow, so the traced model is kept as a picture and only
     /// traced again when what it shows has changed.
@@ -1291,6 +1278,8 @@ impl Renderer {
             sky_stale: false,
             boxes,
             cards,
+            paths: None,
+            samples: 0,
             gui,
             picture,
             show,
@@ -1333,6 +1322,7 @@ impl Renderer {
         self.code = Records::new(&self.device, program);
         self.rebind();
         self.show_cards(program);
+        self.paths = None;
         self.records = program.ops.len();
         self.pending = None;
     }
@@ -1369,6 +1359,7 @@ impl Renderer {
             self.config.height = size.height;
             self.surface.configure(&self.device, &self.config);
             self.depth = depth(&self.device, &self.config);
+            self.paths = None;
             self.pending = None;
         } else {
             // Nothing is drawn, so nothing would let the worker go on.
@@ -1440,8 +1431,8 @@ impl Renderer {
 
     /// Says what the next picture should show. Returns whether that differs
     /// from the picture there is, so that `draw` will trace. `look` is
-    /// how the SDF views shade it, and `depth` is how deeply nested a box the Box
-    /// view shows.
+    /// how the traced views shade it, `depth` is how deeply nested a box the Box
+    /// view shows, and `samples` is how many a pixel gets in the render mode.
     pub fn update(
         &mut self,
         program: &Program,
@@ -1449,9 +1440,12 @@ impl Renderer {
         camera: &Camera,
         look: Look,
         depth: u32,
+        samples: u32,
     ) -> bool {
+        self.samples = samples;
         if self.sky_stale {
             self.sky_stale = false;
+            self.paths = None;
             self.pending = None;
             self.sky = sky::Sky::new(&self.device, &self.queue, self.own_sky.as_ref());
             self.rebind();
@@ -1462,6 +1456,23 @@ impl Renderer {
             self.boxes.choose(&self.device, program, depth);
         }
         let (width, height) = (self.config.width, self.config.height);
+        let render = view == View::Render && self.renders();
+        // The other views leave the traced picture as it is.
+        if view.traced() && render != self.paths.is_some() {
+            self.pending = None;
+            self.paths = render.then(|| {
+                paths::Paths::new(
+                    &self.device,
+                    &mut self.tracers,
+                    program,
+                    &self.frame,
+                    &self.code,
+                    &self.materials,
+                    &self.sky,
+                    [width, height],
+                )
+            });
+        }
         let mut frame = program.frame(width, height);
         let overlay = match view {
             View::SdfUv => Overlay::Uv,
@@ -1495,6 +1506,17 @@ impl Renderer {
         self.finished
     }
 
+    /// Whether the window is small enough for the render mode on this GPU.
+    pub fn renders(&self) -> bool {
+        paths::fits(&self.device, [self.config.width, self.config.height]).is_ok()
+    }
+
+    /// How many samples a pixel of the sharp picture has in the render mode.
+    pub fn sampled(&self) -> Option<u32> {
+        let paths = self.paths.as_ref().filter(|_| self.finished)?;
+        Some(paths.taken)
+    }
+
     /// How much of the sharp picture has been traced tile by tile, in
     /// percent, while that goes on.
     pub fn refined(&self) -> Option<u32> {
@@ -1507,17 +1529,28 @@ impl Renderer {
     /// Traces the pending view coarsely, and then again at twice the width
     /// and height for as long as the estimate stays clear of TIMEOUT. From
     /// there the full picture is traced over it tile by tile. Slow steps are
-    /// left to later calls. Returns how long the last picture took, or its
-    /// tiles so far, or None if there was nothing to do.
+    /// left to later calls. In the render mode all of these have one sample, and
+    /// the sharp picture gets the others once the view stays. Returns how long the
+    /// last picture took, or its tiles or samples so far, or None if there was
+    /// nothing to do.
     fn trace(&mut self) -> Option<Duration> {
         let frame = self.pending?;
         let started = Instant::now();
         let mut last = None;
         while !self.finished {
             let divisor = match self.level {
-                None => first_divisor(self.config.width, self.config.height, self.records),
-                Some((1, _)) => {
+                None => {
+                    // A path takes many rays.
+                    let rays = if self.paths.is_some() { 16 } else { 1 };
+                    let work = self.records * rays;
+                    first_divisor(self.config.width, self.config.height, work)
+                }
+                Some((1, took)) => {
                     self.finished = true;
+                    if let Some(paths) = &mut self.paths {
+                        let pixels = self.config.width as u64 * self.config.height as u64;
+                        paths.restart(1, Some(each_pixel(took, pixels)));
+                    }
                     break;
                 }
                 Some((divisor, took)) => {
@@ -1542,7 +1575,41 @@ impl Renderer {
             self.level = Some((divisor, took));
             last = Some(took);
         }
+        if last.is_none() && self.unsampled() && self.changed.elapsed() >= SETTLE {
+            let paths = self.paths.as_mut()?;
+            paths.sample(
+                (&self.device, &self.queue),
+                &self.picture.view,
+                &self.frame,
+                frame,
+                self.samples,
+                TILES,
+            );
+            last = Some(paths.spent);
+        }
         last
+    }
+
+    /// Whether the sharp picture is there and gets more samples.
+    fn unsampled(&self) -> bool {
+        self.sampled().is_some_and(|taken| taken < self.samples)
+    }
+
+    /// What traces the picture: the pipeline and its groups 0 and 1.
+    fn tracing(
+        &self,
+    ) -> (
+        &wgpu::RenderPipeline,
+        &wgpu::BindGroup,
+        Option<&wgpu::BindGroup>,
+    ) {
+        match &self.paths {
+            Some(paths) => (&paths.pipeline, &paths.bindings, Some(&paths.layer)),
+            None => {
+                let layer = self.cards.as_ref().and_then(Cards::layer);
+                (&self.pipeline, &self.bindings, layer)
+            }
+        }
     }
 
     /// Traces tiles of the full-size picture until TILES has passed, one
@@ -1568,12 +1635,13 @@ impl Renderer {
             );
             self.queue.submit([encoder.finish()]);
             self.picture = full;
-            if let Some(cards) = &mut self.cards {
+            if let (Some(cards), None) = (&mut self.cards, &self.paths) {
                 cards.draw(&self.device, &self.queue, &self.pipeline, [width, height]);
             }
             let pixels = width.div_ceil(divisor) as u64 * height.div_ceil(divisor) as u64;
             Refining::new(width, height, Some(each_pixel(took, pixels)))
         });
+        let (pipeline, bindings, layer) = self.tracing();
         let started = Instant::now();
         while started.elapsed() < TILES {
             let Some(tile) = refining.next() else {
@@ -1583,9 +1651,9 @@ impl Renderer {
                 &self.device,
                 &self.queue,
                 &self.picture.view,
-                &self.pipeline,
-                &self.bindings,
-                self.cards.as_ref().and_then(Cards::layer),
+                pipeline,
+                bindings,
+                layer,
                 tile,
             );
             refining.took(tile, time);
@@ -1613,17 +1681,12 @@ impl Renderer {
         self.queue
             .write_buffer(&self.frame, 0, bytemuck::cast_slice(&coarse));
         let started = Instant::now();
-        if let Some(cards) = &mut self.cards {
+        if let (Some(cards), None) = (&mut self.cards, &self.paths) {
             cards.draw(&self.device, &self.queue, &self.pipeline, size);
         }
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        paint(
-            &mut encoder,
-            &self.picture.view,
-            &self.pipeline,
-            &self.bindings,
-            self.cards.as_ref().and_then(Cards::layer),
-        );
+        let (pipeline, bindings, layer) = self.tracing();
+        paint(&mut encoder, &self.picture.view, pipeline, bindings, layer);
         self.queue.submit([encoder.finish()]);
         self.device.poll(wgpu::Maintain::Wait);
         let took = started.elapsed();
@@ -1720,7 +1783,7 @@ impl Renderer {
         // of the GPU would add to.
         self.worker.hold(tracing && self.refining.is_some());
         // Also after the last trace, so that the panel shows its time.
-        if tracing && (traced.is_some() || !self.finished) {
+        if tracing && (traced.is_some() || !self.finished || self.unsampled()) {
             self.window.request_redraw();
         }
         Ok(time)
@@ -2218,74 +2281,15 @@ pub fn render(
     // A row in a buffer takes a multiple of so many bytes.
     let row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
     let format = Studio::FORMAT;
-    let sums = samples.map(|_| {
-        let size = 16 * width as u64 * height as u64;
-        let most = device.limits().max_storage_buffer_binding_size as u64;
-        if size > most {
-            return Err(format!(
-                "with samples this GPU takes {} pixels at most",
-                most / 16
-            ));
-        }
-        Ok(device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Sums of the samples"),
-            size,
-            usage: wgpu::BufferUsages::STORAGE,
-            mapped_at_creation: false,
-        }))
+    if samples.is_some() {
+        paths::fits(device, [width, height])?;
+    }
+    let mut paths = samples.map(|_| {
+        let size = [width, height];
+        paths::Paths::new(device, tracers, program, frame, code, materials, sky, size)
     });
-    let sums = sums.transpose()?;
-    let pipeline = match samples {
-        Some(_) => tracers.path(device, program),
-        None => tracers.of(device, program),
-    };
-    let parted = samples.and(program.glass.as_ref());
-    let parted = parted.map(|glass| Records::parted(device, glass));
-    let code = parted.as_ref().unwrap_or(code);
-    let bindings = bind(
-        device,
-        &pipeline,
-        frame,
-        code,
-        materials,
-        sky,
-        samples.is_some(),
-    );
-    let sums = sums.map(|sums| {
-        let glass = program.glass.as_ref().map(|glass| {
-            let ([x, y, z], [w, h, d]) = (glass.centre, glass.half);
-            let first = f32::from_bits(glass.first as u32);
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Glass"),
-                contents: bytemuck::cast_slice(&[x, y, z, first, w, h, d, 0.0]),
-                usage: wgpu::BufferUsages::UNIFORM,
-            })
-        });
-        let lamps = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Lamps"),
-            contents: bytemuck::cast_slice(&program.lamps),
-            usage: wgpu::BufferUsages::STORAGE,
-        });
-        let mut entries = vec![wgpu::BindGroupEntry {
-            binding: 0,
-            resource: sums.as_entire_binding(),
-        }];
-        if !program.lamps.is_empty() {
-            entries.push(wgpu::BindGroupEntry {
-                binding: 1,
-                resource: lamps.as_entire_binding(),
-            });
-        }
-        entries.extend(glass.as_ref().map(|glass| wgpu::BindGroupEntry {
-            binding: 2,
-            resource: glass.as_entire_binding(),
-        }));
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Sums of the samples"),
-            layout: &pipeline.get_bind_group_layout(1),
-            entries: &entries,
-        })
-    });
+    let pipeline = tracers.of(device, program);
+    let bindings = bind(device, &pipeline, frame, code, materials, sky, false);
     let mut cards = match samples {
         Some(_) => None,
         None => Cards::new(device, queue, program, frame, sky, Shows::Colour, None),
@@ -2385,23 +2389,14 @@ pub fn render(
                 let (buffers, wire) = (buffers.as_ref(), wire.as_ref());
                 draw_meshes(&mut encoder, &view, depth, buffers, filled, wire);
             }
-            None if sums.is_some() => {
+            None if paths.is_some() => {
                 settle(device, queue);
-                let mut each = None;
-                for sample in 0..samples.unwrap_or(1) {
-                    values[0][3] = sample as f32;
-                    queue.write_buffer(frame, 0, bytemuck::cast_slice(&values));
-                    let mut refining = Refining::new(width, height, each);
-                    while let Some(tile) = refining.next() {
-                        let layer = sums.as_ref();
-                        let time =
-                            trace_tile(device, queue, &view, &pipeline, &bindings, layer, tile);
-                        slowest = slowest.max(time);
-                        refining.took(tile, time);
-                    }
-                    spent += refining.spent;
-                    // The next one takes about as long.
-                    each = Some(refining.worst);
+                if let Some(paths) = &mut paths {
+                    paths.restart(0, None);
+                    let most = samples.unwrap_or(1);
+                    paths.sample((device, queue), &view, frame, values, most, Duration::MAX);
+                    spent += paths.spent;
+                    slowest = slowest.max(paths.slowest);
                 }
             }
             // Tile by tile, since a whole view of a large model can take
@@ -2504,7 +2499,7 @@ fn material_data(program: &Program, layers: &[Option<usize>]) -> Vec<[[f32; 4]; 
                 material.offset[0],
                 material.offset[1],
                 map.map_or(-1.0, |layer| layer as f32),
-                material.reflections as u8 as f32,
+                0.0,
             ],
         ]);
     }
@@ -2763,6 +2758,7 @@ pub mod benchmark;
 mod boxes;
 mod cards;
 pub mod field;
+mod paths;
 mod sky;
 pub use sky::Light;
 #[cfg(test)]

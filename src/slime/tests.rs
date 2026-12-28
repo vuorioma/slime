@@ -1327,10 +1327,6 @@ fn paint_marks_a_solid_with_a_material_slot() {
         ),
         ("(paint (material :orm 1) (box))", "orm needs the path"),
         (
-            "(paint (material :reflections 1) (box))",
-            "reflections: expected true or false",
-        ),
-        (
             "(paint (material :metallic -1) (box))",
             "metallic goes from 0 to 1",
         ),
@@ -1417,16 +1413,6 @@ fn a_string_for_a_color_is_the_path_of_an_image() {
     assert_eq!((image.width, image.height), (2, 1));
     assert_eq!(image.rgba, [255, 0, 0, 255, 0, 0, 255, 255]);
     assert!(p.to_string().contains("texture images/stripes.png, 2 x 1"));
-}
-
-#[test]
-fn only_a_flagged_material_reflects() {
-    let on = |flag: &str| {
-        let p = body(&format!("(paint (material :roughness 0 {flag}) (box))")).unwrap();
-        p.materials[1].reflections
-    };
-    assert!(on(":reflections true") && on(":reflections (< 1 2)"));
-    assert!(!on("") && !on(":reflections false"));
 }
 
 #[test]
