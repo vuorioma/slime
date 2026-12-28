@@ -28,6 +28,9 @@ struct Glass {
 // How many times light passes into glass or out of it on its way between
 // two other surfaces.
 const MOST_PANES = 16;
+// How much slower light is in glass, which bends it. It goes with the 4% that
+// a surface mirrors.
+const GLASS_INDEX = 1.5;
 
 // How many surfaces light may come from or by before it reaches the eye.
 const MOST_SURFACES = 5u;
@@ -134,6 +137,7 @@ fn normal_near(p: vec3f, d: f32, spread: f32) -> vec3f {
 fn cross_glass(start: vec3f, way: vec3f, far: f32, from_t: f32, end: f32) -> Met {
     var t = from_t;
     var d = 0.0;
+    var before = from_t;
     records = vec2u(glass.first, arrayLength(&code)); // glass
     let hit = through(start - glass.centre, not_zero(way), glass.half_size); // glass
     t = max(from_t, hit.x); // glass
@@ -148,8 +152,19 @@ fn cross_glass(start: vec3f, way: vec3f, far: f32, from_t: f32, end: f32) -> Met
         d *= held_back; // displace
         let enough = max(0.5 * grain(p), 0.00015 * (far + t)); // glass
         if i == 0 { inside = raw < 0.0; } // glass
-        // A step can also end behind the surface.
-        if (i > 0 && d < enough) || (raw < 0.0) != inside { return Met(t, raw, select(1, 2, inside)); } // glass
+        if inside && raw >= 0.0 { // glass
+            // Behind the surface, by a step that was too long if it is far.
+            var outside = t; // glass
+            for (var k = 0; k < 12 && outside - before > enough; k++) { // glass
+                t = 0.5 * (before + outside); // glass
+                d = distance_within(start + way * t, FAR); // glass
+                if d >= 0.0 { outside = t; } else { before = t; } // glass
+            } // glass
+            return Met(outside, 0.0, 2); // glass
+        } // glass
+        // Two pieces that touch are one. So inside, being near to a surface is not enough.
+        if !inside && i > 0 && d < enough { return Met(t, raw, 1); } // glass
+        before = t; // glass
         t += max(abs(raw), enough); // glass
         // Inside, nothing says how near the surface of another piece is.
         within = select(2.002 * raw + 0.00001 * t + 2.0 * grain(p), FAR, inside); // glass
@@ -173,22 +188,26 @@ fn tint(material: Material) -> vec3f {
 struct Through {
     // How much is left of it.
     left: vec3f,
-    // What the glass itself gives off.
+    // What the glass itself gives off, that of the first piece apart.
+    nearest: vec3f,
     glow: vec3f,
+    // How many surfaces of it there are.
+    count: i32,
 }
 fn through_glass(start: vec3f, way: vec3f, far: f32, end: f32) -> Through {
-    var all = Through(vec3f(1.0), vec3f(0.0));
+    var all = Through(vec3f(1.0), vec3f(0.0), vec3f(0.0), 0);
     var t = 0.0; // glass
     for (var i = 0; i < MOST_PANES; i++) { // glass
         let met = cross_glass(start, way, far, t, end); // glass
         if met.found == 0 { break; } // glass
+        all.count++; // glass
         let p = start + way * met.t; // glass
         let spread = max(grain(p), 0.0003 * (far + met.t)); // glass
         let normal = normal_near(p, met.d, spread); // glass
         let material = material_at(surface_within(p, max(met.d, 0.0) + spread), p, normal); // glass
         let clear = material.emission.w * (1.0 - clamp(material.finish.y, 0.0, 1.0)); // glass
         if met.found == 1 { // glass
-            all.glow += all.left * material.emission.rgb; // glass
+            if i == 0 { all.nearest = material.emission.rgb; } else { all.glow += all.left * material.emission.rgb; } // glass
             all.left *= clear * (1.0 - fresnel(vec3f(0.04), abs(dot(normal, way)))); // glass
         } // glass
         if clear <= 0.0 { all.left = vec3f(0.0); break; } // glass
@@ -355,17 +374,49 @@ fn aimed(finish: Finish, start: vec3f, axes: mat3x3f, far: f32, nearest: f32, pi
         let spread = max(grain(p), 0.0003 * (far + met.t)); // lamps
         glow = material_at(surface_within(p, max(met.d, 0.0) + spread), p, -way).emission.rgb; // lamps
     } // lamps
+    var brought = vec3f(0.0); // lamps
+    let halfway = normalize(there + finish.from_here); // lamps
+    let mirrored = fresnel(finish.front, dot(halfway, finish.from_here)) * highlight(finish, there, halfway); // lamps
+    let sent = (finish.matte + mirrored) * there.z / 3.14159265; // lamps
+    let aim = max(aim_density(start, normal, way), 1e-9); // lamps
     if met.found >= 0 { // lamps
         let between = through_glass(start, way, far, select(4000.0, met.t * 0.999, met.found == 1)); // lamps glass
-        glow = between.glow + between.left * glow; // lamps glass
-    } // lamps
-    if max(glow.r, max(glow.g, glow.b)) > 0.0 { // lamps
-        let halfway = normalize(there + finish.from_here); // lamps
-        let sent = finish.matte + fresnel(finish.front, dot(halfway, finish.from_here)) * highlight(finish, there, halfway); // lamps
-        let density = aim_density(start, normal, way) + bounce_density(finish, there); // lamps
-        return glow * sent * there.z / (3.14159265 * max(density, 1e-9)); // lamps
+        if between.count > 0 { // lamps glass
+            // A path does not get there: it is bent on the way. But a smooth surface
+            // mirrors the lamp as its path finds it.
+            let dull = finish.matte + select(vec3f(0.0), mirrored, finish.alpha2 >= SHARP * SHARP * SHARP * SHARP); // lamps glass
+            brought = (between.glow + between.left * glow) * dull * there.z / (3.14159265 * aim); // lamps glass
+            glow = between.nearest; // lamps glass
+        } // lamps glass
+        return brought + glow * sent / (aim + bounce_density(finish, there)); // lamps
     } // lamps
     return vec3f(0.0);
+}
+
+// One of the facets of a rough surface that can be seen from this way. From Dupuy
+// and Benyoub.
+fn facet_toward(from_here: vec3f, alpha: f32, to: vec2f) -> vec3f {
+    let turned = 6.2831853 * to.x;
+    let stretched = normalize(vec3f(from_here.xy * alpha, from_here.z));
+    let z = (1.0 - to.y) * (1.0 + stretched.z) - stretched.z;
+    let r = sqrt(clamp(1.0 - z * z, 0.0, 1.0));
+    let cap = vec3f(r * cos(turned), r * sin(turned), z) + stretched;
+    return normalize(vec3f(cap.xy * alpha, max(cap.z, 0.000001)));
+}
+
+// How much of the light that leaves at this slant other facets do not hold back.
+fn smith(alpha2: f32, z: f32) -> f32 {
+    return 2.0 * z / (z + sqrt(alpha2 + (1.0 - alpha2) * z * z));
+}
+
+// How much of the light inside glass its surface mirrors back.
+fn mirrored_inside(facing: f32) -> f32 {
+    let bent = GLASS_INDEX * GLASS_INDEX * (1.0 - facing * facing);
+    if bent >= 1.0 { return 1.0; }
+    let out = sqrt(1.0 - bent);
+    let across = (GLASS_INDEX * facing - out) / (GLASS_INDEX * facing + out);
+    let along = (GLASS_INDEX * out - facing) / (GLASS_INDEX * out + facing);
+    return 0.5 * (across * across + along * along);
 }
 
 // The light that comes to the eye along this ray.
@@ -387,50 +438,81 @@ fn followed(eye: vec3f, ray: vec3f, sample: u32, seed: u32) -> vec3f {
         let first = surface == 0u;
         var met = march(start, way, far, nearest);
         if met.found < 0 { break; }
-        // Which glass is before that, and whether the path goes through it.
+        // Whether it went through glass since the last surface.
+        var bent = false; // glass
+        // Whether the surface is that of glass, seen from inside.
+        var flipped = false; // glass
+        // Which glass is before that. The path bends on its way through, or ends at its surface.
         var in_glass = false; // glass
-        var inward = false; // glass
-        var gone = 0.0; // glass
-        let end = select(4000.0, met.t - 4.0 * max(grain(start + way * met.t), 0.0003 * (far + met.t)), met.found == 1); // glass
         for (var pane = 0u; pane < u32(MOST_PANES); pane++) { // glass
-            let next = cross_glass(start, way, far, gone, end); // glass
+            let end = select(4000.0, met.t - 4.0 * max(grain(start + way * met.t), 0.0003 * (far + met.t)), met.found == 1); // glass
+            let next = cross_glass(start, way, far, 0.0, end); // glass
             if next.found == 0 { break; } // glass
             let p = start + way * next.t; // glass
             let spread = max(grain(p), 0.0003 * (far + next.t)); // glass
-            let normal = normal_near(p, next.d, spread); // glass
+            // Toward the side that the path comes from.
+            let inward = next.found == 1; // glass
+            let normal = select(-1.0, 1.0, inward) * normal_near(p, next.d, spread); // glass
             let material = material_at(surface_within(p, max(next.d, 0.0) + spread), p, normal); // glass
-            let clear = material.emission.w * (1.0 - clamp(material.finish.y, 0.0, 1.0)); // glass
-            inward = next.found == 1; // glass
+            let metal = clamp(material.finish.y, 0.0, 1.0); // glass
+            let clear = material.emission.w * (1.0 - metal); // glass
             var goes = vec3f(1.0); // glass
-            if inward || clear <= 0.0 { // glass
-                // Its own light comes from here whether or not the path stays.
+            if inward { // glass
                 var glow = material.emission.rgb; // glass
-                if likely > 0.0 && max(glow.r, max(glow.g, glow.b)) > 0.0 { // lamps glass
+                if bent && likely > 0.0 && !sees_sun { glow = vec3f(0.0); } // lamps glass
+                if !bent && likely > 0.0 && max(glow.r, max(glow.g, glow.b)) > 0.0 { // lamps glass
                     glow *= likely / (likely + aim_density(start, last_normal, way)); // lamps glass
                 } // lamps glass
                 light += select(min(left * glow, vec3f(BRIGHTEST)), left * glow, first); // glass
-                let shine = fresnel(mix(vec3f(0.04), material.colour.rgb, clamp(material.finish.y, 0.0, 1.0)), abs(dot(normal, way))); // glass
+            } // glass
+            let picks = spread_pair(sample, hashed(seed + 1000u + 64u * surface + pane)); // glass
+            if inward || clear <= 0.0 { // glass
+                let shine = fresnel(mix(vec3f(0.04), material.colour.rgb, metal), abs(dot(normal, way))); // glass
                 goes = clear * (1.0 - shine); // glass
                 let stays = dot(shine + (1.0 - shine) * (1.0 - material.emission.w) * material.colour.rgb, vec3f(1.0 / 3.0)); // glass
                 let passing = dot(goes * tint(material), vec3f(1.0 / 3.0)); // glass
                 let chance = select(clamp(passing / max(passing + stays, 0.000001), 0.1, 0.9), 0.0, clear <= 0.0); // glass
-                if spread_pair(sample, hashed(seed + 1000u + 64u * surface + pane)).x >= chance { // glass
+                if picks.x >= chance { // glass
                     left /= 1.0 - chance; // glass
                     met = Met(next.t, next.d, 1); // glass
                     in_glass = true; // glass
+                    flipped = !inward; // glass
                     break; // glass
                 } // glass
                 goes /= chance; // glass
             } // glass
-            left *= goes * tint(material); // glass
-            gone = next.t + past(spread, normal, way); // glass
+            let axes = beside(normal); // glass
+            var from_here = -way * axes; // glass
+            from_here.z = max(from_here.z, 0.0001); // glass
+            from_here = normalize(from_here); // glass
+            let alpha = max(material.finish.x * material.finish.x, 0.0005); // glass
+            let facet = facet_toward(from_here, alpha, spread_pair(sample, hashed(seed + 5000u + 64u * surface + pane))); // glass
+            var onward = refract(-from_here, facet, select(GLASS_INDEX, 1.0 / GLASS_INDEX, inward)); // glass
+            // From inside, some of the light is mirrored back, and all of it at a slant.
+            let mirrored = !inward && (dot(onward, onward) < 0.5 || picks.x < mirrored_inside(dot(facet, from_here))); // glass
+            if mirrored { // glass
+                onward = reflect(-from_here, facet); // glass
+            } else { // glass
+                left *= goes * tint(material); // glass
+            } // glass
+            if (onward.z > 0.0) != mirrored { left = vec3f(0.0); break; } // glass
+            left *= smith(alpha * alpha, abs(onward.z)); // glass
+            bent = true; // glass
+            start = p + select(-2.0, 2.0, mirrored) * spread * normal; // glass
+            way = normalize(axes * onward); // glass
+            far += next.t; // glass
+            met = march(start, way, far, FAR); // glass
+            if met.found < 0 { left = vec3f(0.0); break; } // glass
         } // glass
+        if max(left.r, max(left.g, left.b)) <= 0.0 { break; } // glass
         if !in_glass { records = vec2u(0u, glass.first); } // glass
         var found = vec3f(0.0);
         if met.found == 0 {
             if first {
                 if frame.look.w < 0.5 { return light; }
-                return light + left * textureSampleLevel(sky_clear, sky_evenly, sky_uv(way), 0.0).rgb;
+                let sky = left * textureSampleLevel(sky_clear, sky_evenly, sky_uv(way), 0.0).rgb;
+                if bent { return light + min(sky, vec3f(BRIGHTEST)); } // glass
+                return light + sky;
             }
             found = sun.around * sky_light(way);
             if sees_sun && dot(way, frame.light.xyz) > sun.edge {
@@ -444,13 +526,20 @@ fn followed(eye: vec3f, ray: vec3f, sample: u32, seed: u32) -> vec3f {
         let spread = max(grain(p), 0.0003 * far);
         var normal = normal_near(p, met.d, spread);
         let material = material_at(surface_within(p, max(met.d, 0.0) + spread), p, normal);
-        if in_glass && !inward { normal = -normal; } // glass
+        if flipped { normal = -normal; } // glass
         // What is nearer than this to where the path goes on.
         var close = 4.0 * spread + 2.0 * grain(p);
         if in_glass { close = FAR; } // glass
         var glow = material.emission.rgb;
+        // It has been counted already.
         if in_glass { glow = vec3f(0.0); } // glass
-        if likely > 0.0 && max(glow.r, max(glow.g, glow.b)) > 0.0 { // lamps
+        // Rays aimed at lamps go straight through glass and find these too.
+        var weighed = false; // lamps
+        if bent && likely > 0.0 { // lamps glass
+            weighed = true; // lamps glass
+            if !sees_sun { glow = vec3f(0.0); } // lamps glass
+        } // lamps glass
+        if !weighed && likely > 0.0 && max(glow.r, max(glow.g, glow.b)) > 0.0 { // lamps
             glow *= likely / (likely + aim_density(start, last_normal, way)); // lamps
         } // lamps
         light += select(min(left * glow, vec3f(BRIGHTEST)), left * glow, first);
@@ -507,21 +596,15 @@ fn followed(eye: vec3f, ray: vec3f, sample: u32, seed: u32) -> vec3f {
         // On to the next surface: mirrored by a facet, or scattered.
         let choice = spread_pair(sample, hashed(own + 1u));
         let to = spread_pair(sample, hashed(own + 2u));
-        let turned = 6.2831853 * to.x;
         var next: vec3f;
         if choice.x < chance {
-            // The facets that face this way. From Dupuy and Benyoub.
-            let stretched = normalize(vec3f(from_here.xy * alpha, from_here.z));
-            let z = (1.0 - to.y) * (1.0 + stretched.z) - stretched.z;
-            let r = sqrt(clamp(1.0 - z * z, 0.0, 1.0));
-            let cap = vec3f(r * cos(turned), r * sin(turned), z) + stretched;
-            let facet = normalize(vec3f(cap.xy * alpha, max(cap.z, 0.000001)));
+            let facet = facet_toward(from_here, alpha, to);
             next = reflect(-from_here, facet);
             if next.z <= 0.0 { break; }
-            let shown = 2.0 * next.z / (next.z + sqrt(alpha2 + (1.0 - alpha2) * next.z * next.z));
-            left *= fresnel(front, dot(facet, from_here)) * shown / chance;
+            left *= fresnel(front, dot(facet, from_here)) * smith(alpha2, next.z) / chance;
             sees_sun = roughness < SHARP;
         } else {
+            let turned = 6.2831853 * to.x;
             let r = sqrt(to.y);
             next = vec3f(r * cos(turned), r * sin(turned), sqrt(max(1.0 - to.y, 0.000001)));
             left *= matte / (1.0 - chance);

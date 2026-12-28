@@ -193,4 +193,91 @@ mod tests {
             );
         }
     }
+
+    /// How deep a shape says that points in it are, as a part of how deep they are:
+    /// the most, and the average.
+    fn depths(shape: &str) -> [f32; 2] {
+        let source = format!("(defn f [] {shape})");
+        let program = encode_with(&source, "f", &[], Path::new("")).unwrap();
+        let [low, high] = program.span;
+        let point = |seed: u32| {
+            [0, 1, 2]
+                .map(|i| low[i] + (high[i] - low[i]) * params::random(&[seed as f32, i as f32]))
+        };
+        let points: Vec<_> = (0..4000).map(point).collect();
+        let inside = measure::distances(&program, &points);
+        let inside = points
+            .iter()
+            .zip(inside)
+            .filter(|(_, d)| *d < -1e-3)
+            .take(300);
+        // Evenly spread over a ball.
+        let ways: Vec<[f32; 3]> = (0..400)
+            .map(|i| {
+                let y = 1.0 - (2 * i + 1) as f32 / 400.0;
+                let (s, c) = (i as f32 * 2.399_963).sin_cos();
+                let r = (1.0 - y * y).sqrt();
+                [r * c, y, r * s]
+            })
+            .collect();
+        let (mut worst, mut sum, mut count) = (0.0f32, 0.0, 0.0);
+        for (p, d) in inside {
+            let leaves = |part: f32| {
+                let around: Vec<_> = ways
+                    .iter()
+                    .map(|way| [0, 1, 2].map(|i| p[i] - part * d * way[i]))
+                    .collect();
+                let there = measure::distances(&program, &around);
+                there.into_iter().any(|d| d > 1e-4)
+            };
+            // How many times as large a ball can be until it reaches out.
+            let (mut fits, mut not) = (0.0, 8.0);
+            for _ in 0..7 {
+                let part = 0.5 * (fits + not);
+                *(if leaves(part) { &mut not } else { &mut fits }) = part;
+            }
+            let real = 0.5 * (fits + not);
+            worst = worst.max(1.0 / real);
+            sum += 1.0 / real;
+            count += 1.0;
+        }
+        [worst, sum / count]
+    }
+
+    #[test]
+    fn shapes_are_no_deeper_than_they_say() {
+        for (name, shape) in [
+            ("ball", "(sphere)"),
+            ("box", "(box :size [1 2 0.4])"),
+            ("round box", "(offset 0.1 (box))"),
+            ("cylinder", "(cylinder)"),
+            ("cone", "(cone :r 0.6 :top 0.2)"),
+            ("torus", "(torus)"),
+            ("capsule", "(capsule)"),
+            ("extrude", "(extrude 1 (polygon [[0 0] [1 0] [0.3 0.3] [0 1]]))"),
+            ("taper", "(extrude 1 :taper 0.3 (rectangle))"),
+            ("revolve", "(revolve (fill (join (polyline [[-0.01 0] [0.2 0]]) (bezier [0.2 0] [0.9 0.4] [0.1 1]) (polyline [[0.1 1] [-0.01 1]]))))"),
+            ("sweep", "(sweep (arc [0 0 0] [2 0 0] :through [1 1 0]) (circle :r 0.2))"),
+            ("wire", "(wire :r [[0 0.1] [0.4 0.3] [1 0.05]] (path [[0 0 0] [0.3 1 0.1] [0 2 0]]))"),
+            ("elongate", "(elongate [1 0 0] (torus))"),
+            ("scale turn", "(scale 2 (rotate [0.4 0.2 1] (box :size [1 2 0.4])))"),
+            ("union", "(union (box) (translate [0.7 0.7 0] (sphere)))"),
+            ("side by side", "(union (box :size 1) (translate [1 0 0] (box :size 1)))"),
+            ("intersection", "(intersection (box) (sphere))"),
+            ("difference", "(difference (box) (cylinder :r 0.3 :h 2))"),
+            ("shell", "(shell 0.1 (sphere))"),
+            ("ring", "(ring 6 (translate [2 0 0] (sphere :r 0.4)))"),
+            ("array", "(array :count 4 :axis [1.5 0 0] (sphere :r 0.6))"),
+            ("mirror", "(mirror [1 0 0] (translate [0.4 0 0] (sphere)))"),
+            ("smooth union", "(union :smooth 0.4 (box) (translate [0.7 0.7 0] (sphere)))"),
+            ("smooth cut", "(difference :smooth 0.3 (box) (cylinder :r 0.3 :h 2))"),
+            ("smooth both", "(intersection :smooth 0.3 (box) (sphere))"),
+            ("morph", "(interpolate [[0 (box)] [1 (sphere)]] 0.5)"),
+        ] {
+            let [worst, mean] = depths(shape);
+            // Rays in glass step by the depth. In a sweep they can step too far.
+            let most = if name == "sweep" { 1.7 } else { 1.0 };
+            assert!(worst <= most && mean > 0.8, "{name}: {worst} {mean}");
+        }
+    }
 }
