@@ -1,0 +1,196 @@
+//! Parts a model into what is opaque and what lets light through. In one shape
+//! together a union would hide the surface of whatever is inside the glass, so the
+//! render mode follows its rays through each by itself.
+use super::*;
+
+/// What the render mode reads in place of the program of a model with glass.
+#[derive(Debug, Clone)]
+pub struct Glass {
+    /// The records of what is opaque, and then of what is clear.
+    pub ops: Vec<Instruction>,
+    /// Where those of the clear part start.
+    pub first: usize,
+    /// The centre and the half size of a box around that part.
+    pub centre: [f32; 3],
+    pub half: [f32; 3],
+}
+
+struct Parting {
+    /// Which of the materials let light through.
+    clear: Vec<bool>,
+    known: HashMap<(*const Node, bool), [bool; 2]>,
+}
+
+fn both(a: [bool; 2], b: [bool; 2]) -> [bool; 2] {
+    [a[0] || b[0], a[1] || b[1]]
+}
+
+impl Parting {
+    fn paints(&self, paint: &Instruction) -> bool {
+        self.clear[f32::from_bits(paint[1]) as usize]
+    }
+
+    /// Whether anything in a shape is opaque, and whether anything is clear. `paint`
+    /// says whether what has no paint of its own there is clear.
+    fn kinds(&mut self, shape: &Shape, paint: bool) -> [bool; 2] {
+        let key = (Rc::as_ptr(shape), paint);
+        if let Some(known) = self.known.get(&key) {
+            return *known;
+        }
+        let kinds = match &shape.kind {
+            Kind::Modifier(op, s) if op[0] == PAINT => self.kinds(s, self.paints(op)),
+            Kind::Region(op, _, s) => {
+                let own = self.paints(op);
+                both([!own, own], self.kinds(s, paint))
+            }
+            Kind::Modifier(_, s) | Kind::Transform(_, s) | Kind::Copies(_, s) => {
+                self.kinds(s, paint)
+            }
+            Kind::Fold(_, shapes) => shapes
+                .iter()
+                .fold([false; 2], |all, s| both(all, self.kinds(s, paint))),
+            // What these are made of is flat, and has no paint.
+            Kind::Leaf(_) | Kind::Points(..) | Kind::Extrude(..) | Kind::Sweep(..) => {
+                [!paint, paint]
+            }
+        };
+        self.known.insert(key, kinds);
+        kinds
+    }
+
+    /// The opaque and the clear solids of a shape. One that is partly clear counts
+    /// as clear, and its other surfaces let nothing through.
+    fn part(&mut self, shape: &Shape, paint: bool) -> Result<[Option<Shape>; 2]> {
+        match self.kinds(shape, paint) {
+            [_, false] => return Ok([Some(shape.clone()), None]),
+            [false, true] => return Ok([None, Some(shape.clone())]),
+            _ => {}
+        }
+        let whole = Ok([None, Some(shape.clone())]);
+        let wrapped = |parts: [Option<Shape>; 2], kind: &dyn Fn(Shape) -> Kind| {
+            let [opaque, clear] = parts.map(|s| {
+                s.map(|s| Node::new(shape.dim, shape.radius, kind(s)))
+                    .transpose()
+            });
+            Ok([opaque?, clear?])
+        };
+        match &shape.kind {
+            Kind::Modifier(op, s) => match op[0] {
+                PAINT => wrapped(self.part(s, self.paints(op))?, &|s| Kind::Modifier(*op, s)),
+                OFFSET | DISPLACE => wrapped(self.part(s, paint)?, &|s| Kind::Modifier(*op, s)),
+                _ => whole,
+            },
+            Kind::Region(op, region, s) if !self.paints(op) => {
+                let parts = self.part(s, paint)?;
+                wrapped(parts, &|s| Kind::Region(*op, region.clone(), s))
+            }
+            Kind::Transform(op, s) => wrapped(self.part(s, paint)?, &|s| Kind::Transform(*op, s)),
+            Kind::Copies(fold, s) => {
+                wrapped(self.part(s, paint)?, &|s| Kind::Copies(fold.clone(), s))
+            }
+            Kind::Fold(op, shapes) if op[0] == UNION => {
+                let mut parts = [Vec::new(), Vec::new()];
+                for shape in shapes {
+                    for (all, one) in parts.iter_mut().zip(self.part(shape, paint)?) {
+                        all.extend(one);
+                    }
+                }
+                let [opaque, clear] = parts.map(|mut shapes: Vec<Shape>| match shapes.len() {
+                    0 | 1 => Ok(shapes.pop()),
+                    _ => Node::new(shape.dim, shape.radius, Kind::Fold(*op, shapes)).map(Some),
+                });
+                Ok([opaque?, clear?])
+            }
+            // What is cut, by the same cutters.
+            Kind::Fold(op, shapes) if matches!(op[0], DIFFERENCE | INTERSECTION) => {
+                let (first, rest) = (&shapes[0], &shapes[1..]);
+                if rest.iter().any(|s| self.kinds(s, paint)[1]) {
+                    return whole;
+                }
+                wrapped(self.part(first, paint)?, &|s| {
+                    Kind::Fold(*op, [&[s], rest].concat())
+                })
+            }
+            _ => whole,
+        }
+    }
+}
+
+/// None for a model without glass.
+pub(super) fn find(shape: &Shape, materials: &[Material]) -> Result<Option<Glass>> {
+    let mut parting = Parting {
+        clear: materials.iter().map(|m| m.transmission > 0.0).collect(),
+        known: HashMap::new(),
+    };
+    let [opaque, Some(clear)] = parting.part(shape, false)? else {
+        return Ok(None);
+    };
+    let mut ops = opaque.map_or_else(cards::nothing, Ok)?.program()?;
+    let first = ops.len();
+    let more = clear.program()?;
+    stack_depths(&ops)?;
+    stack_depths(&more)?;
+    ops.extend(more);
+    Ok(Some(Glass {
+        ops,
+        first,
+        centre: clear.bound.centre(),
+        half: clear.bound.half().map(|h| h * 1.001 + 1e-3),
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How many materials of each kind the two parts of a model paint with.
+    fn parts(shape: &str) -> Option<[Vec<u32>; 2]> {
+        let source = format!(
+            "(def pane (material :transmission 1)) (def wall (material :color [1 0 0])) (defn f [] {shape})"
+        );
+        let mut program = encode_with(&source, "f", &[], Path::new("")).unwrap();
+        program.light().unwrap();
+        let glass = program.glass?;
+        let clear = |slot: u32| program.materials[slot as usize].transmission > 0.0;
+        let paints = |ops: &[Instruction]| {
+            let slots = instructions(ops).filter_map(|(_, op)| Word(op[0]).material());
+            slots.map(|slot| clear(slot) as u32).collect::<Vec<_>>()
+        };
+        let (opaque, clear) = glass.ops.split_at(glass.first);
+        Some([paints(opaque), paints(clear)])
+    }
+
+    #[test]
+    fn glass_is_parted_from_the_rest() {
+        assert!(parts("(paint wall (box))").is_none());
+        let pond = "(union (paint wall (sphere :r 0.2)) (paint pane (box)))";
+        assert_eq!(parts(pond), Some([vec![0], vec![1]]));
+        for around in [
+            format!("(translate [1 0 0] {pond})"),
+            format!("(offset 0.1 {pond})"),
+            format!("(difference {pond} (cylinder :r 0.1))"),
+            format!("(array :count 3 :axis [4 0 0] {pond})"),
+            format!("(mirror [1 0 0] (translate [2 0 0] {pond}))"),
+        ] {
+            let [opaque, clear] = parts(&around).unwrap();
+            assert!(
+                opaque.iter().all(|c| *c == 0) && !opaque.is_empty(),
+                "{around}"
+            );
+            assert!(clear.contains(&1) && !clear.contains(&0), "{around}");
+        }
+        // The outer paint is for what has none, and stays with both.
+        let [opaque, clear] = parts("(paint pane (union (paint wall (sphere)) (box)))").unwrap();
+        assert!(opaque.contains(&0) && clear.contains(&1) && !clear.contains(&0));
+        // A blend and a label cannot be parted.
+        let blend = "(union :smooth 0.1 (paint wall (sphere)) (paint pane (box)))";
+        let label = "(paint pane (paint wall :region (box :size 0.5) (sphere)))";
+        for one in [blend, label] {
+            let [opaque, clear] = parts(one).unwrap();
+            assert!(
+                opaque.is_empty() && clear.contains(&0) && clear.contains(&1),
+                "{one}"
+            );
+        }
+    }
+}

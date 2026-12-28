@@ -1338,7 +1338,10 @@ fn paint_marks_a_solid_with_a_material_slot() {
             "(paint (material :emission 1) (box))",
             "emission needs [r g b]",
         ),
-        ("(paint (material :emission [2 0 0]) (box))", "from 0 to 1"),
+        (
+            "(paint (material :emission [-1 0 0]) (box))",
+            "is 0 or more",
+        ),
         (
             "(paint (material :shine 1) (box))",
             "unexpected argument :shine",

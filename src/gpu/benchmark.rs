@@ -81,7 +81,15 @@ impl Bench {
         let materials = Materials::new(device, queue, program, self.materials.as_ref());
         let pipeline = self.tracers.of(device, program);
         let (code, sky) = (Records::new(device, program), &self.sky);
-        let bindings = bind(device, &pipeline, &self.frame, &code, &materials, sky);
+        let bindings = bind(
+            device,
+            &pipeline,
+            &self.frame,
+            &code,
+            &materials,
+            sky,
+            false,
+        );
         let last = self.cards.as_ref();
         let mut cards = Cards::new(
             device,

@@ -220,6 +220,9 @@ impl fmt::Display for Program {
             if m.reflections {
                 write!(f, ", reflections")?;
             }
+            if m.transmission != 0.0 {
+                write!(f, ", transmission {}", m.transmission)?;
+            }
             if m.emission != [0.0; 3] {
                 write!(f, ", emission {}", triple(m.emission))?;
             }

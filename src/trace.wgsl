@@ -40,7 +40,8 @@ struct Material {
     // Roughness and metalness, each from 0 to 1, how many units wide and
     // high the image is on the surface, and 1 for a triplanar image.
     finish: vec4f,
-    // The red, green and blue light that the surface gives off by itself.
+    // The red, green and blue light that the surface gives off by itself, and how
+    // much light goes through it.
     emission: vec4f,
     // For a material with an ORM map, the point of that image that it starts
     // at, and its layer; without one the layer is -1. In w is 1 if the surface

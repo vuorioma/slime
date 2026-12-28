@@ -1056,6 +1056,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut render = None;
     let mut frames = None;
     let mut size = None;
+    let mut samples = None;
     let mut position = None;
     let mut target = None;
     let mut export_to = None;
@@ -1110,6 +1111,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else if arg == "--size" {
             let given = args.next().ok_or("--size needs a width and a height")?;
             size = Some(size_from(&given.to_string_lossy())?);
+        } else if arg == "--samples" {
+            let given = args.next().ok_or("--samples needs a number")?;
+            let number = given.to_string_lossy().parse().ok();
+            samples = Some(
+                number
+                    .filter(|n: &u32| (1..=65536).contains(n))
+                    .ok_or("--samples needs a whole number from 1 to 65536")?,
+            );
         } else if arg == "--shape" {
             let name = args.next().ok_or("--shape needs the name of a function")?;
             shape = Some(name.to_string_lossy().into_owned());
@@ -1176,7 +1185,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             look.light |= option.starts_with("--light");
         } else if arg == "--help" || arg == "-h" {
             println!(
-                "slime [--dump] [--boxes [names]] [--render out.png [--frames list.txt] [--size WxH] [--bounds [--box-depth n]] [--uv] [--sky] [--contact-shadows x] [--light x] [--light-azimuth x] [--light-altitude x] [--light-size x] [--ceiling y] [--reflections] [--sky-light x] [--warm-cool x] [--mesh] [--wireframe] [--camera-position x,y,z]\n      \
+                "slime [--dump] [--boxes [names]] [--render out.png [--frames list.txt] [--size WxH] [--samples n] [--bounds [--box-depth n]] [--uv] [--sky] [--contact-shadows x] [--light x] [--light-azimuth x] [--light-altitude x] [--light-size x] [--ceiling y] [--reflections] [--sky-light x] [--warm-cool x] [--mesh] [--wireframe] [--camera-position x,y,z]\n      \
                  [--camera-target x,y,z]] [--export out.glb] [--resolution n] [--bake-resolution n] [--keep-images] [--shape name] [--set name=value]... [--no-cull]\n      \
                  [file.slime]\n\
                  slime --benchmark [--save-baseline]\n  \
@@ -1188,6 +1197,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                  of this file. A line has --camera-position, --camera-target and --set, as here. What it leaves\n            \
                  out is as the command line has it.\n  \
                  --size    How many pixels wide and high a rendered picture is, as in 1280x720. 768x768 unless given.\n  \
+                 --samples  Follow light through the model, with so many random paths for each pixel, so that lamps light\n            \
+                 what is around them. 16 is a rough preview, and 256 or more a clean picture.\n  \
                  --bounds  Draw the bounding boxes of the model and of every union instead of the surface.\n  \
                  --box-depth  Show the boxes of unions nested this deeply. As many levels as fit in 5000 boxes unless given.\n  \
                  --uv      Draw a checkerboard of the texture coordinates in the rendered views, instead of the materials.\n  \
@@ -1267,6 +1278,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if size.is_some() && render.is_none() {
         return Err("--size needs --render".into());
     }
+    if samples.is_some() {
+        if render.is_none() {
+            return Err("--samples needs --render".into());
+        }
+        if as_mesh.is_some() || bounds || overlay != gpu::Overlay::None {
+            return Err("--samples does not go with --mesh, --wireframe, --bounds or --uv".into());
+        }
+        if !program.cards.is_empty() {
+            eprintln!("--samples leaves out the {} cards", program.cards.len());
+        }
+    }
     let camera = aim(position, target)?;
     if !dump && !program.missing.is_empty() {
         eprintln!("not there, so green: {}", program.missing.join(", "));
@@ -1276,6 +1298,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let draw = |studio: &mut gpu::Studio, program: &mut slime::Program, camera| {
             if bounds {
                 program.outline()?;
+            }
+            if samples.is_some() {
+                program.light()?;
             }
             gpu::render(
                 studio,
@@ -1290,6 +1315,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     side: bake_resolution,
                     wire,
                 }),
+                samples,
             )
         };
         if let Some(list) = frames {

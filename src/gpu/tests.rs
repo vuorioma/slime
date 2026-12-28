@@ -56,6 +56,12 @@ fn validate_shader() {
         with(cards::CARDS),
         with(boxes::BOXES),
         mesh_shader(),
+        path_tracer(plain, false, false, [false, false]),
+        path_tracer(plain, false, false, [true, false]),
+        path_tracer(plain, false, false, [false, true]),
+        path_tracer(displaced, true, true, [false, true]),
+        path_tracer(every, true, true, [true, false]),
+        path_tracer(every, true, true, [true, true]),
         sky::shiny_shader(),
         sky::matte_shader(),
     ] {

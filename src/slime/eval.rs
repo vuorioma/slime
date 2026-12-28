@@ -2542,7 +2542,7 @@ fn share(value: &Value, what: &str) -> Result<f32> {
 }
 
 /// (material :color c :roughness r :metallic m :orm o :scale s :offset [x y]
-/// :mapping w :reflections 1 :emission e). What is left out is as in the default material, but
+/// :mapping w :reflections 1 :emission e :transmission t). What is left out is as in the default material, but
 /// beside an ORM map roughness and metallic are factors, and 1.
 fn material(a: &mut Args) -> Result<Material> {
     let mut material = Material::default();
@@ -2609,12 +2609,18 @@ fn material(a: &mut Args) -> Result<Material> {
             .truth()
             .map_err(|e| format!("reflections: {e}"))?;
     }
+    if let Some(transmission) = a.option("transmission") {
+        material.transmission = share(&transmission, "transmission")?;
+    }
     if let Some(emission) = a.option("emission") {
         let rgb = emission
             .vector(3)
             .map_err(|_| "emission needs [r g b]".to_owned())?;
         for (to, from) in material.emission.iter_mut().zip(&rgb) {
-            *to = share(&Value::Num(*from), "an emission component")?;
+            if *from < 0.0 {
+                return Err(format!("an emission component is 0 or more, not {from}"));
+            }
+            *to = *from;
         }
     }
     Ok(material)

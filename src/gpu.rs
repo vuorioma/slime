@@ -12,6 +12,8 @@ use wgpu::util::DeviceExt;
 use winit::{dpi::PhysicalSize, window::Window};
 
 const TRACE: &str = include_str!("trace.wgsl");
+/// What follows light in the render mode, in place of the fs of TRACE.
+const PATH: &str = include_str!("path.wgsl");
 const INTERPRETER: &str = include_str!("interpreter.wgsl");
 const DISPLACE: &str = include_str!("displace.wgsl");
 const TAPER: &str = include_str!("taper.wgsl");
@@ -85,52 +87,78 @@ pub fn shader(extras: Extras) -> &'static str {
 fn tracer(extras: Extras, carded: bool, triplanar: bool, orm: bool) -> &'static str {
     static SHADERS: [std::sync::OnceLock<String>; TRACERS] =
         [const { std::sync::OnceLock::new() }; TRACERS];
-    SHADERS[which_tracer(extras, carded, triplanar, orm)].get_or_init(|| {
-        let trace = if carded {
-            TRACE.to_owned()
-        } else {
-            without(TRACE, &["// cards"])
-        };
-        let trace = if triplanar {
-            trace
-        } else {
-            without(&trace, &["// triplanar", "// orm triplanar"])
-        };
-        let trace = if orm {
-            trace
-        } else {
-            without(&trace, &["// orm", "// orm triplanar"])
-        };
-        let trace = without(&trace, &[extras.unused()]);
-        let (interpreter, taper) = if extras.tapered {
-            (INTERPRETER.to_owned(), TAPER)
-        } else {
-            (without(INTERPRETER, &["// taper", "// taper uv"]), "")
-        };
-        let interpreter = if extras.morphed {
-            interpreter
-        } else {
-            without(&interpreter, &["// morph", "// morph uv"])
-        };
-        let (interpreter, wire) = if extras.wired {
-            (interpreter, WIRE)
-        } else {
-            (without(&interpreter, &["// wire", "// wire uv"]), "")
-        };
-        let (interpreter, displace) = if extras.displaced {
-            (interpreter, DISPLACE)
-        } else {
-            let plain = without(&interpreter, &["// displace"]);
-            (plain, "const MOST_STEPS = 512;")
-        };
-        let measures = without(
-            &interpreter,
-            &["// uv", "// taper uv", "// morph uv", "// wire uv"],
-        );
-        let places = without(&interpreter, &["// distance"]);
-        let sky = sky::SKY;
-        format!("{trace}\n{sky}\n{displace}\n{taper}\n{wire}\n{measures}\n{places}")
-    })
+    SHADERS[which_tracer(extras, carded, triplanar, orm)]
+        .get_or_init(|| assembled(TRACE, extras, carded, triplanar, orm))
+}
+
+/// The shader of the render mode, which leaves cards out. With `lamps` it aims
+/// rays at them, and with `glass` it runs on the records of a `Glass`.
+fn path_tracer(extras: Extras, triplanar: bool, orm: bool, [lamps, glass]: [bool; 2]) -> String {
+    let shared = TRACE.split("@fragment").next().unwrap_or(TRACE);
+    let marks: &[&str] = match (lamps, glass) {
+        (true, true) => &[],
+        (true, false) => &["// glass", "// lamps glass"],
+        (false, true) => &["// lamps", "// lamps glass"],
+        (false, false) => &["// lamps", "// glass", "// lamps glass"],
+    };
+    let path = without(PATH, marks);
+    let whole = assembled(&format!("{shared}{path}"), extras, false, triplanar, orm);
+    if glass {
+        whole.replace(
+            "for (var pc = 0u; pc < arrayLength(&code); pc++) {",
+            "for (var pc = records.x; pc < records.y; pc++) {",
+        )
+    } else {
+        whole
+    }
+}
+
+/// `trace` with the interpreter, and without the lines that a model does not need.
+fn assembled(trace: &str, extras: Extras, carded: bool, triplanar: bool, orm: bool) -> String {
+    let trace = if carded {
+        trace.to_owned()
+    } else {
+        without(trace, &["// cards"])
+    };
+    let trace = if triplanar {
+        trace
+    } else {
+        without(&trace, &["// triplanar", "// orm triplanar"])
+    };
+    let trace = if orm {
+        trace
+    } else {
+        without(&trace, &["// orm", "// orm triplanar"])
+    };
+    let trace = without(&trace, &[extras.unused()]);
+    let (interpreter, taper) = if extras.tapered {
+        (INTERPRETER.to_owned(), TAPER)
+    } else {
+        (without(INTERPRETER, &["// taper", "// taper uv"]), "")
+    };
+    let interpreter = if extras.morphed {
+        interpreter
+    } else {
+        without(&interpreter, &["// morph", "// morph uv"])
+    };
+    let (interpreter, wire) = if extras.wired {
+        (interpreter, WIRE)
+    } else {
+        (without(&interpreter, &["// wire", "// wire uv"]), "")
+    };
+    let (interpreter, displace) = if extras.displaced {
+        (interpreter, DISPLACE)
+    } else {
+        let plain = without(&interpreter, &["// displace"]);
+        (plain, "const MOST_STEPS = 512;")
+    };
+    let measures = without(
+        &interpreter,
+        &["// uv", "// taper uv", "// morph uv", "// wire uv"],
+    );
+    let places = without(&interpreter, &["// distance"]);
+    let sky = sky::SKY;
+    format!("{trace}\n{sky}\n{displace}\n{taper}\n{wire}\n{measures}\n{places}")
 }
 
 /// How many forms the tracer has, and the place of one among them.
@@ -1235,7 +1263,7 @@ impl Renderer {
         let materials = Materials::new(&device, &queue, program, None);
         let code = Records::new(&device, program);
         let sky = sky::Sky::new(&device, &queue, own_sky.as_ref());
-        let bindings = bind(&device, &pipeline, &frame, &code, &materials, &sky);
+        let bindings = bind(&device, &pipeline, &frame, &code, &materials, &sky, false);
         let cards = Cards::new(&device, &queue, program, &frame, &sky, Shows::Colour, None);
         let gui = egui_wgpu::Renderer::new(&device, config.format, None, 1, false);
         let show = fullscreen(&device, config.format, SHOW, "Show the picture");
@@ -1331,6 +1359,7 @@ impl Renderer {
             &self.code,
             &self.materials,
             &self.sky,
+            false,
         );
     }
 
@@ -1779,6 +1808,8 @@ fn fits(device: &wgpu::Device, program: &Program) -> Result<(), String> {
 struct Tracers {
     format: wgpu::TextureFormat,
     made: [Option<wgpu::RenderPipeline>; TRACERS],
+    /// Those of the render mode, by the same places and whether there are lamps and glass.
+    paths: std::collections::HashMap<(usize, [bool; 2]), wgpu::RenderPipeline>,
 }
 
 impl Tracers {
@@ -1786,7 +1817,11 @@ impl Tracers {
         let plain = fullscreen(device, format, shader(Extras::default()), "Sphere tracing");
         let mut made = [const { None }; TRACERS];
         made[0] = Some(plain);
-        Self { format, made }
+        Self {
+            format,
+            made,
+            paths: Default::default(),
+        }
     }
 
     /// The one that this program needs.
@@ -1806,6 +1841,22 @@ impl Tracers {
         };
         self.made[which_tracer(extras, carded, triplanar, orm)]
             .get_or_insert_with(make)
+            .clone()
+    }
+
+    /// The one that draws this program in the render mode.
+    fn path(&mut self, device: &wgpu::Device, program: &Program) -> wgpu::RenderPipeline {
+        let extras = Extras::of(program);
+        let triplanar = program.materials.iter().any(|m| m.triplanar);
+        let orm = program.materials.iter().any(|m| m.orm.is_some());
+        let more = [!program.lamps.is_empty(), program.glass.is_some()];
+        let make = || {
+            let shader = path_tracer(extras, triplanar, orm, more);
+            fullscreen(device, self.format, &shader, "Path tracing")
+        };
+        self.paths
+            .entry((which_tracer(extras, false, triplanar, orm), more))
+            .or_insert_with(make)
             .clone()
     }
 }
@@ -2126,7 +2177,8 @@ impl Studio {
 /// grid, with the camera a quarter turn further around the Y axis in each:
 /// front and right on top, back and left below. With `meshed` the image
 /// shows the mesh of that resolution instead of the traced surface, and
-/// the edges of its triangles if the flag is set.
+/// the edges of its triangles if the flag is set. With `samples` it is drawn
+/// in the render mode, with so many of them for each pixel.
 #[allow(clippy::too_many_arguments)]
 pub fn render(
     studio: &mut Studio,
@@ -2137,6 +2189,7 @@ pub fn render(
     look: Look,
     camera: Option<Camera>,
     meshed: Option<MeshView>,
+    samples: Option<u32>,
 ) -> Result<Image, Box<dyn std::error::Error>> {
     let (cameras, across, [width, height]) = match camera {
         Some(camera) => (vec![camera], 1, size),
@@ -2165,9 +2218,78 @@ pub fn render(
     // A row in a buffer takes a multiple of so many bytes.
     let row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
     let format = Studio::FORMAT;
-    let pipeline = tracers.of(device, program);
-    let bindings = bind(device, &pipeline, frame, code, materials, sky);
-    let mut cards = Cards::new(device, queue, program, frame, sky, Shows::Colour, None);
+    let sums = samples.map(|_| {
+        let size = 16 * width as u64 * height as u64;
+        let most = device.limits().max_storage_buffer_binding_size as u64;
+        if size > most {
+            return Err(format!(
+                "with samples this GPU takes {} pixels at most",
+                most / 16
+            ));
+        }
+        Ok(device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Sums of the samples"),
+            size,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        }))
+    });
+    let sums = sums.transpose()?;
+    let pipeline = match samples {
+        Some(_) => tracers.path(device, program),
+        None => tracers.of(device, program),
+    };
+    let parted = samples.and(program.glass.as_ref());
+    let parted = parted.map(|glass| Records::parted(device, glass));
+    let code = parted.as_ref().unwrap_or(code);
+    let bindings = bind(
+        device,
+        &pipeline,
+        frame,
+        code,
+        materials,
+        sky,
+        samples.is_some(),
+    );
+    let sums = sums.map(|sums| {
+        let glass = program.glass.as_ref().map(|glass| {
+            let ([x, y, z], [w, h, d]) = (glass.centre, glass.half);
+            let first = f32::from_bits(glass.first as u32);
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Glass"),
+                contents: bytemuck::cast_slice(&[x, y, z, first, w, h, d, 0.0]),
+                usage: wgpu::BufferUsages::UNIFORM,
+            })
+        });
+        let lamps = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Lamps"),
+            contents: bytemuck::cast_slice(&program.lamps),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        let mut entries = vec![wgpu::BindGroupEntry {
+            binding: 0,
+            resource: sums.as_entire_binding(),
+        }];
+        if !program.lamps.is_empty() {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 1,
+                resource: lamps.as_entire_binding(),
+            });
+        }
+        entries.extend(glass.as_ref().map(|glass| wgpu::BindGroupEntry {
+            binding: 2,
+            resource: glass.as_entire_binding(),
+        }));
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Sums of the samples"),
+            layout: &pipeline.get_bind_group_layout(1),
+            entries: &entries,
+        })
+    });
+    let mut cards = match samples {
+        Some(_) => None,
+        None => Cards::new(device, queue, program, frame, sky, Shows::Colour, None),
+    };
     let extent = wgpu::Extent3d {
         width,
         height,
@@ -2263,6 +2385,25 @@ pub fn render(
                 let (buffers, wire) = (buffers.as_ref(), wire.as_ref());
                 draw_meshes(&mut encoder, &view, depth, buffers, filled, wire);
             }
+            None if sums.is_some() => {
+                settle(device, queue);
+                let mut each = None;
+                for sample in 0..samples.unwrap_or(1) {
+                    values[0][3] = sample as f32;
+                    queue.write_buffer(frame, 0, bytemuck::cast_slice(&values));
+                    let mut refining = Refining::new(width, height, each);
+                    while let Some(tile) = refining.next() {
+                        let layer = sums.as_ref();
+                        let time =
+                            trace_tile(device, queue, &view, &pipeline, &bindings, layer, tile);
+                        slowest = slowest.max(time);
+                        refining.took(tile, time);
+                    }
+                    spent += refining.spent;
+                    // The next one takes about as long.
+                    each = Some(refining.worst);
+                }
+            }
             // Tile by tile, since a whole view of a large model can take
             // longer than TIMEOUT.
             None => {
@@ -2332,8 +2473,8 @@ pub fn render(
 
 /// Each material as the tracer reads it: red, green, blue and -1, or for an
 /// image its offset, nothing and its layer; then roughness, metalness, the scale of the
-/// image and 1 if it is triplanar; then the emission and an
-/// unused one; then the offset, the layer of the ORM map or -1, and 1
+/// image and 1 if it is triplanar; then the emission and how much light
+/// goes through; then the offset, the layer of the ORM map or -1, and 1
 /// if it reflects the model.
 /// `layers` has the layer of each material's image, and then of each one's map.
 fn material_data(program: &Program, layers: &[Option<usize>]) -> Vec<[[f32; 4]; 4]> {
@@ -2358,7 +2499,7 @@ fn material_data(program: &Program, layers: &[Option<usize>]) -> Vec<[[f32; 4]; 
                 material.scale,
                 material.triplanar as u8 as f32,
             ],
-            [red, green, blue, 0.0],
+            [red, green, blue, material.transmission],
             [
                 material.offset[0],
                 material.offset[1],
@@ -2579,6 +2720,16 @@ impl Records {
         });
         Self { code }
     }
+
+    /// What the render mode reads of a model with glass.
+    fn parted(device: &wgpu::Device, glass: &crate::slime::Glass) -> Self {
+        let code = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Slime instructions, opaque and clear"),
+            contents: bytemuck::cast_slice(&glass.ops),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        Self { code }
+    }
 }
 
 fn bind(
@@ -2588,10 +2739,13 @@ fn bind(
     records: &Records,
     materials: &Materials,
     sky: &sky::Sky,
+    path: bool,
 ) -> wgpu::BindGroup {
     let mut entries = materials.entries();
     entries.extend(materials.heights.as_ref().map(Heights::entry));
     entries.extend(sky.entries());
+    // The render mode has no use for a blurred sky.
+    entries.retain(|entry| !path || ![8, 14].contains(&entry.binding));
     for (binding, buffer) in [&records.code, frame].into_iter().enumerate() {
         entries.push(wgpu::BindGroupEntry {
             binding: binding as u32,

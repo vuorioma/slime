@@ -7,6 +7,8 @@ mod curve;
 mod dump;
 mod emit;
 mod eval;
+mod glass;
+mod lamps;
 #[cfg(test)]
 pub mod measure;
 #[cfg(not(test))]
@@ -24,6 +26,7 @@ use crate::texture::Image;
 use bounds::{Aabb, Placement};
 pub use boxes::boxes;
 pub use cards::Card;
+pub use glass::Glass;
 #[cfg(test)]
 pub use code::without_skips;
 use code::*;
@@ -69,8 +72,10 @@ pub struct Material {
     /// Whether it reflects the model where it is smooth, when reflections are on.
     pub reflections: bool,
     /// The light that the surface gives off by itself: red, green and blue
-    /// from 0 to 1.
+    /// from 0. More than 1 is brighter than a screen shows.
     pub emission: [f32; 3],
+    /// How much of the light that it does not reflect goes through it.
+    pub transmission: f32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -94,6 +99,7 @@ impl Default for Material {
             triplanar: false,
             reflections: false,
             emission: [0.0; 3],
+            transmission: 0.0,
         }
     }
 }
@@ -136,6 +142,11 @@ pub struct Program {
     /// outermost union. The least nested come first. Only the Box view needs
     /// them, so they are empty until `outline`.
     pub outlines: Vec<[[f32; 4]; 4]>,
+    /// Boxes around what glows, for the render mode to aim at. Empty until `light`.
+    pub lamps: Vec<[[f32; 4]; 4]>,
+    /// The model parted into what is opaque and what is clear, also for the render
+    /// mode and by `light`. None without glass.
+    pub glass: Option<Glass>,
     /// The numeric inputs of the entry function. Their values are written into the
     /// records, so call `refresh` after changing one.
     pub params: Vec<Parameter>,
@@ -245,24 +256,41 @@ impl Program {
         Ok(())
     }
 
-    /// Finds the boxes to draw, if that has not been done.
-    pub fn outline(&mut self) -> Result<()> {
-        if !self.outlines.is_empty() || self.bound.is_none() {
-            return Ok(());
+    /// Finds the lamps and the glass that the render mode needs, if there are any.
+    pub fn light(&mut self) -> Result<()> {
+        if self.materials.iter().any(|m| m.emission != [0.0; 3]) {
+            let shape = self.shape()?;
+            self.lamps = lamps::find(&shape, &self.materials);
         }
+        if self.materials.iter().any(|m| m.transmission > 0.0) {
+            let shape = self.shape()?;
+            self.glass = glass::find(&shape, &self.materials)?;
+        }
+        Ok(())
+    }
+
+    /// The shape that this program was made from, which is made again if
+    /// another one was built since.
+    fn shape(&mut self) -> Result<Shape> {
         let shape = |number: u64| {
             MEMORY.with_borrow(|memory| {
                 let (of, shape) = memory.as_ref()?.shape.as_ref()?;
                 (*of == number).then(|| shape.clone())
             })
         };
-        let shape = match shape(self.number) {
-            Some(shape) => shape,
-            None => {
-                self.refresh()?;
-                shape(self.number).ok_or("the shape is gone")?
-            }
-        };
+        if let Some(shape) = shape(self.number) {
+            return Ok(shape);
+        }
+        self.refresh()?;
+        Ok(shape(self.number).ok_or("the shape is gone")?)
+    }
+
+    /// Finds the boxes to draw, if that has not been done.
+    pub fn outline(&mut self) -> Result<()> {
+        if !self.outlines.is_empty() || self.bound.is_none() {
+            return Ok(());
+        }
+        let shape = self.shape()?;
         let Some(Bound { centre, half, turn }) = self.bound else {
             return Ok(());
         };
@@ -659,6 +687,8 @@ fn build(memory: &mut Memory, entry: &str, chosen: &[Parameter]) -> Result<Progr
         distances,
         bound: cull.then_some(Bound { centre, half, turn }),
         outlines: Vec::new(),
+        lamps: Vec::new(),
+        glass: None,
         params,
         span,
         materials,
