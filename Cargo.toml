@@ -13,6 +13,8 @@ bytemuck = "1.21"
 egui = { version = "0.31", default-features = false }
 egui-wgpu = { version = "0.31", default-features = false }
 egui-winit = { version = "0.31", default-features = false }
+# Loads Open Image Denoise, if it is there. wgpu uses it too.
+libloading = "0.8"
 # A faster allocator: a third less time to read a large file.
 mimalloc = { version = "0.1", default-features = false }
 pollster = "0.4"

@@ -8,6 +8,8 @@ pub(super) struct Paths {
     /// Groups 0 and 1 of the pipeline.
     pub bindings: wgpu::BindGroup,
     pub layer: wgpu::BindGroup,
+    /// The sums of the light, the colours and the normals of the samples.
+    sums: [wgpu::Buffer; 3],
     /// How many samples each pixel has.
     pub taken: u32,
     /// The next one, while its tiles are traced.
@@ -19,7 +21,7 @@ pub(super) struct Paths {
     pub slowest: Duration,
 }
 
-/// What the sums of the samples take for a picture of this size, in bytes.
+/// What each of the sums of the samples takes for a picture of this size, in bytes.
 fn space([width, height]: [u32; 2]) -> u64 {
     16 * width as u64 * height as u64
 }
@@ -55,11 +57,13 @@ impl Paths {
         let parted = parted.map(|glass| Records::parted(device, glass));
         let code = parted.as_ref().unwrap_or(code);
         let bindings = bind(device, &pipeline, frame, code, materials, sky, true);
-        let sums = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Sums of the samples"),
-            size: space(size),
-            usage: wgpu::BufferUsages::STORAGE,
-            mapped_at_creation: false,
+        let sums = [(); 3].map(|()| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Sums of the samples"),
+                size: space(size),
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            })
         });
         let filled = |label, contents: &[u8], usage| {
             let contents = wgpu::util::BufferInitDescriptor {
@@ -69,7 +73,7 @@ impl Paths {
             };
             device.create_buffer_init(&contents)
         };
-        let mut buffers = vec![(0, sums)];
+        let mut buffers = Vec::new();
         if !program.lamps.is_empty() {
             let lamps = bytemuck::cast_slice(&program.lamps);
             buffers.push((1, filled("Lamps", lamps, wgpu::BufferUsages::STORAGE)));
@@ -81,10 +85,12 @@ impl Paths {
             let numbers = bytemuck::cast_slice(&numbers);
             buffers.push((2, filled("Glass", numbers, wgpu::BufferUsages::UNIFORM)));
         }
-        let entries: Vec<_> = buffers
-            .iter()
+        let [light, colours, normals] = &sums;
+        let entries: Vec<_> = [(0, light), (3, colours), (4, normals)]
+            .into_iter()
+            .chain(buffers.iter().map(|(binding, buffer)| (*binding, buffer)))
             .map(|(binding, buffer)| wgpu::BindGroupEntry {
-                binding: *binding,
+                binding,
                 resource: buffer.as_entire_binding(),
             })
             .collect();
@@ -97,6 +103,7 @@ impl Paths {
             pipeline,
             bindings,
             layer,
+            sums,
             taken: 0,
             refining: None,
             each: None,
@@ -148,5 +155,54 @@ impl Paths {
                 self.taken += 1;
             }
         }
+    }
+
+    /// The averages of the samples so far, for a picture of this size.
+    pub fn read(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        size: [u32; 2],
+    ) -> Result<denoise::Noisy, String> {
+        let bytes = space(size);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let copies = self.sums.each_ref().map(|sums| {
+            let copy = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Sums of the samples, to read"),
+                size: bytes,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            encoder.copy_buffer_to_buffer(sums, 0, &copy, 0, bytes);
+            copy
+        });
+        queue.submit([encoder.finish()]);
+        let (sender, mapped) = std::sync::mpsc::channel();
+        for copy in &copies {
+            let sender = sender.clone();
+            copy.slice(..).map_async(wgpu::MapMode::Read, move |result| {
+                let _ = sender.send(result);
+            });
+        }
+        device.poll(wgpu::Maintain::Wait);
+        for _ in &copies {
+            let result = mapped.recv().map_err(|e| e.to_string())?;
+            result.map_err(|e| e.to_string())?;
+        }
+        let views = copies.each_ref().map(|copy| copy.slice(..).get_mapped_range());
+        let [light, colours, normals] = views
+            .each_ref()
+            .map(|view| bytemuck::cast_slice::<u8, [f32; 4]>(view));
+        let pixels = light.iter().zip(colours).zip(normals);
+        let pixels = pixels.map(|((light, colour), normal)| {
+            // The last number counts the samples.
+            let part = 1.0 / light[3].max(1.0);
+            let [[r, g, b, _], [cr, cg, cb, _], [x, y, z, _]] = [light, colour, normal];
+            [r, g, b, cr, cg, cb, x, y, z].map(|sum| sum * part)
+        });
+        Ok(denoise::Noisy {
+            size,
+            pixels: pixels.collect(),
+        })
     }
 }

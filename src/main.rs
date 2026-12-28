@@ -92,9 +92,13 @@ struct App {
     /// How much of the sharp picture is there, in percent, while it is
     /// traced tile by tile.
     refined: Option<u32>,
-    /// How many samples a pixel has in the Render view, and how many it gets.
+    /// How many samples a pixel has in the Render view.
     sampled: Option<u32>,
-    samples: u32,
+    /// How many it gets, and whether they are denoised.
+    quality: gpu::Quality,
+    /// Whether the picture is without noise now, and whether that can be had.
+    cleaned: bool,
+    can_denoise: bool,
     /// The file's modification time when it was last loaded or tried.
     modified: Option<SystemTime>,
     last_poll: Instant,
@@ -473,9 +477,13 @@ impl App {
                 ui.checkbox(&mut look.sky, "sky behind (Space)");
                 let render = self.view == gpu::View::Render;
                 if render {
-                    let samples = egui::Slider::new(&mut self.samples, 1..=4096).logarithmic(true);
+                    let samples = egui::Slider::new(&mut self.quality.samples, 1..=4096).logarithmic(true);
                     ui.add(samples.text("samples"))
                         .on_hover_text("How many random paths of light each pixel gets. More of them leave less noise");
+                    let denoise = egui::Checkbox::new(&mut self.quality.denoise, "denoise");
+                    ui.add_enabled(self.can_denoise, denoise)
+                        .on_hover_text("Take the rest of the noise out, which can take fine detail with it")
+                        .on_disabled_hover_text("Run get-oidn.ps1 in Slime's folder to download Open Image Denoise, and start Slime again");
                     if !self.program.cards.is_empty() {
                         ui.weak("Render leaves the cards out");
                     }
@@ -594,7 +602,8 @@ impl App {
                     } else if self.divisor > 1 {
                         text = format!("1/{} resolution, {text}", self.divisor);
                     } else if let Some(sampled) = self.sampled {
-                        text = format!("{sampled} of {} samples, {text}", self.samples);
+                        let clean = if self.cleaned { ", denoised" } else { "" };
+                        text = format!("{sampled} of {} samples{clean}, {text}", self.quality.samples);
                     }
                 }
                 for (what, now) in [("exporting", exporting), ("meshing", meshing)] {
@@ -891,8 +900,18 @@ impl ApplicationHandler<PathBuf> for App {
                     &self.camera,
                     self.look,
                     depth,
-                    self.samples,
+                    self.quality,
                 );
+                match gpu.denoise() {
+                    // Another frame shows it when it is there.
+                    Ok(true) => gpu.window.request_redraw(),
+                    Ok(false) => {}
+                    Err(e) => {
+                        self.message = Some(e);
+                        (self.quality.denoise, self.can_denoise) = (false, false);
+                    }
+                }
+                self.cleaned = gpu.cleaned();
                 let drawn = gpu.draw(
                     self.view,
                     &shapes,
@@ -1084,6 +1103,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut frames = None;
     let mut size = None;
     let mut samples = None;
+    let mut denoise = false;
     let mut position = None;
     let mut target = None;
     let mut export_to = None;
@@ -1136,6 +1156,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else if arg == "--size" {
             let given = args.next().ok_or("--size needs a width and a height")?;
             size = Some(size_from(&given.to_string_lossy())?);
+        } else if arg == "--denoise" {
+            denoise = true;
         } else if arg == "--samples" {
             let given = args.next().ok_or("--samples needs a number")?;
             let number = given.to_string_lossy().parse().ok();
@@ -1209,7 +1231,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             look.light |= option.starts_with("--light");
         } else if arg == "--help" || arg == "-h" {
             println!(
-                "slime [--dump] [--boxes [names]] [--render out.png [--frames list.txt] [--size WxH] [--samples n] [--bounds [--box-depth n]] [--uv] [--sky] [--contact-shadows x] [--light x] [--light-azimuth x] [--light-altitude x] [--light-size x] [--sky-light x] [--warm-cool x] [--mesh] [--wireframe] [--camera-position x,y,z]\n      \
+                "slime [--dump] [--boxes [names]] [--render out.png [--frames list.txt] [--size WxH] [--samples n [--denoise]] [--bounds [--box-depth n]] [--uv] [--sky] [--contact-shadows x] [--light x] [--light-azimuth x] [--light-altitude x] [--light-size x] [--sky-light x] [--warm-cool x] [--mesh] [--wireframe] [--camera-position x,y,z]\n      \
                  [--camera-target x,y,z]] [--export out.glb] [--resolution n] [--bake-resolution n] [--keep-images] [--shape name] [--set name=value]... [--no-cull]\n      \
                  [file.slime]\n\
                  slime --benchmark [--save-baseline]\n  \
@@ -1223,6 +1245,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                  --size    How many pixels wide and high a rendered picture is, as in 1280x720. 768x768 unless given.\n  \
                  --samples  Follow light through the model, with so many random paths for each pixel, so that lamps light\n            \
                  what is around them. 16 is a rough preview, and 256 or more a clean picture.\n  \
+                 --denoise  Take the noise out of that picture, so that 32 samples or so are enough. Needs Open Image\n            \
+                 Denoise, which get-oidn.ps1 downloads.\n  \
                  --bounds  Draw the bounding boxes of the model and of every union instead of the surface.\n  \
                  --box-depth  Show the boxes of unions nested this deeply. As many levels as fit in 5000 boxes unless given.\n  \
                  --uv      Draw a checkerboard of the texture coordinates in the rendered views, instead of the materials.\n  \
@@ -1300,6 +1324,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if size.is_some() && render.is_none() {
         return Err("--size needs --render".into());
     }
+    if denoise && samples.is_none() {
+        return Err("--denoise needs --samples".into());
+    }
     if samples.is_some() {
         if render.is_none() {
             return Err("--samples needs --render".into());
@@ -1337,7 +1364,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     side: bake_resolution,
                     wire,
                 }),
-                samples,
+                samples.map(|samples| gpu::Quality { samples, denoise }),
             )
         };
         if let Some(list) = frames {
@@ -1416,6 +1443,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let events = EventLoop::<PathBuf>::with_user_event().build()?;
     let usual = gpu::Look::for_window();
+    let can_denoise = gpu::denoise::library().is_some();
     let mut app = App {
         dropped: events.create_proxy(),
         program,
@@ -1429,7 +1457,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         divisor: 1,
         refined: None,
         sampled: None,
-        samples: 256,
+        quality: gpu::Quality {
+            denoise: can_denoise,
+            ..Default::default()
+        },
+        cleaned: false,
+        can_denoise,
         view: gpu::View::Fast,
         box_depth: None,
         look: if look == gpu::Look::default() {

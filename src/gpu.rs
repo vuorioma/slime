@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 use wgpu::util::DeviceExt;
 use winit::{dpi::PhysicalSize, window::Window};
 
-const TRACE: &str = include_str!("trace.wgsl");
+const TRACE: &str = concat!(include_str!("on_screen.wgsl"), include_str!("trace.wgsl"));
+/// The part of it that says how light is shown on a screen.
+const ON_SCREEN: &str = include_str!("on_screen.wgsl");
 /// What follows light in the render mode, in place of the fs of TRACE.
 const PATH: &str = include_str!("path.wgsl");
 const INTERPRETER: &str = include_str!("interpreter.wgsl");
@@ -396,6 +398,24 @@ impl Look {
     }
 }
 
+/// How well the render mode draws.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Quality {
+    /// How many random paths of light a pixel gets.
+    pub samples: u32,
+    /// Whether to take the noise out of what they come to.
+    pub denoise: bool,
+}
+
+impl Default for Quality {
+    fn default() -> Self {
+        Self {
+            samples: 256,
+            denoise: false,
+        }
+    }
+}
+
 impl View {
     pub const ALL: [View; 7] = [
         View::Fast,
@@ -693,8 +713,14 @@ pub struct Renderer {
     cards: Option<Cards>,
     /// What draws the traced picture when that is one of the render mode.
     paths: Option<paths::Paths>,
-    /// How many samples a pixel of it gets.
-    samples: u32,
+    /// How many samples a pixel of it gets, and whether they are denoised.
+    quality: Quality,
+    /// None: nothing has been denoised yet.
+    denoiser: Option<denoise::Denoiser>,
+    /// The last picture without noise of this view, and how many samples the
+    /// last one that was sent to be cleaned had.
+    clean: Option<Picture>,
+    cleaned: u32,
     gui: egui_wgpu::Renderer,
     /// Tracing is slow, so the traced model is kept as a picture and only
     /// traced again when what it shows has changed.
@@ -1162,6 +1188,7 @@ pub async fn mesh_headless(
 struct Picture {
     /// Width and height in pixels.
     size: [u32; 2],
+    texture: wgpu::Texture,
     view: wgpu::TextureView,
     bindings: wgpu::BindGroup,
 }
@@ -1183,7 +1210,9 @@ fn picture(
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
     let view = texture.create_view(&Default::default());
@@ -1209,6 +1238,7 @@ fn picture(
     });
     Picture {
         size,
+        texture,
         view,
         bindings,
     }
@@ -1279,7 +1309,10 @@ impl Renderer {
             boxes,
             cards,
             paths: None,
-            samples: 0,
+            quality: Quality::default(),
+            denoiser: None,
+            clean: None,
+            cleaned: 0,
             gui,
             picture,
             show,
@@ -1432,7 +1465,7 @@ impl Renderer {
     /// Says what the next picture should show. Returns whether that differs
     /// from the picture there is, so that `draw` will trace. `look` is
     /// how the traced views shade it, `depth` is how deeply nested a box the Box
-    /// view shows, and `samples` is how many a pixel gets in the render mode.
+    /// view shows, and `quality` is how well the render mode draws.
     pub fn update(
         &mut self,
         program: &Program,
@@ -1440,9 +1473,9 @@ impl Renderer {
         camera: &Camera,
         look: Look,
         depth: u32,
-        samples: u32,
+        quality: Quality,
     ) -> bool {
-        self.samples = samples;
+        self.quality = quality;
         if self.sky_stale {
             self.sky_stale = false;
             self.paths = None;
@@ -1489,6 +1522,8 @@ impl Renderer {
             .write_buffer(&self.frame, 0, bytemuck::cast_slice(&frame));
         self.pending = Some(frame);
         self.changed = Instant::now();
+        self.clean = None;
+        self.cleaned = 0;
         self.level = None;
         self.refining = None;
         self.finished = false;
@@ -1582,7 +1617,7 @@ impl Renderer {
                 &self.picture.view,
                 &self.frame,
                 frame,
-                self.samples,
+                self.quality.samples,
                 TILES,
             );
             last = Some(paths.spent);
@@ -1592,7 +1627,47 @@ impl Renderer {
 
     /// Whether the sharp picture is there and gets more samples.
     fn unsampled(&self) -> bool {
-        self.sampled().is_some_and(|taken| taken < self.samples)
+        self.sampled().is_some_and(|taken| taken < self.quality.samples)
+    }
+
+    /// Whether what `draw` shows is without noise.
+    pub fn cleaned(&self) -> bool {
+        self.quality.denoise && self.paths.is_some() && self.clean.is_some()
+    }
+
+    /// Has the picture cleaned each time that it has twice as many samples, and
+    /// when it has them all. Returns whether one is still to come, or an error,
+    /// after which there will be none.
+    pub fn denoise(&mut self) -> Result<bool, String> {
+        if let Some(denoiser) = &mut self.denoiser {
+            if let Some((of, clean)) = denoiser.receive() {
+                let clean = clean?;
+                if of == self.changed && self.paths.is_some() {
+                    let size = [self.config.width, self.config.height];
+                    let shown = picture(&self.device, self.config.format, size, &self.show);
+                    let toner = &denoiser.toner;
+                    toner.paint(&self.device, &self.queue, &clean, &shown.view);
+                    self.clean = Some(shown);
+                }
+            }
+        }
+        let Some(taken) = self.sampled().filter(|_| self.quality.denoise) else {
+            return Ok(false);
+        };
+        let all = taken >= self.quality.samples;
+        let due = taken > self.cleaned && (all || taken >= 2 * self.cleaned);
+        let denoiser = self
+            .denoiser
+            .get_or_insert_with(|| denoise::Denoiser::new(&self.device, self.config.format));
+        if due && !denoiser.busy && self.changed.elapsed() >= SETTLE {
+            if let Some(paths) = &self.paths {
+                let size = [self.config.width, self.config.height];
+                let noisy = paths.read(&self.device, &self.queue, size)?;
+                denoiser.send(self.changed, noisy);
+                self.cleaned = taken;
+            }
+        }
+        Ok(denoiser.busy || due)
     }
 
     /// What traces the picture: the pipeline and its groups 0 and 1.
@@ -1740,7 +1815,10 @@ impl Renderer {
                 &mut encoder,
                 &view,
                 &self.show,
-                &self.picture.bindings,
+                match &self.clean {
+                    Some(clean) if self.cleaned() => &clean.bindings,
+                    _ => &self.picture.bindings,
+                },
                 None,
             );
         }
@@ -2200,6 +2278,8 @@ pub struct Studio {
     sky: sky::Sky,
     /// The materials and the records of the last program.
     loaded: Option<(Materials, Records)>,
+    /// What takes the noise out of pictures, once one asked for that.
+    denoiser: Option<(denoise::Filter, denoise::Toner)>,
 }
 
 impl Studio {
@@ -2221,6 +2301,7 @@ impl Studio {
             queue,
             frame,
             loaded: None,
+            denoiser: None,
         })
     }
 
@@ -2240,8 +2321,8 @@ impl Studio {
 /// grid, with the camera a quarter turn further around the Y axis in each:
 /// front and right on top, back and left below. With `meshed` the image
 /// shows the mesh of that resolution instead of the traced surface, and
-/// the edges of its triangles if the flag is set. With `samples` it is drawn
-/// in the render mode, with so many of them for each pixel.
+/// the edges of its triangles if the flag is set. With `quality` it is drawn
+/// in the render mode.
 #[allow(clippy::too_many_arguments)]
 pub fn render(
     studio: &mut Studio,
@@ -2252,7 +2333,7 @@ pub fn render(
     look: Look,
     camera: Option<Camera>,
     meshed: Option<MeshView>,
-    samples: Option<u32>,
+    quality: Option<Quality>,
 ) -> Result<Image, Box<dyn std::error::Error>> {
     let (cameras, across, [width, height]) = match camera {
         Some(camera) => (vec![camera], 1, size),
@@ -2272,6 +2353,7 @@ pub fn render(
         frame,
         sky,
         loaded,
+        denoiser,
     } = studio;
     let (materials, code) = loaded.as_ref().ok_or("There is no program to draw")?;
     let most = device.limits().max_texture_dimension_2d;
@@ -2281,16 +2363,19 @@ pub fn render(
     // A row in a buffer takes a multiple of so many bytes.
     let row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
     let format = Studio::FORMAT;
-    if samples.is_some() {
+    if quality.is_some() {
         paths::fits(device, [width, height])?;
     }
-    let mut paths = samples.map(|_| {
+    if quality.is_some_and(|quality| quality.denoise) && denoiser.is_none() {
+        *denoiser = Some((denoise::Filter::load()?, denoise::Toner::new(device, format)));
+    }
+    let mut paths = quality.map(|_| {
         let size = [width, height];
         paths::Paths::new(device, tracers, program, frame, code, materials, sky, size)
     });
     let pipeline = tracers.of(device, program);
     let bindings = bind(device, &pipeline, frame, code, materials, sky, false);
-    let mut cards = match samples {
+    let mut cards = match quality {
         Some(_) => None,
         None => Cards::new(device, queue, program, frame, sky, Shows::Colour, None),
     };
@@ -2391,12 +2476,16 @@ pub fn render(
             }
             None if paths.is_some() => {
                 settle(device, queue);
-                if let Some(paths) = &mut paths {
+                if let (Some(paths), Some(quality)) = (&mut paths, quality) {
                     paths.restart(0, None);
-                    let most = samples.unwrap_or(1);
+                    let most = quality.samples;
                     paths.sample((device, queue), &view, frame, values, most, Duration::MAX);
                     spent += paths.spent;
                     slowest = slowest.max(paths.slowest);
+                    if let (true, Some((filter, toner))) = (quality.denoise, &denoiser) {
+                        let clean = filter.clean(&paths.read(device, queue, [width, height])?)?;
+                        toner.paint(device, queue, &clean, &view);
+                    }
                 }
             }
             // Tile by tile, since a whole view of a large model can take
@@ -2757,6 +2846,7 @@ fn bind(
 pub mod benchmark;
 mod boxes;
 mod cards;
+pub mod denoise;
 pub mod field;
 mod paths;
 mod sky;

@@ -4,6 +4,12 @@
 
 // The sum of the samples of each pixel so far, a row after the other.
 @group(1) @binding(0) var<storage, read_write> sums: array<vec4f>;
+// The same of the colour of the surface that the pixel shows, and of its normal.
+// They tell the denoiser where one thing ends and another begins.
+@group(1) @binding(3) var<storage, read_write> colours: array<vec4f>;
+@group(1) @binding(4) var<storage, read_write> normals: array<vec4f>;
+var<private> seen_colour: vec3f;
+var<private> seen_normal: vec3f;
 
 // A box around something that glows, as lamps.rs finds them.
 struct Lamp {
@@ -421,6 +427,9 @@ fn mirrored_inside(facing: f32) -> f32 {
 
 // The light that comes to the eye along this ray.
 fn followed(eye: vec3f, ray: vec3f, sample: u32, seed: u32) -> vec3f {
+    // As for the sky.
+    seen_colour = vec3f(1.0);
+    seen_normal = vec3f(0.0);
     let sun = the_sun();
     let sun_axes = beside(frame.light.xyz);
     var start = eye;
@@ -545,6 +554,13 @@ fn followed(eye: vec3f, ray: vec3f, sample: u32, seed: u32) -> vec3f {
         light += select(min(left * glow, vec3f(BRIGHTEST)), left * glow, first);
 
         let base = material.colour.rgb;
+        if first {
+            seen_colour = min(left, vec3f(1.0));
+            var own_colour = base;
+            if in_glass { own_colour = vec3f(1.0); } // glass
+            seen_colour *= own_colour;
+            seen_normal = normal;
+        }
         let roughness = clamp(material.finish.x, 0.0, 1.0);
         let metal = clamp(material.finish.y, 0.0, 1.0);
         let alpha = max(roughness * roughness, 0.0005);
@@ -639,7 +655,15 @@ fn fs(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
     // One bad sample must not spoil the pixel for good.
     if !(dot(light, light) < 1e20) { light = vec3f(0.0); }
     var sum = vec4f(light, 1.0);
-    if sample > 0u { sum += sums[place]; }
+    var colour = vec4f(seen_colour, 1.0);
+    var normal = vec4f(seen_normal, 1.0);
+    if sample > 0u {
+        sum += sums[place];
+        colour += colours[place];
+        normal += normals[place];
+    }
     sums[place] = sum;
+    colours[place] = colour;
+    normals[place] = normal;
     return vec4f(on_screen(sum.rgb / sum.w), 1.0);
 }

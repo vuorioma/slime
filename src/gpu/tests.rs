@@ -64,6 +64,7 @@ fn validate_shader() {
         path_tracer(every, true, true, [true, true]),
         sky::shiny_shader(),
         sky::matte_shader(),
+        denoise::toning(),
     ] {
         let module = naga::front::wgsl::parse_str(&whole)
             .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&whole)));
