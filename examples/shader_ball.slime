@@ -12,13 +12,13 @@
   (let [least (- 0.45 (* 0.45 rusty))]
     (interpolate [[least metal] [(+ least 0.05) rust]] (noise 1.5))))
 
-; Paint that has come off near the edges, and fades into the metal. A little noise on top
-; of the edge makes the border uneven.
+; Paint that has come off near the edges, and fades into the metal. The middle of the fade
+; is where edge reaches a level, and noise raises and lowers that level.
 (defn worn-paint [wear rusty fade uneven]
-  (let [middle (- 1.1 (* 0.8 wear))
-        bare (+ (edge 0.12) (* uneven (- (noise 1) 0.2)))]
-    (interpolate [[(- middle (/ fade 2)) paint-coat] [(+ middle (/ fade 2)) (rusty-metal rusty)]]
-      bare :ease "smooth")))
+  (let [level (- 1.1 (* 0.8 wear))
+        middle (* level (+ 1 (* uneven (- 0.2 (noise 1)))))]
+    (interpolate [[(* -0.5 fade) paint-coat] [(* 0.5 fade) (rusty-metal rusty)]]
+      (- (edge 0.12) middle) :ease "smooth")))
 
 (defn ball []
   (difference
