@@ -2588,7 +2588,7 @@ fn material_data(program: &Program, layers: &[Option<usize>]) -> Vec<[[f32; 4]; 
                 material.offset[0],
                 material.offset[1],
                 map.map_or(-1.0, |layer| layer as f32),
-                0.0,
+                material.ior,
             ],
         ]);
     }

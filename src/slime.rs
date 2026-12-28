@@ -74,6 +74,8 @@ pub struct Material {
     pub emission: [f32; 3],
     /// How much of the light that it does not reflect goes through it.
     pub transmission: f32,
+    /// The index of refraction: how much that light bends.
+    pub ior: f32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -97,6 +99,7 @@ impl Default for Material {
             triplanar: false,
             emission: [0.0; 3],
             transmission: 0.0,
+            ior: 1.5,
         }
     }
 }

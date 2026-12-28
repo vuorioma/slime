@@ -34,9 +34,6 @@ struct Glass {
 // How many times light passes into glass or out of it on its way between
 // two other surfaces.
 const MOST_PANES = 16;
-// How much slower light is in glass, which bends it. It goes with the 4% that
-// a surface mirrors.
-const GLASS_INDEX = 1.5;
 
 // How many surfaces light may come from or by before it reaches the eye.
 const MOST_SURFACES = 5u;
@@ -214,7 +211,7 @@ fn through_glass(start: vec3f, way: vec3f, far: f32, end: f32) -> Through {
         let clear = material.emission.w * (1.0 - clamp(material.finish.y, 0.0, 1.0)); // glass
         if met.found == 1 { // glass
             if i == 0 { all.nearest = material.emission.rgb; } else { all.glow += all.left * material.emission.rgb; } // glass
-            all.left *= clear * (1.0 - fresnel(vec3f(0.04), abs(dot(normal, way)))); // glass
+            all.left *= clear * (1.0 - fresnel(vec3f(head_on(material.map.y)), abs(dot(normal, way)))); // glass
         } // glass
         if clear <= 0.0 { all.left = vec3f(0.0); break; } // glass
         all.left *= tint(material); // glass
@@ -255,6 +252,12 @@ fn sky_light(way: vec3f) -> vec3f {
         toward = 0.99619 * sun + 0.08716 * side;
     }
     return textureSampleLevel(sky_clear, sky_evenly, sky_uv(toward), 0.0).rgb;
+}
+
+// How much of the light a surface that is not metal mirrors head on.
+fn head_on(index: f32) -> f32 {
+    let part = (index - 1.0) / (index + 1.0);
+    return part * part;
 }
 
 fn fresnel(front: vec3f, facing: f32) -> vec3f {
@@ -416,12 +419,12 @@ fn smith(alpha2: f32, z: f32) -> f32 {
 }
 
 // How much of the light inside glass its surface mirrors back.
-fn mirrored_inside(facing: f32) -> f32 {
-    let bent = GLASS_INDEX * GLASS_INDEX * (1.0 - facing * facing);
+fn mirrored_inside(facing: f32, index: f32) -> f32 {
+    let bent = index * index * (1.0 - facing * facing);
     if bent >= 1.0 { return 1.0; }
     let out = sqrt(1.0 - bent);
-    let across = (GLASS_INDEX * facing - out) / (GLASS_INDEX * facing + out);
-    let along = (GLASS_INDEX * out - facing) / (GLASS_INDEX * out + facing);
+    let across = (index * facing - out) / (index * facing + out);
+    let along = (index * out - facing) / (index * out + facing);
     return 0.5 * (across * across + along * along);
 }
 
@@ -476,7 +479,7 @@ fn followed(eye: vec3f, ray: vec3f, sample: u32, seed: u32) -> vec3f {
             } // glass
             let picks = spread_pair(sample, hashed(seed + 1000u + 64u * surface + pane)); // glass
             if inward || clear <= 0.0 { // glass
-                let shine = fresnel(mix(vec3f(0.04), material.colour.rgb, metal), abs(dot(normal, way))); // glass
+                let shine = fresnel(mix(vec3f(head_on(material.map.y)), material.colour.rgb, metal), abs(dot(normal, way))); // glass
                 goes = clear * (1.0 - shine); // glass
                 let stays = dot(shine + (1.0 - shine) * (1.0 - material.emission.w) * material.colour.rgb, vec3f(1.0 / 3.0)); // glass
                 let passing = dot(goes * tint(material), vec3f(1.0 / 3.0)); // glass
@@ -496,9 +499,9 @@ fn followed(eye: vec3f, ray: vec3f, sample: u32, seed: u32) -> vec3f {
             from_here = normalize(from_here); // glass
             let alpha = max(material.finish.x * material.finish.x, 0.0005); // glass
             let facet = facet_toward(from_here, alpha, spread_pair(sample, hashed(seed + 5000u + 64u * surface + pane))); // glass
-            var onward = refract(-from_here, facet, select(GLASS_INDEX, 1.0 / GLASS_INDEX, inward)); // glass
+            var onward = refract(-from_here, facet, select(material.map.y, 1.0 / material.map.y, inward)); // glass
             // From inside, some of the light is mirrored back, and all of it at a slant.
-            let mirrored = !inward && (dot(onward, onward) < 0.5 || picks.x < mirrored_inside(dot(facet, from_here))); // glass
+            let mirrored = !inward && (dot(onward, onward) < 0.5 || picks.x < mirrored_inside(dot(facet, from_here), material.map.y)); // glass
             if mirrored { // glass
                 onward = reflect(-from_here, facet); // glass
             } else { // glass
@@ -565,7 +568,7 @@ fn followed(eye: vec3f, ray: vec3f, sample: u32, seed: u32) -> vec3f {
         let metal = clamp(material.finish.y, 0.0, 1.0);
         let alpha = max(roughness * roughness, 0.0005);
         let alpha2 = alpha * alpha;
-        let front = mix(vec3f(0.04), base, metal);
+        let front = mix(vec3f(head_on(material.map.y)), base, metal);
         let axes = beside(normal);
         // The eye, or the surface before, from here: z is along the normal.
         var from_here = -way * axes;

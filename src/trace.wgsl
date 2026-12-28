@@ -44,8 +44,9 @@ struct Material {
     // much light goes through it.
     emission: vec4f,
     // For a material with an ORM map, the point of that image that it starts
-    // at, and its layer; without one the layer is -1. What material_at gives back
-    // has how open the map says the surface is instead, in x.
+    // at, and its layer; without one the layer is -1. In w is the index of
+    // refraction. What material_at gives back has how open the map says the surface
+    // is instead, in x, and the index in y.
     map: vec4f,
 }
 // Every material of the model. Paint names one by its place in this list.
@@ -611,6 +612,7 @@ fn material_at(surface: Surface, p: vec3f, normal: vec3f) -> Material {
     var finish = vec4f(0.0);
     var emission = vec4f(0.0);
     var open = 0.0;
+    var index = 0.0;
     for (var i = 0u; i < 4u; i++) {
         if weights[i] <= 0.0 { continue; }
         let material = materials[u32(ids[i])];
@@ -634,10 +636,11 @@ fn material_at(surface: Surface, p: vec3f, normal: vec3f) -> Material {
         } // orm
         finish += weights[i] * made;
         open += weights[i] * left;
+        index += weights[i] * material.map.w;
         emission += weights[i] * material.emission;
     }
     let all = max(painted_share(surface.paint), 0.000001);
-    return Material(colour / all, finish / all, emission / all, vec4f(open / all, 0.0, 0.0, 0.0));
+    return Material(colour / all, finish / all, emission / all, vec4f(open / all, index / all, 0.0, 0.0));
 }
 
 // How much of the sky's reflection a surface shows: a factor for its colour

@@ -1327,6 +1327,14 @@ fn paint_marks_a_solid_with_a_material_slot() {
         ),
         ("(paint (material :orm 1) (box))", "orm needs the path"),
         (
+            "(paint (material :ior 1.33) (box))",
+            "ior is for a material with transmission",
+        ),
+        (
+            "(paint (material :transmission 1 :ior 0.5) (box))",
+            "ior goes from 1 to 4",
+        ),
+        (
             "(paint (material :metallic -1) (box))",
             "metallic goes from 0 to 1",
         ),

@@ -218,7 +218,7 @@ impl fmt::Display for Program {
                 write!(f, ", triplanar")?;
             }
             if m.transmission != 0.0 {
-                write!(f, ", transmission {}", m.transmission)?;
+                write!(f, ", transmission {}, ior {}", m.transmission, m.ior)?;
             }
             if m.emission != [0.0; 3] {
                 write!(f, ", emission {}", triple(m.emission))?;

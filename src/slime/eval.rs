@@ -2542,7 +2542,7 @@ fn share(value: &Value, what: &str) -> Result<f32> {
 }
 
 /// (material :color c :roughness r :metallic m :orm o :scale s :offset [x y]
-/// :mapping w :emission e :transmission t). What is left out is as in the default material, but
+/// :mapping w :emission e :transmission t :ior i). What is left out is as in the default material, but
 /// beside an ORM map roughness and metallic are factors, and 1.
 fn material(a: &mut Args) -> Result<Material> {
     let mut material = Material::default();
@@ -2606,6 +2606,15 @@ fn material(a: &mut Args) -> Result<Material> {
     }
     if let Some(transmission) = a.option("transmission") {
         material.transmission = share(&transmission, "transmission")?;
+    }
+    if let Some(ior) = a.option("ior") {
+        if material.transmission == 0.0 {
+            return Err("ior is for a material with transmission".into());
+        }
+        material.ior = ior.scalar()?;
+        if !(1.0..=4.0).contains(&material.ior) {
+            return Err(format!("ior goes from 1 to 4, not {}", material.ior));
+        }
     }
     if let Some(emission) = a.option("emission") {
         let rgb = emission
