@@ -3,6 +3,9 @@
 //! render mode follows its rays through each by itself.
 use super::*;
 
+/// How many different indices of refraction a model can have, as in path.wgsl.
+pub const MOST_PIECES: usize = 8;
+
 /// What the render mode reads in place of the program of a model with glass.
 #[derive(Debug, Clone)]
 pub struct Glass {
@@ -13,6 +16,9 @@ pub struct Glass {
     /// The centre and the half size of a box around that part.
     pub centre: [f32; 3],
     pub half: [f32; 3],
+    /// The records of each part that bends light by an amount of its own, and that
+    /// index of refraction.
+    pub pieces: Vec<(std::ops::Range<usize>, f32)>,
 }
 
 struct Parting {
@@ -118,24 +124,57 @@ impl Parting {
 
 /// None for a model without glass.
 pub(super) fn find(shape: &Shape, materials: &[Material]) -> Result<Option<Glass>> {
-    let mut parting = Parting {
-        clear: materials.iter().map(|m| m.transmission > 0.0).collect(),
-        known: HashMap::new(),
+    let parted = |shape: &Shape, clear: &dyn Fn(&Material) -> bool| {
+        let clear = materials.iter().map(|m| m.transmission > 0.0 && clear(m));
+        let mut parting = Parting {
+            clear: clear.collect(),
+            known: HashMap::new(),
+        };
+        parting.part(shape, false)
     };
-    let [opaque, Some(clear)] = parting.part(shape, false)? else {
+    let [opaque, Some(clear)] = parted(shape, &|_| true)? else {
         return Ok(None);
     };
     let mut ops = opaque.map_or_else(cards::nothing, Ok)?.program()?;
-    let first = ops.len();
-    let more = clear.program()?;
     stack_depths(&ops)?;
-    stack_depths(&more)?;
-    ops.extend(more);
+    let first = ops.len();
+    let mut iors: Vec<f32> = Vec::new();
+    for m in materials.iter().filter(|m| m.transmission > 0.0) {
+        if !iors.contains(&m.ior) {
+            iors.push(m.ior);
+        }
+    }
+    if iors.len() > MOST_PIECES {
+        return Err(format!(
+            "the render mode takes {MOST_PIECES} different values of :ior, not {}",
+            iors.len()
+        ));
+    }
+    let mut pieces = Vec::new();
+    let mut left = Some(clear.clone());
+    for (i, ior) in iors.iter().enumerate() {
+        let Some(whole) = left else { break };
+        // The last one takes what is left, also what is not clear by itself.
+        let [rest, piece] = if i + 1 == iors.len() {
+            [None, Some(whole)]
+        } else {
+            parted(&whole, &|m| m.ior == *ior)?
+        };
+        if let Some(piece) = piece {
+            let start = ops.len();
+            let more = piece.program()?;
+            stack_depths(&more)?;
+            ops.extend(more);
+            pieces.push((start..ops.len(), *ior));
+        }
+        left = rest;
+    }
     Ok(Some(Glass {
         ops,
         first,
         centre: clear.bound.centre(),
         half: clear.bound.half().map(|h| h * 1.001 + 1e-3),
+        pieces,
     }))
 }
 
@@ -192,6 +231,36 @@ mod tests {
                 "{one}"
             );
         }
+    }
+
+    #[test]
+    fn glass_that_bends_light_differently_is_apart() {
+        let pieces = |iors: &[f32]| {
+            let balls = iors.iter().map(|ior| {
+                format!("(paint (material :transmission 1 :ior {ior}) (translate [{ior} 0 0] (sphere)))")
+            });
+            let source = format!("(defn f [] (union {}))", balls.collect::<String>());
+            let mut program = encode_with(&source, "f", &[], Path::new("")).unwrap();
+            program.light()?;
+            let glass = program.glass.unwrap();
+            let mut end = glass.first;
+            for (records, ior) in &glass.pieces {
+                assert_eq!(records.start, end);
+                end = records.end;
+                for (_, op) in instructions(&glass.ops[records.clone()]) {
+                    if let Some(slot) = Word(op[0]).material() {
+                        assert_eq!(program.materials[slot as usize].ior, *ior);
+                    }
+                }
+            }
+            assert_eq!(end, glass.ops.len());
+            Ok::<_, String>(glass.pieces.len())
+        };
+        assert_eq!(pieces(&[1.5, 1.5]), Ok(1));
+        assert_eq!(pieces(&[1.5, 1.33, 1.5, 2.4]), Ok(3));
+        let many: Vec<f32> = (0..9).map(|i| 1.1 + 0.1 * i as f32).collect();
+        assert_eq!(pieces(&many[..8]), Ok(8));
+        assert!(pieces(&many).is_err());
     }
 
     /// How deep a shape says that points in it are, as a part of how deep they are:

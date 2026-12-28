@@ -81,7 +81,13 @@ impl Paths {
         if let Some(glass) = &program.glass {
             let ([x, y, z], [w, h, d]) = (glass.centre, glass.half);
             let first = f32::from_bits(glass.first as u32);
-            let numbers = [x, y, z, first, w, h, d, 0.0];
+            let count = f32::from_bits(glass.pieces.len() as u32);
+            let mut numbers = vec![[x, y, z, first], [w, h, d, count]];
+            numbers.extend(glass.pieces.iter().map(|(records, ior)| {
+                let [first, end] = [records.start, records.end].map(|i| f32::from_bits(i as u32));
+                [first, end, *ior, 0.0]
+            }));
+            numbers.resize(2 + crate::slime::MOST_PIECES, [0.0; 4]);
             let numbers = bytemuck::cast_slice(&numbers);
             buffers.push((2, filled("Glass", numbers, wgpu::BufferUsages::UNIFORM)));
         }

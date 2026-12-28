@@ -29,8 +29,20 @@ struct Glass {
     centre: vec3f,
     first: u32,
     half_size: vec3f,
+    // How many of the pieces there are.
+    count: u32,
+    // Clear shapes that bend light by different amounts, such as water in a glass, are
+    // apart: the first record of each, the end of them, and the index of refraction. The
+    // lines about it are marked mixed, and only there for a model with such shapes, in
+    // place of those marked single.
+    pieces: array<vec4u, 8>, // mixed
 }
 @group(1) @binding(2) var<uniform> glass: Glass; // glass
+// The piece that is deepest where clear_within looked last, and the one that a path
+// leaves as it passes from one into another.
+var<private> piece: u32; // mixed
+var<private> left_piece: u32; // mixed
+fn index_of(which: u32) -> f32 { return bitcast<f32>(glass.pieces[which].z); } // mixed
 // How many times light passes into glass or out of it on its way between
 // two other surfaces.
 const MOST_PANES = 16;
@@ -135,8 +147,23 @@ fn normal_near(p: vec3f, d: f32, spread: f32) -> vec3f {
     return normalize(slope);
 }
 
+// The distance to what is clear. Where pieces overlap, the one that is deepest there
+// counts, and its records are the ones that are run next.
+fn clear_within(p: vec3f, limit: f32) -> f32 { // mixed
+    var nearest = limit; // mixed
+    for (var k = 0u; k < glass.count; k++) { // mixed
+        records = glass.pieces[k].xy; // mixed
+        let d = distance_within(p, nearest); // mixed
+        if d < nearest { nearest = d; piece = k; } // mixed
+    } // mixed
+    records = glass.pieces[piece].xy; // mixed
+    return nearest; // mixed
+} // mixed
+fn clear_within(p: vec3f, limit: f32) -> f32 { return distance_within(p, limit); } // single
+
 // Where a ray passes into glass, or out of it, between `from_t` and `end`. found
-// is 1 on the way in, 2 on the way out, and 0 if it does neither.
+// is 1 on the way in, 2 on the way out, 3 from one piece into another, and 0 if it
+// does none of these. The records are then those of the piece that has this surface.
 fn cross_glass(start: vec3f, way: vec3f, far: f32, from_t: f32, end: f32) -> Met {
     var t = from_t;
     var d = 0.0;
@@ -147,24 +174,43 @@ fn cross_glass(start: vec3f, way: vec3f, far: f32, from_t: f32, end: f32) -> Met
     let last = min(end, hit.y); // glass
     var within = FAR; // glass
     var inside = false; // glass
+    var own = 0u; // mixed
+    var beyond = -1.0; // mixed
     for (var i = 0; i < MOST_STEPS && t < last; i++) { // glass
         let p = start + way * t; // glass
         held_back = 1.0; // displace
-        let raw = distance_within(p, within); // glass
+        let raw = clear_within(p, within); // glass
         d = abs(raw); // glass
         d *= held_back; // displace
         let enough = max(0.5 * grain(p), 0.00015 * (far + t)); // glass
         if i == 0 { inside = raw < 0.0; } // glass
+        if i == 0 { own = piece; } // mixed
         if inside && raw >= 0.0 { // glass
             // Behind the surface, by a step that was too long if it is far.
             var outside = t; // glass
             for (var k = 0; k < 12 && outside - before > enough; k++) { // glass
                 t = 0.5 * (before + outside); // glass
-                d = distance_within(start + way * t, FAR); // glass
+                d = clear_within(start + way * t, FAR); // glass
                 if d >= 0.0 { outside = t; } else { before = t; } // glass
             } // glass
+            records = glass.pieces[own].xy; // mixed
             return Met(outside, 0.0, 2); // glass
         } // glass
+        if inside { // mixed
+            // Halfway between the last place in the one and the first in the other,
+            // again and again.
+            if piece != own { beyond = t; left_piece = piece; } else if beyond > 0.0 { before = t; } // mixed
+            if beyond > 0.0 { // mixed
+                if beyond - before > 0.25 * enough { // mixed
+                    t = 0.5 * (before + beyond); // mixed
+                    continue; // mixed
+                } // mixed
+                piece = left_piece; // mixed
+                left_piece = own; // mixed
+                records = glass.pieces[own].xy; // mixed
+                return Met(beyond, 0.0, 3); // mixed
+            } // mixed
+        } // mixed
         // Two pieces that touch are one. So inside, being near to a surface is not enough.
         if !inside && i > 0 && d < enough { return Met(t, raw, 1); } // glass
         before = t; // glass
@@ -200,6 +246,7 @@ struct Through {
 fn through_glass(start: vec3f, way: vec3f, far: f32, end: f32) -> Through {
     var all = Through(vec3f(1.0), vec3f(0.0), vec3f(0.0), 0);
     var t = 0.0; // glass
+    var medium = vec3f(1.0); // mixed
     for (var i = 0; i < MOST_PANES; i++) { // glass
         let met = cross_glass(start, way, far, t, end); // glass
         if met.found == 0 { break; } // glass
@@ -207,8 +254,16 @@ fn through_glass(start: vec3f, way: vec3f, far: f32, end: f32) -> Through {
         let p = start + way * met.t; // glass
         let spread = max(grain(p), 0.0003 * (far + met.t)); // glass
         let normal = normal_near(p, met.d, spread); // glass
+        if met.found == 3 { records = glass.pieces[piece].xy; } // mixed
         let material = material_at(surface_within(p, max(met.d, 0.0) + spread), p, normal); // glass
         let clear = material.emission.w * (1.0 - clamp(material.finish.y, 0.0, 1.0)); // glass
+        if met.found == 3 { // mixed
+            all.left *= medium * tint(material) * clear; // mixed
+            medium = tint(material); // mixed
+            t = met.t + spread; // mixed
+            continue; // mixed
+        } // mixed
+        medium = tint(material); // mixed
         if met.found == 1 { // glass
             if i == 0 { all.nearest = material.emission.rgb; } else { all.glow += all.left * material.emission.rgb; } // glass
             all.left *= clear * (1.0 - fresnel(vec3f(head_on(material.map.y)), abs(dot(normal, way)))); // glass
@@ -443,6 +498,8 @@ fn followed(eye: vec3f, ray: vec3f, sample: u32, seed: u32) -> vec3f {
     var left = vec3f(1.0);
     var light = vec3f(0.0);
     var sees_sun = false;
+    // The tint and the roughness of the clear piece that the path is in.
+    var medium = vec4f(1.0, 1.0, 1.0, 0.0); // mixed
     // How likely the last surface was to send the path this way, and its normal.
     var likely = 0.0; // lamps
     var last_normal = vec3f(0.0); // lamps
@@ -465,7 +522,15 @@ fn followed(eye: vec3f, ray: vec3f, sample: u32, seed: u32) -> vec3f {
             // Toward the side that the path comes from.
             let inward = next.found == 1; // glass
             let normal = select(-1.0, 1.0, inward) * normal_near(p, next.d, spread); // glass
-            let material = material_at(surface_within(p, max(next.d, 0.0) + spread), p, normal); // glass
+            if next.found == 3 { records = glass.pieces[piece].xy; } // mixed
+            var material = material_at(surface_within(p, max(next.d, 0.0) + spread), p, normal); // glass
+            var slower = select(material.map.y, 1.0 / material.map.y, inward); // glass
+            var before = vec3f(1.0); // glass
+            if next.found == 3 { // mixed
+                slower = index_of(left_piece) / index_of(piece); // mixed
+                before = medium.rgb * material.emission.w; // mixed
+                material.finish.x = max(material.finish.x, medium.w); // mixed
+            } // mixed
             let metal = clamp(material.finish.y, 0.0, 1.0); // glass
             let clear = material.emission.w * (1.0 - metal); // glass
             var goes = vec3f(1.0); // glass
@@ -488,7 +553,7 @@ fn followed(eye: vec3f, ray: vec3f, sample: u32, seed: u32) -> vec3f {
                     left /= 1.0 - chance; // glass
                     met = Met(next.t, next.d, 1); // glass
                     in_glass = true; // glass
-                    flipped = !inward; // glass
+                    flipped = next.found == 2; // glass
                     break; // glass
                 } // glass
                 goes /= chance; // glass
@@ -499,13 +564,14 @@ fn followed(eye: vec3f, ray: vec3f, sample: u32, seed: u32) -> vec3f {
             from_here = normalize(from_here); // glass
             let alpha = max(material.finish.x * material.finish.x, 0.0005); // glass
             let facet = facet_toward(from_here, alpha, spread_pair(sample, hashed(seed + 5000u + 64u * surface + pane))); // glass
-            var onward = refract(-from_here, facet, select(material.map.y, 1.0 / material.map.y, inward)); // glass
+            var onward = refract(-from_here, facet, slower); // glass
             // From inside, some of the light is mirrored back, and all of it at a slant.
-            let mirrored = !inward && (dot(onward, onward) < 0.5 || picks.x < mirrored_inside(dot(facet, from_here), material.map.y)); // glass
+            let mirrored = !inward && (dot(onward, onward) < 0.5 || picks.x < mirrored_inside(dot(facet, from_here), slower)); // glass
             if mirrored { // glass
                 onward = reflect(-from_here, facet); // glass
             } else { // glass
-                left *= goes * tint(material); // glass
+                left *= goes * before * tint(material); // glass
+                medium = vec4f(tint(material), material.finish.x); // mixed
             } // glass
             if (onward.z > 0.0) != mirrored { left = vec3f(0.0); break; } // glass
             left *= smith(alpha * alpha, abs(onward.z)); // glass

@@ -94,8 +94,9 @@ fn tracer(extras: Extras, carded: bool, triplanar: bool, orm: bool) -> &'static 
 }
 
 /// The shader of the render mode, which leaves cards out. With `lamps` it aims
-/// rays at them, and with `glass` it runs on the records of a `Glass`.
-fn path_tracer(extras: Extras, triplanar: bool, orm: bool, [lamps, glass]: [bool; 2]) -> String {
+/// rays at them, and with `glass` it runs on the records of a `Glass`, which is `mixed`
+/// if some of it bends light more than the rest.
+fn path_tracer(extras: Extras, triplanar: bool, orm: bool, [lamps, glass, mixed]: [bool; 3]) -> String {
     let shared = TRACE.split("@fragment").next().unwrap_or(TRACE);
     let marks: &[&str] = match (lamps, glass) {
         (true, true) => &[],
@@ -104,6 +105,12 @@ fn path_tracer(extras: Extras, triplanar: bool, orm: bool, [lamps, glass]: [bool
         (false, false) => &["// lamps", "// glass", "// lamps glass"],
     };
     let path = without(PATH, marks);
+    let path = without(&path, &[if glass && mixed { "// single" } else { "// mixed" }]);
+    let path = if glass {
+        path
+    } else {
+        without(&path, &["// single"])
+    };
     let whole = assembled(&format!("{shared}{path}"), extras, false, triplanar, orm);
     if glass {
         whole.replace(
@@ -1950,7 +1957,7 @@ struct Tracers {
     format: wgpu::TextureFormat,
     made: [Option<wgpu::RenderPipeline>; TRACERS],
     /// Those of the render mode, by the same places and whether there are lamps and glass.
-    paths: std::collections::HashMap<(usize, [bool; 2]), wgpu::RenderPipeline>,
+    paths: std::collections::HashMap<(usize, [bool; 3]), wgpu::RenderPipeline>,
 }
 
 impl Tracers {
@@ -1990,7 +1997,12 @@ impl Tracers {
         let extras = Extras::of(program);
         let triplanar = program.materials.iter().any(|m| m.triplanar);
         let orm = program.materials.iter().any(|m| m.orm.is_some());
-        let more = [!program.lamps.is_empty(), program.glass.is_some()];
+        let glass = program.glass.as_ref();
+        let more = [
+            !program.lamps.is_empty(),
+            glass.is_some(),
+            glass.is_some_and(|glass| glass.pieces.len() > 1),
+        ];
         let make = || {
             let shader = path_tracer(extras, triplanar, orm, more);
             fullscreen(device, self.format, &shader, "Path tracing")

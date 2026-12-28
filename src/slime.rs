@@ -26,7 +26,7 @@ use crate::texture::Image;
 use bounds::{Aabb, Placement};
 pub use boxes::boxes;
 pub use cards::Card;
-pub use glass::Glass;
+pub use glass::{Glass, MOST_PIECES};
 #[cfg(test)]
 pub use code::without_skips;
 use code::*;
