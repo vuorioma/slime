@@ -223,6 +223,10 @@ impl fmt::Display for Program {
             if m.emission != [0.0; 3] {
                 write!(f, ", emission {}", triple(m.emission))?;
             }
+            if let Some(fields) = &m.fields {
+                let (steps, leaves) = (fields.steps.len(), fields.leaves.len());
+                write!(f, ", worked out in {steps} steps from {leaves} others")?;
+            }
             writeln!(f)?;
         }
         if !self.cards.is_empty() {

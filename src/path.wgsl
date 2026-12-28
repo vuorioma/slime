@@ -436,7 +436,9 @@ fn aimed(finish: Finish, start: vec3f, axes: mat3x3f, far: f32, nearest: f32, pi
     if met.found == 1 { // lamps
         let p = start + way * met.t; // lamps
         let spread = max(grain(p), 0.0003 * (far + met.t)); // lamps
-        glow = material_at(surface_within(p, max(met.d, 0.0) + spread), p, -way).emission.rgb; // lamps
+        var facing = -way; // lamps
+        facing = normal_near(p, met.d, spread); // lamps fields
+        glow = material_at(surface_within(p, max(met.d, 0.0) + spread), p, facing).emission.rgb; // lamps
     } // lamps
     var brought = vec3f(0.0); // lamps
     let halfway = normalize(there + finish.from_here); // lamps

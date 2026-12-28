@@ -1,4 +1,5 @@
 use super::curve::{self, Bend, Knot, Many, Segment};
+use super::fields::{combined, Field, Layer, Layers, Term};
 use super::memory::{Known, Memory};
 use super::params::{apply, positive, random, Parameter};
 use super::syntax::{Expr, Form};
@@ -13,8 +14,9 @@ pub enum Value {
     Text(Rc<str>),
     List(Rc<Vec<Value>>),
     Shape(Shape),
-    Material(Rc<Material>),
+    Material(Rc<Layers>),
     Curve(Rc<Curve>),
+    Field(Rc<Field>),
 }
 
 /// What `arc`, `bezier` and `join` make. A file cannot read it as a list.
@@ -44,6 +46,10 @@ impl Value {
             Err(format!("expected a scalar, got string {text:?}"))
         } else if let Self::Bool(x) = self {
             Err(format!("expected a scalar, got {x}"))
+        } else if let Self::Field(_) = self {
+            Err("expected a scalar, got a field, which differs over a surface. \
+                 Only :color, :roughness and :metallic of a material take one"
+                .into())
         } else {
             Err("expected a scalar".into())
         }
@@ -67,6 +73,7 @@ impl Value {
             Self::Shape(_) => "shape",
             Self::Material(_) => "material",
             Self::Curve(_) => "curve",
+            Self::Field(_) => "field",
         }
     }
     /// Whether the two are equal, also all through a list. Values of two
@@ -108,6 +115,22 @@ impl Value {
             Self::Material(material) => key.extend([4, Rc::as_ptr(material) as usize]),
             Self::Curve(curve) => key.extend([5, Rc::as_ptr(curve) as usize]),
             Self::Bool(x) => key.extend([6, *x as usize]),
+            Self::Field(field) => key.extend([7, Rc::as_ptr(field) as usize]),
+        }
+    }
+    /// A number, or a field.
+    fn term(&self) -> Result<Term> {
+        match self {
+            Self::Field(field) => Ok(Term::Field(field.clone())),
+            _ => self.scalar().map(Term::Number),
+        }
+    }
+    /// Whether it is a field or a list with one in it.
+    fn has_field(&self) -> bool {
+        match self {
+            Self::Field(_) => true,
+            Self::List(items) => items.iter().any(Self::has_field),
+            _ => false,
         }
     }
     /// Whether it is a shape or a list with one in it.
@@ -121,7 +144,7 @@ impl Value {
     /// Whether it is a number or a list with one in it.
     fn has_number(&self) -> bool {
         match self {
-            Self::Num(_) => true,
+            Self::Num(_) | Self::Field(_) => true,
             Self::List(items) => items.iter().any(Self::has_number),
             _ => false,
         }
@@ -333,6 +356,9 @@ pub(super) const BUILT_IN: &[&str] = &[
     "revolve",
     "paint",
     "material",
+    "image",
+    "edge",
+    "cavity",
     "array",
     "ring",
     "mirror",
@@ -752,6 +778,13 @@ pub fn construct(
     for (key, n) in [("pi", std::f32::consts::PI), ("tau", std::f32::consts::TAU)] {
         vm.globals.insert(key, Value::num(n));
     }
+    let places = |from: u8, to: u8| {
+        let place = |which| Value::Field(Rc::new(Field::Place(which)));
+        Value::list((from..to).map(place).collect())
+    };
+    for (key, place) in [("position", places(0, 3)), ("normal", places(3, 6)), ("uv", places(6, 8))] {
+        vm.globals.insert(key, place);
+    }
     vm.globals.insert("true", Value::Bool(true));
     vm.globals.insert("false", Value::Bool(false));
     for form in parts.iter().map(|part| &part.form) {
@@ -1052,7 +1085,14 @@ impl<'a> Eval<'a> {
                 self.numeric(name, &mut args)?
             }
             "<" | ">" | "<=" | ">=" => {
-                let (Value::Num(x), Value::Num(y)) = (args.need("x")?, args.need("y")?) else {
+                let (x, y) = (args.need("x")?, args.need("y")?);
+                if x.has_field() || y.has_field() {
+                    return Err(format!(
+                        "{name} cannot compare a field, which differs over a surface. \
+                         Use it as the number of an interpolate"
+                    ));
+                }
+                let (Value::Num(x), Value::Num(y)) = (x, y) else {
                     return Err(format!("{name} compares two numbers"));
                 };
                 Value::Bool(match name {
@@ -1081,7 +1121,14 @@ impl<'a> Eval<'a> {
             "path" => self.path(&mut args)?,
             "polyline" => self.polyline(&mut args)?,
             "join" => self.join(&mut args)?,
-            "material" => Value::Material(Rc::new(material(&mut args)?)),
+            "material" => Value::Material(Rc::new(Layers::new(vec![material(&mut args)?]))),
+            "image" => image(&mut args)?,
+            "edge" | "cavity" => {
+                let r = args.need("r|distance")?.scalar()?;
+                positive(r, "the distance")?;
+                let field = if name == "edge" { Field::Edge } else { Field::Cavity };
+                Value::Field(Rc::new(field(r)))
+            }
             _ => Value::Shape(self.geometry(name, &mut args)?),
         };
         args.finish()?;
@@ -1120,6 +1167,9 @@ impl<'a> Eval<'a> {
 
     fn binary(&mut self, op: &str, a: &Value, b: &Value) -> Result<Value> {
         self.each(0, a, b, &|_, x, y| {
+            if x.has_field() || y.has_field() {
+                return combined(op, x.term()?, y.term()?).map(Value::Field);
+            }
             apply(op, x.scalar()?, y.scalar()?).map(Value::Num)
         })
     }
@@ -1206,7 +1256,7 @@ impl<'a> Eval<'a> {
     /// Between two shapes it is a morph.
     fn interpolate(&mut self, a: &mut Args) -> Result<Value> {
         let list = a.need("list")?;
-        let at = a.need("at")?.scalar()?;
+        let at = a.need("at")?.term()?;
         let smooth = match a.option("ease") {
             None => false,
             Some(Value::Text(name)) if &*name == "linear" => false,
@@ -1246,6 +1296,13 @@ impl<'a> Eval<'a> {
             self.tick(size)?;
             stops.push((*x, value));
         }
+        let at = match at {
+            Term::Number(at) => at,
+            Term::Field(_) if shapes => {
+                return Err("interpolate cannot morph shapes by a field".into())
+            }
+            Term::Field(_) => return self.graded(&stops, at, smooth),
+        };
         // How many are not past it. Where two are at the same number, the
         // value jumps to the later one.
         let past = stops.partition_point(|(x, _)| *x <= at);
@@ -1267,8 +1324,80 @@ impl<'a> Eval<'a> {
             (Value::Shape(a), Value::Shape(b)) => {
                 fold(MORPH, u, vec![a.clone(), b.clone()]).map(Value::Shape)
             }
+            (Value::Material(a), Value::Material(b)) if u > 0.0 => {
+                self.mixed([(a, Value::Num(1.0 - u)), (b, Value::Num(u))])
+            }
+            (Value::Material(_), _) => Ok(before.1.clone()),
+            (a, b) if a.has_field() || b.has_field() => {
+                let way = self.binary("-", b, a)?;
+                let part = self.binary("*", &way, &Value::Num(u))?;
+                self.binary("+", a, &part)
+            }
             (a, b) => between(a, b, u),
         }
+    }
+    /// `interpolate` where the number differs over the surface. There are no shapes.
+    fn graded(&mut self, stops: &[(f32, Value)], at: Term, smooth: bool) -> Result<Value> {
+        let Some((_, first)) = stops.first() else {
+            return Err("interpolate needs at least one [number value]".into());
+        };
+        // How far it is from each stop to the next, from 0 to 1.
+        let ramps = stops.windows(2).map(|pair| {
+            let ramp = Field::Ramp(at.clone(), pair[0].0, pair[1].0, smooth);
+            Value::Field(Rc::new(ramp))
+        });
+        let ramps: Vec<Value> = ramps.collect();
+        if matches!(first, Value::Material(_)) {
+            let mut parts = Vec::new();
+            for (i, (_, value)) in stops.iter().enumerate() {
+                let Value::Material(material) = value else {
+                    return Err("interpolate cannot mix a material with something else".into());
+                };
+                let came = if i > 0 { ramps[i - 1].clone() } else { Value::Num(1.0) };
+                let part = match ramps.get(i) {
+                    Some(goes) => self.binary("-", &came, goes)?,
+                    None => came,
+                };
+                parts.push((material, part));
+            }
+            return self.mixed(parts);
+        }
+        let mut sum = first.clone();
+        for (pair, ramp) in stops.windows(2).zip(&ramps) {
+            let way = self.binary("-", &pair[1].1, &pair[0].1)?;
+            let part = self.binary("*", &way, ramp)?;
+            sum = self.binary("+", &sum, &part)?;
+        }
+        Ok(sum)
+    }
+    /// Materials in one, each with how much of it there is.
+    fn mixed<'m>(
+        &mut self,
+        parts: impl IntoIterator<Item = (&'m Rc<Layers>, Value)>,
+    ) -> Result<Value> {
+        const MOST_LAYERS: usize = 64;
+        let mut layers = Vec::new();
+        for (material, part) in parts {
+            for layer in &material.layers {
+                let own = match &layer.weight {
+                    Term::Number(x) => Value::Num(*x),
+                    Term::Field(field) => Value::Field(field.clone()),
+                };
+                let weight = match own {
+                    Value::Num(1.0) => part.clone(),
+                    own => self.binary("*", &own, &part)?,
+                };
+                layers.push(Layer {
+                    weight: weight.term()?,
+                    ..layer.clone()
+                });
+            }
+        }
+        if layers.len() > MOST_LAYERS {
+            return Err(format!("a material is mixed from {MOST_LAYERS} at most"));
+        }
+        self.tick(layers.len())?;
+        Ok(Value::Material(Rc::new(Layers::new(layers))))
     }
     /// The dot product of two vectors.
     fn dot(&mut self, x: &Value, y: &Value) -> Result<Value> {
@@ -1348,14 +1477,16 @@ impl<'a> Eval<'a> {
             }),
             "mod" => self.binary(name, &x, &a.need("y")?),
             "dot" => self.each(1, &x, &a.need("y")?, &Self::dot),
-            "cross" => self.each(1, &x, &a.need("y")?, &|_, x, y| {
-                let u = x.vector(3)?;
-                let v = y.vector(3)?;
+            "cross" => self.each(1, &x, &a.need("y")?, &|vm, x, y| {
+                let (u, v) = (x.items()?, y.items()?);
+                if u.len() != 3 || v.len() != 3 {
+                    return Err("expected 3 vector components".into());
+                }
                 let mut out = Vec::new();
                 for (j, k) in [(1, 2), (2, 0), (0, 1)] {
-                    let p = apply("*", u[j], v[k])?;
-                    let q = apply("*", u[k], v[j])?;
-                    out.push(Value::Num(apply("-", p, q)?));
+                    let p = vm.binary("*", &u[j], &v[k])?;
+                    let q = vm.binary("*", &u[k], &v[j])?;
+                    out.push(vm.binary("-", &p, &q)?);
                 }
                 Ok(Value::list(out))
             }),
@@ -2287,6 +2418,7 @@ impl<'a> Eval<'a> {
                 }
                 // The interpreter knows a material by the number of its slot.
                 // Painting with the same material again uses the same slot.
+                let material = material.material()?;
                 let taken = self.memory.materials.iter().position(|m| *m == *material);
                 let slot = match taken {
                     Some(slot) => slot,
@@ -2470,7 +2602,8 @@ fn turned(p: &Value, angle: &Value) -> Result<Value> {
 /// same way. Two shapes are alike if both are solids or both are profiles.
 fn alike(a: &Value, b: &Value) -> Option<usize> {
     match (a, b) {
-        (Value::Num(_), Value::Num(_)) => Some(1),
+        (Value::Num(_) | Value::Field(_), Value::Num(_) | Value::Field(_)) => Some(1),
+        (Value::Material(_), Value::Material(_)) => Some(1),
         (Value::Shape(a), Value::Shape(b)) if a.dim == b.dim => Some(1),
         (Value::List(a), Value::List(b)) if a.len() == b.len() => {
             a.iter().zip(&**b).map(|(a, b)| alike(a, b)).sum()
@@ -2541,17 +2674,52 @@ fn share(value: &Value, what: &str) -> Result<f32> {
     Ok(x)
 }
 
+/// (image "wood.png" :scale 2 :offset [x y] :mapping w :at [u v]): its red, green and
+/// blue at each point.
+fn image(a: &mut Args) -> Result<Value> {
+    let path = a.need("image|path")?;
+    let Value::Text(_) = &path else {
+        return Err("image needs the path of an image in double quotes".into());
+    };
+    let at = a.option("at").map(|at| match at.items() {
+        Ok([u, v]) => Ok([u.term()?, v.term()?]),
+        _ => Err("the :at of an image is two numbers or fields, as in [x z]".to_owned()),
+    });
+    let at = at.transpose()?;
+    if at.is_some() && a.has("mapping") {
+        return Err("an image has an :at or a :mapping, not both".into());
+    }
+    let mut shown = Args::default();
+    shown.named.push(("color", path));
+    for key in ["scale", "offset", "mapping"] {
+        if let Some(value) = a.option(key) {
+            shown.named.push((key, value));
+        }
+    }
+    let shown = Rc::new(material(&mut shown)?.made);
+    let part = |part| Value::Field(Rc::new(Field::Image(shown.clone(), at.clone(), part)));
+    Ok(Value::list((0..3).map(part).collect()))
+}
+
 /// (material :color c :roughness r :metallic m :orm o :scale s :offset [x y]
 /// :mapping w :emission e :transmission t :ior i). What is left out is as in the default material, but
 /// beside an ORM map roughness and metallic are factors, and 1.
-fn material(a: &mut Args) -> Result<Material> {
+fn material(a: &mut Args) -> Result<Layer> {
     let mut material = Material::default();
+    let mut fields = (None, None, None);
     if let Some(color) = a.option("color") {
         material.color = match &color {
             Value::Text(path) if path.trim().is_empty() => {
                 return Err("the path of the texture is empty".into())
             }
             Value::Text(path) => Color::Texture(path.to_string()),
+            _ if color.has_field() => {
+                let [r, g, b] = color.items()? else {
+                    return Err("color needs [r g b]".into());
+                };
+                fields.0 = Some([r.term()?, g.term()?, b.term()?]);
+                material.color
+            }
             _ => {
                 let rgb = color.vector(3).map_err(|_| {
                     "color needs [r g b] or the path of an image in double quotes".to_owned()
@@ -2573,7 +2741,11 @@ fn material(a: &mut Args) -> Result<Material> {
     }
     let textured = material.orm.is_some() || matches!(material.color, Color::Texture(_));
     if let Some(roughness) = a.option("roughness") {
-        material.roughness = share(&roughness, "roughness")?;
+        if let Value::Field(field) = roughness {
+            fields.1 = Some(Term::Field(field));
+        } else {
+            material.roughness = share(&roughness, "roughness")?;
+        }
     }
     if let Some(scale) = a.option("scale") {
         material.scale = scale.scalar()?;
@@ -2602,7 +2774,11 @@ fn material(a: &mut Args) -> Result<Material> {
         }
     }
     if let Some(metallic) = a.option("metallic") {
-        material.metallic = share(&metallic, "metallic")?;
+        if let Value::Field(field) = metallic {
+            fields.2 = Some(Term::Field(field));
+        } else {
+            material.metallic = share(&metallic, "metallic")?;
+        }
     }
     if let Some(transmission) = a.option("transmission") {
         material.transmission = share(&transmission, "transmission")?;
@@ -2617,6 +2793,9 @@ fn material(a: &mut Args) -> Result<Material> {
         }
     }
     if let Some(emission) = a.option("emission") {
+        if emission.has_field() {
+            return Err("emission does not take a field. Mix a material that glows with one that does not".into());
+        }
         let rgb = emission
             .vector(3)
             .map_err(|_| "emission needs [r g b]".to_owned())?;
@@ -2627,7 +2806,14 @@ fn material(a: &mut Args) -> Result<Material> {
             *to = *from;
         }
     }
-    Ok(material)
+    let (color, roughness, metallic) = fields;
+    Ok(Layer {
+        weight: Term::Number(1.0),
+        made: material,
+        color,
+        roughness,
+        metallic,
+    })
 }
 
 /// A parameter's name, its default and the range of its slider: r,

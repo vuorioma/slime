@@ -7,6 +7,7 @@ mod curve;
 mod dump;
 mod emit;
 mod eval;
+mod fields;
 mod glass;
 mod lamps;
 #[cfg(test)]
@@ -26,6 +27,7 @@ use crate::texture::Image;
 use bounds::{Aabb, Placement};
 pub use boxes::boxes;
 pub use cards::Card;
+pub use fields::Fields;
 pub use glass::{Glass, MOST_PIECES};
 #[cfg(test)]
 pub use code::without_skips;
@@ -76,6 +78,9 @@ pub struct Material {
     pub transmission: f32,
     /// The index of refraction: how much that light bends.
     pub ior: f32,
+    /// What works it out from point to point, if it differs over the surface. The rest is
+    /// then what the mesh shows.
+    pub fields: Option<Arc<Fields>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -100,6 +105,7 @@ impl Default for Material {
             emission: [0.0; 3],
             transmission: 0.0,
             ior: 1.5,
+            fields: None,
         }
     }
 }
@@ -594,6 +600,12 @@ fn build(memory: &mut Memory, entry: &str, chosen: &[Parameter]) -> Result<Progr
             }
         }
     }
+    // The materials that others are mixed from come after all of those.
+    for painted in 0..materials.len() {
+        if let Some(fields) = materials[painted].fields.clone() {
+            materials.extend_from_slice(&fields.leaves);
+        }
+    }
     let folder = &memory.folder;
     // Each file is looked up once, however many materials show a part of it.
     let mut known: HashMap<String, Arc<Image>> = HashMap::new();
@@ -631,7 +643,10 @@ fn build(memory: &mut Memory, entry: &str, chosen: &[Parameter]) -> Result<Progr
             images.push(image);
             orms.push(orm);
         } else {
-            *material = Material::missing();
+            *material = Material {
+                fields: material.fields.take(),
+                ..Material::missing()
+            };
             images.push(None);
             orms.push(None);
         }

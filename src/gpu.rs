@@ -35,11 +35,13 @@ pub struct Extras {
     morphed: bool,
     /// It has a WIRE.
     wired: bool,
+    /// It has a material with fields.
+    graded: bool,
 }
 
 impl Extras {
     /// How many there are of them.
-    const KINDS: usize = 16;
+    const KINDS: usize = 32;
 
     fn of(program: &Program) -> Self {
         let [tapered, morphed, wired] = program.rare();
@@ -48,10 +50,11 @@ impl Extras {
             tapered,
             morphed,
             wired,
+            graded: program.materials.iter().any(|m| m.fields.is_some()),
         }
     }
     fn index(self) -> usize {
-        let rare = [self.displaced, self.tapered, self.morphed, self.wired];
+        let rare = [self.displaced, self.tapered, self.morphed, self.wired, self.graded];
         rare.iter()
             .rev()
             .fold(0, |index, has| 2 * index + *has as usize)
@@ -103,8 +106,8 @@ fn path_tracer(extras: Extras, triplanar: bool, orm: bool, [lamps, glass, mixed]
     let marks: &[&str] = match (lamps, glass) {
         (true, true) => &[],
         (true, false) => &["// glass", "// lamps glass"],
-        (false, true) => &["// lamps", "// lamps glass"],
-        (false, false) => &["// lamps", "// glass", "// lamps glass"],
+        (false, true) => &["// lamps", "// lamps glass", "// lamps fields"],
+        (false, false) => &["// lamps", "// glass", "// lamps glass", "// lamps fields"],
     };
     let path = without(PATH, marks);
     let path = without(&path, &[if glass && mixed { "// single" } else { "// mixed" }]);
@@ -142,6 +145,11 @@ fn assembled(trace: &str, extras: Extras, carded: bool, triplanar: bool, orm: bo
         without(&trace, &["// orm", "// orm triplanar"])
     };
     let trace = without(&trace, &[extras.unused()]);
+    let trace = if extras.graded {
+        trace
+    } else {
+        without(&trace, &["// fields", "// lamps fields"])
+    };
     let (interpreter, taper) = if extras.tapered {
         (INTERPRETER.to_owned(), TAPER)
     } else {
@@ -2637,8 +2645,9 @@ pub fn render(
 /// Each material as the tracer reads it: red, green, blue and -1, or for an
 /// image its offset, nothing and its layer; then roughness, metalness, the scale of the
 /// image and 1 if it is triplanar; then the emission and how much light
-/// goes through; then the offset, the layer of the ORM map or -1, and 1
-/// if it reflects the model.
+/// goes through; then the offset, the layer of the ORM map or -1, and the index of
+/// refraction. One with fields has the number of its steps, the first of the materials that
+/// they name, and -2 less the place of the first step instead of the offset and the layer.
 /// `layers` has the layer of each material's image, and then of each one's map.
 fn material_data(program: &Program, layers: &[Option<usize>]) -> Vec<[[f32; 4]; 4]> {
     let mut data = Vec::new();
@@ -2670,6 +2679,22 @@ fn material_data(program: &Program, layers: &[Option<usize>]) -> Vec<[[f32; 4]; 
                 material.ior,
             ],
         ]);
+    }
+    // The programs of those with fields follow, four steps in the place of a material.
+    let fields = |m: &crate::slime::Material| m.fields.clone();
+    let leaves: usize = program.materials.iter().filter_map(fields).map(|f| f.leaves.len()).sum();
+    let mut leaf = program.materials.len() - leaves;
+    for (slot, material) in program.materials.iter().enumerate() {
+        let Some(fields) = &material.fields else {
+            continue;
+        };
+        let start = 4 * data.len();
+        let map = [fields.steps.len() as f32, leaf as f32, -2.0 - start as f32, material.ior];
+        data[slot][3] = map;
+        for steps in fields.steps.chunks(4) {
+            data.push(std::array::from_fn(|i| steps.get(i).copied().unwrap_or_default()));
+        }
+        leaf += fields.leaves.len();
     }
     data
 }

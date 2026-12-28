@@ -44,7 +44,8 @@ struct Material {
     // much light goes through it.
     emission: vec4f,
     // For a material with an ORM map, the point of that image that it starts
-    // at, and its layer; without one the layer is -1. In w is the index of
+    // at, and its layer; without one the layer is -1, and less for one with fields, which
+    // gpu.rs tells about. In w is the index of
     // refraction. What material_at gives back has how open the map says the surface
     // is instead, in x, and the index in y.
     map: vec4f,
@@ -608,40 +609,132 @@ fn material_at(surface: Surface, p: vec3f, normal: vec3f) -> Material {
     let at = vec2f(surface.place.x, -surface.place.y);
     var ids = surface.paint[0];
     var weights = surface.paint[1];
-    var colour = vec4f(0.0);
-    var finish = vec4f(0.0);
-    var emission = vec4f(0.0);
-    var open = 0.0;
-    var index = 0.0;
+    var sums = Material(vec4f(0.0), vec4f(0.0), vec4f(0.0), vec4f(0.0));
     for (var i = 0u; i < 4u; i++) {
         if weights[i] <= 0.0 { continue; }
         let material = materials[u32(ids[i])];
-        var own = vec4f(material.colour.rgb, 1.0);
-        if material.colour.w >= 0.0 && material.finish.w > 0.5 { // triplanar
-            own = triplanar(i32(material.colour.w), p / material.finish.z, material.colour.xy, normal); // triplanar
-        } else // triplanar
-        if material.colour.w >= 0.0 {
-            own = textureSampleLevel(images, tiling, at / material.finish.z + material.colour.xy, i32(material.colour.w), 0.0);
-        }
-        colour += weights[i] * own;
-        var made = material.finish;
-        var left = 1.0;
-        if material.map.z >= 0.0 { // orm
-            var map = textureSampleLevel(images, tiling, at / material.finish.z + material.map.xy, i32(material.map.z), 0.0).rgb; // orm
-            if material.finish.w > 0.5 { map = triplanar(i32(material.map.z), p / material.finish.z, material.map.xy, normal).rgb; } // orm triplanar
-            map = as_stored(map); // orm
-            left = map.r; // orm
-            made.x *= map.g; // orm
-            made.y *= map.b; // orm
-        } // orm
-        finish += weights[i] * made;
-        open += weights[i] * left;
-        index += weights[i] * material.map.w;
-        emission += weights[i] * material.emission;
+        if material.map.z < -1.5 { run_fields(&sums, material, weights[i], at, p, normal); continue; } // fields
+        lay(&sums, material, weights[i], at, p, normal);
     }
     let all = max(painted_share(surface.paint), 0.000001);
-    return Material(colour / all, finish / all, emission / all, vec4f(open / all, index / all, 0.0, 0.0));
+    return Material(sums.colour / all, sums.finish / all, sums.emission / all, sums.map / all);
 }
+
+// Adds so much of a material to the sums.
+fn lay(sums: ptr<function, Material>, material: Material, weight: f32, at: vec2f, p: vec3f, normal: vec3f) {
+    var own = vec4f(material.colour.rgb, 1.0);
+    if material.colour.w >= 0.0 && material.finish.w > 0.5 { // triplanar
+        own = triplanar(i32(material.colour.w), p / material.finish.z, material.colour.xy, normal); // triplanar
+    } else // triplanar
+    if material.colour.w >= 0.0 {
+        own = textureSampleLevel(images, tiling, at / material.finish.z + material.colour.xy, i32(material.colour.w), 0.0);
+    }
+    var made = material.finish;
+    var left = 1.0;
+    if material.map.z >= 0.0 { // orm
+        var map = textureSampleLevel(images, tiling, at / material.finish.z + material.map.xy, i32(material.map.z), 0.0).rgb; // orm
+        if material.finish.w > 0.5 { map = triplanar(i32(material.map.z), p / material.finish.z, material.map.xy, normal).rgb; } // orm triplanar
+        map = as_stored(map); // orm
+        left = map.r; // orm
+        made.x *= map.g; // orm
+        made.y *= map.b; // orm
+    } // orm
+    (*sums).colour += weight * own;
+    (*sums).finish += weight * made;
+    (*sums).emission += weight * material.emission;
+    (*sums).map += weight * vec4f(left, material.map.w, 0.0, 0.0);
+}
+
+// Four steps of a program are in the place of a material.
+fn field_step(i: u32) -> vec4f { // fields
+    switch i & 3u { // fields
+        case 0u: { return materials[i >> 2u].colour; } // fields
+        case 1u: { return materials[i >> 2u].finish; } // fields
+        case 2u: { return materials[i >> 2u].emission; } // fields
+        default: { return materials[i >> 2u].map; } // fields
+    } // fields
+} // fields
+
+// How sharply the surface bends away within r: 1 at the edge of a box, 0 on a flat
+// place, and in between on a round one. Four points beside p tell, by how far they
+// are outside. Two that are opposite count together, so that a normal which is a little
+// off, as where two shapes meet, does not look like an edge. For a cavity the four are
+// halfway up from there, and it is 0 if they are as far from everything as on a flat
+// place, and 1 if all of them touch something.
+fn nearby(p: vec3f, normal: vec3f, r: f32, cavity: bool) -> f32 { // fields
+    let a = normalize(cross(normal, select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(normal.y) > 0.9))); // fields
+    let b = cross(normal, a); // fields
+    var far = vec4f(0.0); // fields
+    for (var k = 0; k < 4; k++) { // fields
+        var way = select(a, b, k > 1) * select(1.0, -1.0, (k & 1) == 1); // fields
+        if cavity { way = 0.70710678 * (way + normal); } // fields
+        far[k] = distance_within(p + r * way, 2.0 * r) / r; // fields
+    } // fields
+    if cavity { return 1.0 - 0.25 * dot(clamp(far * 1.41421356, vec4f(0.0), vec4f(1.0)), vec4f(1.0)); } // fields
+    return min(length(max(far.xz + far.yw, vec2f(0.0))), 1.0); // fields
+} // fields
+
+// Works out a material that differs over the surface, and adds so much of it to the
+// sums. fields.rs writes the steps, and has their numbers in `Step`. Each has up to two
+// numbers to work with, and a place for what it makes.
+fn run_fields(sums: ptr<function, Material>, whole: Material, weight: f32, at: vec2f, p: vec3f, normal: vec3f) { // fields
+    var kept: array<f32, 64>; // fields
+    var leaf = whole; // fields
+    let start = u32(-whole.map.z - 2.0); // fields
+    let first_leaf = u32(whole.map.y); // fields
+    for (var i = 0u; i < u32(whole.map.x); i++) { // fields
+        let step = field_step(start + i); // fields
+        let word = u32(step.x); // fields
+        let to = (word >> 5u) & 63u; // fields
+        var x = kept[(word >> 11u) & 63u]; // fields
+        var y = kept[(word >> 17u) & 63u]; // fields
+        let number = word & 31u; // fields
+        if number >= 2u && number <= 13u { // fields
+            // One of the two can be in the step itself.
+            if step.z == 1.0 { y = step.y; } // fields
+            if step.z == 2.0 { y = x; x = step.y; } // fields
+        } // fields
+        var made = 0.0; // fields
+        switch number { // fields
+            case 0u: { made = step.y; } // fields
+            case 1u: { // fields
+                var places = array<f32, 8>(p.x, p.y, p.z, normal.x, normal.y, normal.z, at.x, -at.y); // fields
+                made = places[u32(step.y)]; // fields
+            } // fields
+            case 2u: { made = x + y; } // fields
+            case 3u: { made = x - y; } // fields
+            case 4u: { made = x * y; } // fields
+            case 5u: { if y != 0.0 { made = x / y; } } // fields
+            case 6u: { made = min(x, y); } // fields
+            case 7u: { made = max(x, y); } // fields
+            case 8u: { if y != 0.0 { made = x - abs(y) * floor(x / abs(y)); } } // fields
+            case 9u: { made = abs(x); } // fields
+            case 10u: { made = sqrt(max(x, 0.0)); } // fields
+            case 11u: { made = floor(x); } // fields
+            case 12u: { made = sin(x); } // fields
+            case 13u: { made = cos(x); } // fields
+            case 14u: { // fields
+                made = clamp((x - step.y) * step.z, 0.0, 1.0); // fields
+                if step.w > 0.5 { made *= made * (3.0 - 2.0 * made); } // fields
+            } // fields
+            case 15u, 16u: { // fields
+                let shown = materials[first_leaf + u32(step.y)]; // fields
+                var picture = Material(vec4f(0.0), vec4f(0.0), vec4f(0.0), vec4f(0.0)); // fields
+                lay(&picture, shown, 1.0, select(at, vec2f(x, -y), number == 16u), p, normal); // fields
+                kept[to + 1u] = picture.colour.g; // fields
+                kept[to + 2u] = picture.colour.b; // fields
+                made = picture.colour.r; // fields
+            } // fields
+            case 17u, 18u: { made = nearby(p, normal, step.y, number == 18u); } // fields
+            case 19u: { leaf = materials[first_leaf + u32(step.y)]; } // fields
+            case 20u: { leaf.colour = vec4f(clamp(vec3f(kept[to], x, y), vec3f(0.0), vec3f(1.0)), -1.0); } // fields
+            case 21u: { leaf.finish.x = clamp(x, 0.0, 1.0); } // fields
+            case 22u: { leaf.finish.y = clamp(x, 0.0, 1.0); } // fields
+            default: { if x > 0.0 { lay(sums, leaf, weight * x, at, p, normal); } } // fields
+        } // fields
+        if number < 19u { kept[to] = made; } // fields
+    } // fields
+} // fields
 
 // How much of the sky's reflection a surface shows: a factor for its colour
 // seen from the front, and what the edge adds. Karis's fit of the GGX
