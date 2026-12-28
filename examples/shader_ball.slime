@@ -4,17 +4,21 @@
 (def rust (material :color (* [5 4 3] (image "textures/rust.png" :mapping "triplanar")) :orm "textures/rust_orm.png" :mapping "triplanar"))
 (def metal (material :color [0.68 0.66 0.63] :orm "textures/steel_orm.png" :mapping "triplanar"))
 
-; Metal with patches of rust. An image serves as the noise that tells where they are.
-(defn rusty-metal [rusty]
-  (let [noise (nth (image "textures/rock.png" :scale 1.5 :mapping "triplanar") 0)
-        least (- 0.45 (* 0.45 rusty))]
-    (interpolate [[least metal] [(+ least 0.05) rust]] noise)))
+; An image serves as noise, from about 0 to 0.5.
+(defn noise [size] (nth (image "textures/rock.png" :scale size :mapping "triplanar") 0))
 
-; Paint that has come off near the edges, and fades into the metal.
-(defn worn-paint [wear rusty fade]
-  (let [middle (- 1.1 (* 0.8 wear))]
+; Metal with patches of rust where the noise is high.
+(defn rusty-metal [rusty]
+  (let [least (- 0.45 (* 0.45 rusty))]
+    (interpolate [[least metal] [(+ least 0.05) rust]] (noise 1.5))))
+
+; Paint that has come off near the edges, and fades into the metal. A little noise on top
+; of the edge makes the border uneven.
+(defn worn-paint [wear rusty fade uneven]
+  (let [middle (- 1.1 (* 0.8 wear))
+        bare (+ (edge 0.12) (* uneven (- (noise 1) 0.2)))]
     (interpolate [[(- middle (/ fade 2)) paint-coat] [(+ middle (/ fade 2)) (rusty-metal rusty)]]
-      (edge 0.12) :ease "smooth")))
+      bare :ease "smooth")))
 
 (defn ball []
   (difference
@@ -28,9 +32,9 @@
   (revolve (polygon [[-0.1 0] [0.95 0] [0.95 0.1] [0.8 0.18] [0.62 0.18] [0.62 0.28] [0.42 0.36] [0.42 0.6] [-0.1 0.6]])))
 
 (defn shader-ball [[wear :default 0.6 :range [0 1]] [rusty :default 0.6 :range [0 1]]
-                   [fade :default 0.5 :range [0 1]] [turn :default 0.35 :range [-3.14 3.14]]]
+                   [fade :default 0.4 :range [0 1]] [uneven :default 1 :range [0 3]] [turn :default 0.35 :range [-3.14 3.14]]]
   (rotate [0 turn 0]
-    (paint (worn-paint wear rusty fade)
+    (paint (worn-paint wear rusty fade uneven)
       (union
         (translate [0 1.35 0] (union (ball) (sphere :r 0.6)
           (cylinder :r 0.12 :from [0 -0.9 0] :to [0 0 0])))
