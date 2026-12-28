@@ -56,7 +56,7 @@ Save it as `cog.slime` and drag-and-drop the file to the viewer. `teeth` and `ho
 
 1. **Rust reads the code,** runs its functions and loops, and packs the result into a list of 16-byte instructions..
 2. **One shader interprets that list.** For any point in space it answers how far away the surface is. Changing a scene changes data, not shader code.
-3. **Rays step through space** by that distance until they reach the surface. The boxes let them skip whatever is too far away to matter.
+3. **Rays step through space** by that distance until they reach the surface. The scene is split into bounding boxes to skip whatever is too far away to matter.
 
 Export to mesh when you need one: Slime can export glTF with the materials baked into textures.
 
