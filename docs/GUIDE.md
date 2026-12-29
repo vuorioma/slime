@@ -168,7 +168,7 @@ The [compact language reference](../web/slime.html) covers syntax, arguments, ve
 | [watermelon](../examples/watermelon.slime), [jack_o_lantern](../examples/jack_o_lantern.slime), [phonebox](../examples/phonebox.slime) | Cuts that show or carry a material. |
 | [doorway](../examples/doorway.slime), [gate](../examples/gate.slime) | Parameters that switch a shape or open a door. |
 | [landscape](../examples/landscape.slime) | `displace`: snowy hills with pines, from a 16-bit height map. |
-| [mountain](../examples/mountain.slime), [shader_ball](../examples/shader_ball.slime) | Materials that look at the surface: grass, rock and snow by height, metal with rust around the pits of a bump map. Look at them in the Fast or the Render view. |
+| [mountain](../examples/mountain.slime), [metal](../examples/metal.slime) | Materials that look at the surface: grass, rock and snow by height, metal with rust around the pits of a bump map. Look at them in the Fast or the Render view. |
 | [grass](../examples/grass.slime) | `scatter`: 18,500 grass cards and a few stones stand on uneven ground. Look at it in the Fast view, since the mesh leaves cards out. |
 | [skyhaven.slime](../benchmark/skyhaven/skyhaven.slime) | A floating island of about 52,000 records with textured materials, from the `textures` folder beside it. |
 | [sanctum.slime](../benchmark/sanctum/sanctum.slime) | A Gothic cathedral of about 63,000 records behind an arcaded forecourt, furnished inside. Its textures are in the `textures` folder beside it. |
