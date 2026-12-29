@@ -151,6 +151,11 @@ fn assembled(trace: &str, extras: Extras, carded: bool, triplanar: bool, orm: bo
         without(&trace, &["// orm", "// orm triplanar"])
     };
     let trace = without(&trace, &[extras.unused()]);
+    let trace = if extras.graded && extras.displaced {
+        trace
+    } else {
+        without(&trace, &["// fields displace"])
+    };
     let trace = if extras.graded {
         trace
     } else {

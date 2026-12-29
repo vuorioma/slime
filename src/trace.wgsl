@@ -679,11 +679,13 @@ fn nearby(p: vec3f, normal: vec3f, r: f32, cavity: bool) -> f32 { // fields
     let a = normalize(cross(normal, select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(normal.y) > 0.9))); // fields
     let b = cross(normal, a); // fields
     var far = vec4f(0.0); // fields
+    make_roomy(p, normal, 1.0, 0.1 * r); // fields displace
     for (var k = 0; k < 4; k++) { // fields
         var way = select(a, b, k > 1) * select(1.0, -1.0, (k & 1) == 1); // fields
         if cavity { way = 0.70710678 * (way + normal); } // fields
         far[k] = distance_within(p + r * way, 2.0 * r) / r; // fields
     } // fields
+    roomy = 0.0; // fields displace
     if cavity { return 1.0 - 0.25 * dot(clamp(far * 1.41421356, vec4f(0.0), vec4f(1.0)), vec4f(1.0)); } // fields
     return min(length(max(far.xz + far.yw, vec2f(0.0))), 1.0); // fields
 } // fields
@@ -826,17 +828,17 @@ fn openness_at(p: vec3f, normal: vec3f) -> f32 {
     var away = select(1.0, min(1.0, 0.25 * max(half.x, max(half.y, half.z))), frame.centre.w > 0.0);
     let way = normalize(normal + vec3f(0.0, 0.7, 0.0));
     let facing = dot(way, normal);
+    make_roomy(p, way, facing, 0.01 * away); // displace
     var open = 1.0;
     for (var i = 0; i < 4; i++) {
         // What the surface alone would leave.
         let room = away * facing;
-        held_back = 1.0; // displace
-        var free = distance_within(p + away * way, 1.01 * room);
-        free *= held_back; // displace
+        let free = distance_within(p + away * way, 1.01 * room);
         let blocked = clamp(1.0 - free / room, 0.0, 1.0);
         open *= 1.0 - 0.5 * blocked * blocked;
         away *= 0.35;
     }
+    roomy = 0.0; // displace
     return pow(open, frame.look.z);
 }
 

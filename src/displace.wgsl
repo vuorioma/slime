@@ -96,9 +96,22 @@ fn raw_displaced(d: f32, map: u32, size: vec2u, at: vec2f, height: f32, pixel: f
 // tiny distance though the surface is not near, and must not count as a hit.
 var<private> held_back: f32 = 1.0;
 
+// Above 0 while something asks how much room there is, and not how far a ray can go. The
+// gap above the height counts then, times this: 1 over how fast it grows straight away
+// from the surface. The safe distance is far less on a slope, and jumps between cells.
+var<private> roomy: f32 = 0.0;
+
+// Sets that for the surface at p, from how the gap grows along a way out of it.
+fn make_roomy(p: vec3f, way: vec3f, facing: f32, small: f32) {
+    roomy = 1.0;
+    let more = distance_within(p + small * way, 4.0 * small) - distance_within(p, 4.0 * small);
+    roomy = clamp(small * facing / max(more, 1e-9), 0.05, 1.0);
+}
+
 // Makes a distance safe that raw ones went into. height is how far they push
 // the surface out at most, and scale the smallest that one is drawn at.
 fn calmed(d: f32, height: f32, scale: f32) -> f32 {
+    if roomy > 0.0 { return d * roomy; }
     var safe = abs(d) - height;
     for (var i = 0u; i < LEVELS; i++) {
         safe = max(safe, min(steep[i].x * scale, abs(d) / steep[i].y));
@@ -123,6 +136,10 @@ fn displaced(p: vec3f, d: f32, op: vec4u) -> f32 {
     let pixel = bitcast<f32>(op.w) / f32(size.x);
     // Seen from above with x to the right, the top of the image is at +z.
     let at = vec2f(p.x, -p.z) / pixel + 0.5 * vec2f(size);
+    if roomy > 0.0 {
+        let gap = d - height * height_at(map, size, at);
+        return select(gap * roomy, gap, (op.y & RAW) != 0u);
+    }
     if (op.y & RAW) != 0u { return raw_displaced(d, map, size, at, height, pixel); }
     // How far the sample is outside of the surface or inside, at least.
     var outside = d - height;

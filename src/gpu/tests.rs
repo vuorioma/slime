@@ -25,6 +25,7 @@ fn validate_shader() {
     };
     let every = Extras { wired: true, ..all };
     let graded = Extras { graded: true, ..plain };
+    let raised = Extras { displaced: true, ..graded };
     let shader = shader(plain);
     assert!(!shader.contains("displaced(") && !shader.contains("swept_taper("));
     assert!(!shader.contains("34u") && !shader.contains("wire("));
@@ -68,6 +69,8 @@ fn validate_shader() {
         path_tracer(displaced, true, true, [false, true, true]),
         path_tracer(every, true, true, [true, true, true]),
         tracer(graded, false, false, false).to_owned(),
+        tracer(raised, false, false, false).to_owned(),
+        path_tracer(raised, false, false, [true, true, false]),
         path_tracer(graded, false, false, [false, false, false]),
         path_tracer(graded, true, true, [true, true, true]),
         sky::shiny_shader(),
