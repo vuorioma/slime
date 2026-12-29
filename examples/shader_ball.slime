@@ -1,34 +1,17 @@
-; A shader ball in a dark studio: worn paint over rusty metal. Noise masks place the rust
-; and the grime, edge takes the paint off, and :bump gives pits and paint some depth.
-(def steel (material :color [0.5 0.49 0.47] :orm "textures/steel_orm.png" :mapping "triplanar"))
-; A noise from 0 to 1. The root undoes how images store light.
-(defn noise [path size] (sqrt (nth (image path :scale size :mapping "triplanar") 0)))
-(def pits (noise "textures/pits.png" 0.75))
-(def grime (noise "textures/wear.png" 1.9))
-(def patches (noise "textures/wear.png" 0.83))
-(def grain (noise "textures/rock.png" 0.35))
+; A shader ball in a dark studio, of two materials: metal, and rust that has eaten into it.
+; One image drives both. Its red is how deep the rust has eaten, for the bump, and its green
+; is the same spread out and softened, for where the rust is.
+(def corrosion (image "textures/corrosion.png" :scale 1.6 :mapping "triplanar"))
 
-; The image is dark, so it is made brighter, and more so in places.
-(def rust-colour (* [5 2.1 1.1] (+ 0.35 patches) (image "textures/rust.png" :scale 0.6 :mapping "triplanar")))
-
-; Steel with patches of rust, which is rough and stands out a little.
-(defn rusty-metal [rusty]
-  (let [rust (material :color rust-colour :roughness 0.9 :bump (* 0.003 (+ patches grain)))]
-    ; Water stays in the pits, so they rust before the rest.
-    (interpolate [[(- 0.8 rusty) steel] [(- 1.1 rusty) rust]] (max patches (* 0.8 pits)) :ease "smooth")))
-
-; Pale paint, darker where grime lies: in patches and in the corners.
-(defn paint-coat [dirty]
-  (let [dirt (min 1 (+ (* dirty grime grime) (cavity 0.12)))]
-    (material :color (interpolate [[0 [0.6 0.61 0.61]] [1 [0.07 0.065 0.06]]] dirt)
-              :roughness (+ 0.35 (* 0.35 grime))
-              :bump (+ 0.004 (* 0.002 grain)))))
-
-(defn worn-paint [wear rusty dirty]
-  (let [; Edges lose their paint first, more so in some places, and pits go through it.
-        bare (+ (* (edge 0.11) (+ 0.25 grime (* 0.4 patches))) (* 0.3 patches grime) (* 0.9 pits))
-        level (- 1.1 (* 0.8 wear))]
-    (interpolate [[(- level 0.06) (paint-coat dirty)] [(+ level 0.06) (rusty-metal rusty)]] bare :ease "smooth")))
+(defn rusted [rusty deep]
+  (let [[depth spread _] corrosion
+        dents (* -0.02 deep depth)
+        metal (material :color [0.5 0.49 0.47] :roughness (+ 0.4 (* 0.4 spread)) :metallic 1 :bump dents)
+        ; A light stain at its border, and dark where it is deep.
+        rust (material :color (interpolate [[0.1 [0.3 0.14 0.07]] [0.45 [0.2 0.075 0.03]] [0.9 [0.06 0.028 0.02]]] spread)
+                       :roughness 0.9 :bump dents)
+        least (- 0.6 (* 0.9 rusty))]
+    (interpolate [[least metal] [(+ least 0.45) rust]] spread :ease "smooth")))
 
 ; The ball is turned on a lathe. Each part is an outline: arcs around the middle, by their
 ; radius and by angles from the top, and straight lines between them.
@@ -62,11 +45,10 @@
       (translate [1.2 3.66 -1.4] (box :size [2.4 0.08 1.6]))
       (translate [-4.26 1.9 -1] (box :size [0.08 2.6 1.2]))))))
 
-(defn shader-ball [[wear :default 0.6 :range [0 1]] [rusty :default 0.5 :range [0 1]] [dirty :default 0.8 :range [0 1]]
-                   [turn :default -0.6 :range [-3.14 3.14]]]
+(defn shader-ball [[rusty :default 0.6 :range [0 1]] [deep :default 0.6 :range [0 2]] [turn :default -0.6 :range [-3.14 3.14]]]
   (union
     (room)
-    (paint (worn-paint wear rusty dirty)
+    (paint (rusted rusty deep)
       (union
         (translate [0 1.3 0] (rotate [-0.8 turn 0] (ball)))
         (offset 0.01 (revolve (polygon [[0.3 0.02] [0.75 0.02] [0.75 0.1] [0.6 0.4] [0.5 0.4] [0.3 0.1]])))))))

@@ -1,4 +1,4 @@
-Textures of the examples, resized to 1024x1024. All are CC0 except hills.png, peak.png, pits.png and wear.png.
+Textures of the examples, resized to 1024x1024. All are CC0 except hills.png, peak.png and corrosion.png.
 
 oak.png       Poly Haven, Oak Wood Planks
 pine.png      Poly Haven, Coated Pine
@@ -13,8 +13,4 @@ grass.png     Poly Haven, Grass Medium 02     https://polyhaven.com/a/grass_medi
 stalk.png     Poly Haven, Grass Bermuda 01    https://polyhaven.com/a/grass_bermuda_01  One stalk, cut out and brightened. A card of grass.slime.
 hills.png     Fractal clouds made with the grunge tool, 512x512 and 16 bits. The height map of landscape.slime.
 peak.png      Two smooth peaks with ridges, drawn by a script, 512x512 and 16 bits. The height map of mountain.slime.
-rust.png      3DTextures, Metal Rusted 010    https://3dtextures.me/2022/03/27/metal-rusted-010/
-steel_orm.png 3DTextures, Metal Scratched 009 https://3dtextures.me/2021/12/10/metal-scratched-009/
-An image that ends in _orm has occlusion, roughness and metalness of the same material.
-pits.png      Clustered speckles, made with the grunge tool.
-wear.png      A mask of worn patches, made with the grunge tool.
+corrosion.png Pits and eaten patches, from the grunge tool. Red is how deep, and green the same spread out and blurred by a script. For shader_ball.slime.
