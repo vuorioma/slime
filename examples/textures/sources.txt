@@ -13,4 +13,4 @@ grass.png     Poly Haven, Grass Medium 02     https://polyhaven.com/a/grass_medi
 stalk.png     Poly Haven, Grass Bermuda 01    https://polyhaven.com/a/grass_bermuda_01  One stalk, cut out and brightened. A card of grass.slime.
 hills.png     Fractal clouds made with the grunge tool, 512x512 and 16 bits. The height map of landscape.slime.
 peak.png      Two smooth peaks with ridges, drawn by a script, 512x512 and 16 bits. The height map of mountain.slime.
-corrosion.png Pits and eaten patches, from the grunge tool. Red is how deep, and green the same spread out and blurred by a script. For shader_ball.slime.
+corrosion.png Pits and eaten patches, from the grunge tool. Red is how deep, green the same spread out and blurred by a script, and blue a plain noise. For shader_ball.slime.
