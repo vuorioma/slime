@@ -1346,6 +1346,30 @@ fn a_finer_picture_stays_clear_of_the_timeout() {
 }
 
 #[test]
+fn a_full_picture_tells_how_to_trace_the_next() {
+    let ms = Duration::from_millis;
+    let whole = |took, coarse, render| Whole {
+        took: ms(took),
+        usual: ms(took),
+        coarse,
+        size: [1280, 720],
+        records: 1000,
+        render,
+    };
+    assert!(whole(8, None, false).at_first() && !whole(120, None, false).at_first());
+    let slow = whole(600, Some((2, ms(300))), false);
+    assert!(slow.in_one(2, ms(300)) && slow.in_one(2, ms(100)));
+    // This view takes twice as long.
+    assert!(!slow.in_one(2, ms(600)));
+    // Nothing to compare with.
+    assert!(!slow.in_one(4, ms(300)) && !whole(600, None, false).in_one(2, ms(300)));
+    assert!(!whole(1100, Some((2, ms(300))), false).in_one(2, ms(300)));
+    assert!(!whole(600, Some((2, ms(300))), true).in_one(2, ms(300)));
+    assert!(slow.like([1280, 720], 1050, false) && !slow.like([1280, 720], 2000, false));
+    assert!(!slow.like([1281, 720], 1000, false) && !slow.like([1280, 720], 1000, true));
+}
+
+#[test]
 fn tiles_cover_the_picture_once() {
     for (width, height, side) in [(1920, 1080, 37), (5, 3, 8), (64, 64, 32)] {
         let mut seen = vec![0; (width * height) as usize];
@@ -1400,6 +1424,13 @@ fn slower_pictures_get_smaller_tiles() {
         picture.took(tile, ms(20));
     }
     assert_eq!(picture.side, 181);
+    // Even when each takes longer than it should.
+    let mut picture = Refining::new(8192, 8192, None);
+    for _ in 0..40 {
+        let tile = picture.next().unwrap();
+        picture.took(tile, ms(80));
+    }
+    assert_eq!(picture.side, 128);
     // One stall of the GPU does not keep the rest tiny.
     let mut picture = Refining::new(1920, 1080, None);
     let mut count = 0;
@@ -1523,4 +1554,28 @@ fn a_displaced_distance_is_safe_and_ends_on_the_surface() {
     let at = [2.3, top(2.3, -1.1), -1.1];
     let there = field.surfaces(&device, &queue, &program, &[at]).unwrap()[0];
     assert!(there[3].abs() < 1e-4, "{}", there[3]);
+}
+
+#[test]
+fn a_new_model_fits_the_view() {
+    for (centre, half, turn) in [
+        ([0.0; 3], [0.5; 3], [0.0; 3]),
+        ([90.0, 3.0, -40.0], [300.0, 40.0, 260.0], [0.0; 3]),
+        ([0.2, 0.0, 0.0], [0.01, 2.0, 0.01], [0.3, 1.0, -0.4]),
+    ] {
+        let bound = crate::slime::Bound { centre, half, turn };
+        let camera = Camera::on(&bound.corners());
+        let (sy, cy) = camera.yaw.sin_cos();
+        let (sp, cp) = camera.pitch.sin_cos();
+        let (right, up) = ([cy, 0.0, -sy], [sy * sp, cp, cy * sp]);
+        let (ahead, eye) = (camera.ahead(), camera.eye());
+        let mut most = 0.0f32;
+        for corner in bound.corners() {
+            let along =
+                |way: [f32; 3]| (0..3).map(|i| way[i] * (corner[i] - eye[i])).sum::<f32>();
+            assert!(along(ahead) > 0.0);
+            most = most.max(2.45 * along(right).abs().max(along(up).abs()) / along(ahead));
+        }
+        assert!((most - 0.85).abs() < 0.01, "{most}");
+    }
 }

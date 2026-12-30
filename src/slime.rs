@@ -48,6 +48,11 @@ pub type Instruction = [u32; 4];
 /// the 12 bits of an instruction can name beside none. The
 /// interpreter keeps the four that weigh most at each point of the surface.
 pub const MAX_MATERIALS: usize = 4095;
+/// How far a ray goes, its most steps, and how many times a path of the render mode goes
+/// on from a surface, unless they are told otherwise.
+pub const DISTANCE: f32 = 1000.0;
+pub const STEPS: u32 = 512;
+pub const BOUNCES: u32 = 2;
 /// How many different images they can have: the layers that wgpu's default
 /// limits let an image have. Materials with the same image share it.
 const MAX_IMAGES: usize = 256;
@@ -219,6 +224,19 @@ pub struct Bound {
     pub turn: [f32; 3],
 }
 
+impl Bound {
+    /// Its eight corners in the world.
+    pub fn corners(&self) -> [[f32; 3]; 8] {
+        std::array::from_fn(|corner| {
+            let own = [0, 1, 2].map(|i| {
+                let side = if corner >> i & 1 == 0 { -1.0 } else { 1.0 };
+                self.centre[i] + side * self.half[i]
+            });
+            bounds::rotated(own, self.turn)
+        })
+    }
+}
+
 impl Program {
     /// The uniform data for one frame: the viewport and the bounding box.
     pub fn frame(&self, width: u32, height: u32) -> Frame {
@@ -232,6 +250,7 @@ impl Program {
             let [x, y, z] = bound.turn;
             frame[3] = [x, y, z, 0.0];
         }
+        frame[10] = [0.0, BOUNCES as f32, STEPS as f32, DISTANCE];
         frame
     }
 

@@ -1,8 +1,6 @@
 // What DISPLACE needs, added to the shader only for a model that has one.
 // Reading an image makes the interpreter slower even where it never does.
 
-// The most steps of a ray. One that passes low over a ridge takes many.
-const MOST_STEPS = 2048;
 // Marks a DISPLACE that only subtracts the height. A CALM comes later.
 const RAW = 0x80000000u;
 

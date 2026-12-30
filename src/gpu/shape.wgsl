@@ -20,7 +20,7 @@ fn fs(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
     let eye = frame.look_at.xyz + orbit(vec3f(0.0, 0.0, -frame.camera.z));
     let ray = orbit(seen);
     var t = 0.0;
-    var end = 4000.0;
+    var end = frame.rays.w;
     var nothing = vec4f(0.0);
     let card = textureLoad(card_layer, vec2i(pixel.xy), 0); // cards
     if card.w > 0.0 { // cards
@@ -28,7 +28,7 @@ fn fs(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
         nothing = facing(card.xyz, card.w * seen.z); // cards
     } // cards
     var within = FAR;
-    for (var step_idx = 0; step_idx < MOST_STEPS && t <= end; step_idx++) {
+    for (var step_idx = 0; step_idx < most_steps() && t <= end; step_idx++) {
         let p = eye + ray * t;
         held_back = 1.0; // displace
         let d = distance_within(p, within);

@@ -19,3 +19,7 @@
 Thumbs.db
 desktop.ini
 .DS_Store
+
+# Clojure editor caches
+/.clj-kondo/.cache/
+/.lsp/

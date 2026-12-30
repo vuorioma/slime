@@ -9,6 +9,35 @@
 @group(1) @binding(3) var<storage, read_write> colours: array<vec4f>;
 @group(1) @binding(4) var<storage, read_write> normals: array<vec4f>;
 var<private> seen_colour: vec3f;
+var<private> eye_at: vec3f;
+// Says whether this pixel adds to what is known about the light. It is the same for a block of
+// them, as the GPU works on such a block at once and waits for the slowest pixel.
+var<private> block_seed: u32;
+
+// The light that falls on places of the model, kept from one path to the next. A path
+// that may not go on asks here what light its last surface gets, instead of leaving
+// it dark. A place is a cell of a grid, larger the farther it is from the eye, and one
+// of six ways to face. The first of them all is for the whole model.
+struct Place {
+    // Which cell it is, or 0 if it is free.
+    key: atomic<u32>,
+    count: atomic<u32>,
+    // What a matte white surface there sends back, times PRECISE.
+    red: atomic<u32>,
+    green: atomic<u32>,
+    blue: atomic<u32>,
+}
+@group(1) @binding(5) var<storage, read_write> places: array<Place>;
+const PRECISE = 1024.0;
+// How wide a cell is, as a part of how far away it is.
+const CELL = 0.04;
+// How often light is gathered in a place until enough is known about it. One path of
+// REFRESH_NEW adds to it before that and one of REFRESH after, up to MOST_KEPT, where the
+// sums still fit. The others only read it.
+const WELL_KNOWN = 16u;
+const REFRESH_NEW = 2u;
+const REFRESH = 16u;
+const MOST_KEPT = 65536u;
 var<private> seen_normal: vec3f;
 
 // A box around something that glows, as lamps.rs finds them.
@@ -47,16 +76,12 @@ fn index_of(which: u32) -> f32 { return bitcast<f32>(glass.pieces[which].z); } /
 // two other surfaces.
 const MOST_PANES = 16;
 
-// How many surfaces light may come from or by before it reaches the eye.
-const MOST_SURFACES = 5u;
 // The most that one path adds after its first surface. Rare and very bright
 // ones would leave specks that take thousands of samples to go away.
 const BRIGHTEST = 10.0;
 // Smoother than this, a surface shows the sun as a disc in its reflection.
 // The rest gets its highlight from a ray that is aimed at the sun.
 const SHARP = 0.25;
-// The tangent of half the angle of the real sun.
-const SUN_WIDTH = 0.00465;
 
 fn hashed(v: u32) -> u32 {
     let state = v * 747796405u + 2891336453u;
@@ -112,7 +137,7 @@ struct Met {
 fn march(start: vec3f, way: vec3f, far: f32, nearest: f32) -> Met {
     records = vec2u(0u, glass.first); // glass
     var t = 0.0;
-    var end = 4000.0;
+    var end = frame.rays.w;
     if frame.centre.w > 0.0 {
         let origin = unrotate(start, frame.angles.xyz) - frame.centre.xyz;
         let hit = through(origin, not_zero(unrotate(way, frame.angles.xyz)), frame.half_size.xyz);
@@ -121,14 +146,14 @@ fn march(start: vec3f, way: vec3f, far: f32, nearest: f32) -> Met {
         end = min(end, hit.y);
     }
     var within = nearest;
-    for (var i = 0; i < MOST_STEPS; i++) {
+    for (var i = 0; i < most_steps(); i++) {
         if t > end { return Met(t, 0.0, 0); }
         let p = start + way * t;
         held_back = 1.0; // displace
         let raw = distance_within(p, within);
         var d = raw;
         d *= held_back; // displace
-        let last = i == MOST_STEPS - 1;
+        let last = i == most_steps() - 1;
         if d < max(0.5 * grain(p), select(0.00015, 0.002, last) * (far + t)) { return Met(t, raw, 1); }
         t += raw;
         within = 2.002 * raw + 0.00001 * t + 2.0 * grain(p);
@@ -176,7 +201,7 @@ fn cross_glass(start: vec3f, way: vec3f, far: f32, from_t: f32, end: f32) -> Met
     var inside = false; // glass
     var own = 0u; // mixed
     var beyond = -1.0; // mixed
-    for (var i = 0; i < MOST_STEPS && t < last; i++) { // glass
+    for (var i = 0; i < most_steps() && t < last; i++) { // glass
         let p = start + way * t; // glass
         held_back = 1.0; // displace
         let raw = clear_within(p, within); // glass
@@ -275,7 +300,7 @@ fn through_glass(start: vec3f, way: vec3f, far: f32, end: f32) -> Through {
     return all;
 }
 
-// The sun, or the light that is set in its place.
+// The light that falls directly, which is the sun unless it is moved.
 struct Sun {
     // What a white surface that faces it sends back.
     light: vec3f,
@@ -286,7 +311,7 @@ struct Sun {
 }
 fn the_sun() -> Sun {
     let own = frame.sun.w < 0.5;
-    let wide = select(SUN_WIDTH, max(frame.rays.x, 0.001), frame.rays.y > 0.5);
+    let wide = max(frame.rays.x, 0.001);
     let share = direct_share();
     return Sun(
         select(frame.sunshine.rgb, vec3f(0.8), own) * share,
@@ -446,7 +471,7 @@ fn aimed(finish: Finish, start: vec3f, axes: mat3x3f, far: f32, nearest: f32, pi
     let sent = (finish.matte + mirrored) * there.z / 3.14159265; // lamps
     let aim = max(aim_density(start, normal, way), 1e-9); // lamps
     if met.found >= 0 { // lamps
-        let between = through_glass(start, way, far, select(4000.0, met.t * 0.999, met.found == 1)); // lamps glass
+        let between = through_glass(start, way, far, select(frame.rays.w, met.t * 0.999, met.found == 1)); // lamps glass
         if between.count > 0 { // lamps glass
             // A path does not get there: it is bent on the way. But a smooth surface
             // mirrors the lamp as its path finds it.
@@ -485,6 +510,136 @@ fn mirrored_inside(facing: f32, index: f32) -> f32 {
     return 0.5 * (across * across + along * along);
 }
 
+// Where the light of this surface is kept. The cells are found from a random place
+// nearby, which hides their edges.
+fn place_of(p: vec3f, normal: vec3f, seed: u32) -> u32 {
+    let size = exp2(floor(log2(max(CELL * distance(p, eye_at), 1e-5))));
+    let axes = beside(normal);
+    let moved = vec2f(vec2u(hashed(seed), hashed(seed + 1u)) >> vec2u(8u)) / 16777216.0 - 0.5;
+    // A bit above the surface, as many lie right on the edge of a cell.
+    let q = p / size + moved.x * axes[0] + moved.y * axes[1] + 0.25 * normal;
+    let cell = bitcast<vec3u>(vec3i(floor(q)));
+    let a = abs(normal);
+    var face = select(select(4u, 2u, a.y >= a.z), 0u, a.x >= max(a.y, a.z));
+    face += u32(normal[face / 2u] < 0.0);
+    let level = bitcast<u32>(size) >> 23u;
+    let mixed_up = hashed(cell.x + hashed(cell.y + hashed(cell.z + hashed(8u * level + face))));
+    let key = hashed(mixed_up ^ 0x9e3779b9u) | 1u;
+    let count = arrayLength(&places) - 9u;
+    let first = 1u + mixed_up % count;
+    for (var i = first; i < first + 8u; i++) {
+        let there = atomicLoad(&places[i].key);
+        if there == key { return i; }
+        if there == 0u {
+            let taken = atomicCompareExchangeWeak(&places[i].key, 0u, key);
+            if taken.exchanged || taken.old_value == key { return i; }
+        }
+    }
+    // No room: another cell has to go.
+    let i = first + hashed(seed + 2u) % 8u;
+    atomicStore(&places[i].key, key);
+    atomicStore(&places[i].count, 0u);
+    atomicStore(&places[i].red, 0u);
+    atomicStore(&places[i].green, 0u);
+    atomicStore(&places[i].blue, 0u);
+    return i;
+}
+
+fn keep(i: u32, light: vec3f) {
+    if atomicLoad(&places[i].count) >= MOST_KEPT { return; }
+    let whole = vec3u(clamp(light, vec3f(0.0), vec3f(BRIGHTEST)) * PRECISE + 0.5);
+    atomicAdd(&places[i].red, whole.r);
+    atomicAdd(&places[i].green, whole.g);
+    atomicAdd(&places[i].blue, whole.b);
+    atomicAdd(&places[i].count, 1u);
+}
+
+// The light in a place. While little is known about it, that of the whole model counts too.
+fn kept_light(i: u32) -> vec3f {
+    let all = vec3f(vec3u(atomicLoad(&places[0].red), atomicLoad(&places[0].green), atomicLoad(&places[0].blue)));
+    let usual = all / (PRECISE * f32(max(atomicLoad(&places[0].count), 1u)));
+    let here = vec3f(vec3u(atomicLoad(&places[i].red), atomicLoad(&places[i].green), atomicLoad(&places[i].blue)));
+    return (here / PRECISE + 2.0 * usual) / (f32(atomicLoad(&places[i].count)) + 2.0);
+}
+
+// Finds out more about the light in a place: what comes there straight, and what one ray
+// brings from the next surface, by the light that is kept there. If not much is known
+// about that one, it gets the same first.
+fn gather(place: u32, p: vec3f, facing: vec3f, path: f32, within: f32, sample: u32, seed: u32) {
+    let sun = the_sun();
+    let sun_axes = beside(frame.light.xyz);
+    // A matte white surface.
+    let white = Finish(vec3f(0.0), vec3f(1.0), 1.0, 0.0, vec3f(0.0, 0.0, 1.0));
+    var start = p;
+    var normal = facing;
+    var far = path;
+    var close = within;
+    var found = array<vec3f, 2>(vec3f(0.0), vec3f(0.0));
+    var next_place = 0u;
+    var next_colour = vec3f(0.0);
+    for (var k = 0u; k < 2u; k++) {
+        let own = hashed(seed + 16u * k);
+        let axes = beside(normal);
+        let at = spread_pair(sample, own);
+        let cosine = 1.0 - at.y * (1.0 - sun.edge);
+        let sine = sqrt(max(1.0 - cosine * cosine, 0.0));
+        let around = 6.2831853 * at.x;
+        let to_sun = sun_axes * vec3f(sine * cos(around), sine * sin(around), cosine);
+        let slant = dot(to_sun, normal);
+        if slant > 0.0 && max(sun.light.r, max(sun.light.g, sun.light.b)) > 0.0
+            && march(start, to_sun, far, close).found == 0 {
+            var direct = sun.light * slant;
+            direct *= through_glass(start, to_sun, far, frame.rays.w).left; // glass
+            found[k] += direct;
+        }
+        let picked = spread_pair(sample, hashed(own + 1u)); // lamps
+        let spot = spread_pair(sample, hashed(own + 2u)); // lamps
+        found[k] += aimed(white, start, axes, far, close, picked, spot); // lamps
+        let to = spread_pair(sample, hashed(own + 3u));
+        let r = sqrt(to.y);
+        let up = sqrt(max(1.0 - to.y, 0.000001));
+        let way = normalize(axes * vec3f(r * cos(6.2831853 * to.x), r * sin(6.2831853 * to.x), up));
+        let met = march(start, way, far, close);
+        // Stuck: nothing is known about what is there.
+        if met.found < 0 {
+            if k == 0u { return; }
+            break;
+        }
+        var passed = vec3f(1.0);
+        passed = through_glass(start, way, far, select(frame.rays.w, met.t * 0.999, met.found == 1)).left; // glass
+        records = vec2u(0u, glass.first); // glass
+        if met.found == 0 {
+            found[k] += min(passed * sun.around * sky_light(way), vec3f(BRIGHTEST));
+            if k == 1u { keep(next_place, found[1]); }
+            break;
+        }
+        let q = start + way * met.t;
+        far += met.t;
+        let spread = max(grain(q), 0.0003 * far);
+        let there = normal_near(q, met.d, spread);
+        let material = material_at(surface_within(q, max(met.d, 0.0) + spread), q, there, 3.0 * spread);
+        var glow = material.emission.rgb;
+        let likely = up / 3.14159265; // lamps
+        glow *= likely / (likely + aim_density(start, normal, way)); // lamps
+        found[k] += min(passed * glow, vec3f(BRIGHTEST));
+        let place_there = place_of(q, there, hashed(own + 4u));
+        if k == 1u {
+            found[1] += passed * material.colour.rgb * kept_light(place_there);
+            keep(next_place, found[1]);
+            break;
+        }
+        next_place = place_there;
+        next_colour = passed * material.colour.rgb;
+        if atomicLoad(&places[next_place].count) >= WELL_KNOWN { break; }
+        start = q + 2.0 * spread * there;
+        normal = there;
+        close = 4.0 * spread + 2.0 * grain(q);
+    }
+    if next_place > 0u { found[0] += next_colour * kept_light(next_place); }
+    keep(place, found[0]);
+    keep(0u, found[0]);
+}
+
 // The light that comes to the eye along this ray.
 fn followed(eye: vec3f, ray: vec3f, sample: u32, seed: u32) -> vec3f {
     // As for the sky.
@@ -505,7 +660,9 @@ fn followed(eye: vec3f, ray: vec3f, sample: u32, seed: u32) -> vec3f {
     // How likely the last surface was to send the path this way, and its normal.
     var likely = 0.0; // lamps
     var last_normal = vec3f(0.0); // lamps
-    for (var surface = 0u; surface < MOST_SURFACES; surface++) {
+    // How many surfaces light may come from or by before it reaches the eye.
+    let most_surfaces = u32(frame.rays.y) + 1u;
+    for (var surface = 0u; surface < most_surfaces; surface++) {
         let first = surface == 0u;
         var met = march(start, way, far, nearest);
         if met.found < 0 { break; }
@@ -516,7 +673,7 @@ fn followed(eye: vec3f, ray: vec3f, sample: u32, seed: u32) -> vec3f {
         // Which glass is before that. The path bends on its way through, or ends at its surface.
         var in_glass = false; // glass
         for (var pane = 0u; pane < u32(MOST_PANES); pane++) { // glass
-            let end = select(4000.0, met.t - 4.0 * max(grain(start + way * met.t), 0.0003 * (far + met.t)), met.found == 1); // glass
+            let end = select(frame.rays.w, met.t - 4.0 * max(grain(start + way * met.t), 0.0003 * (far + met.t)), met.found == 1); // glass
             let next = cross_glass(start, way, far, 0.0, end); // glass
             if next.found == 0 { break; } // glass
             let p = start + way * next.t; // glass
@@ -656,6 +813,19 @@ fn followed(eye: vec3f, ray: vec3f, sample: u32, seed: u32) -> vec3f {
         let beginning = p + 2.0 * spread * normal;
         let own = hashed(seed + 3u * surface);
 
+        // The last surface sends on the light that is known to be there.
+        var ends = !first && surface == most_surfaces - 1u;
+        ends = ends && !in_glass; // glass
+        if ends {
+            let place = place_of(p, normal, hashed(own + 5u));
+            let unknown = atomicLoad(&places[place].count) < WELL_KNOWN;
+            if block_seed % select(REFRESH, REFRESH_NEW, unknown) == 0u {
+                gather(place, beginning, normal, far, close, sample, hashed(own + 6u));
+            }
+            light += min(left * (matte + shine) * kept_light(place), vec3f(BRIGHTEST));
+            break;
+        }
+
         // Straight from the sun.
         let at = spread_pair(sample, own);
         let around = 6.2831853 * at.x;
@@ -672,13 +842,13 @@ fn followed(eye: vec3f, ray: vec3f, sample: u32, seed: u32) -> vec3f {
             var direct = left * sent * sun.light * sun_here.z;
             if max(direct.r, max(direct.g, direct.b)) > 0.0001
                 && march(beginning, to_sun, far, close).found == 0 {
-                direct *= through_glass(beginning, to_sun, far, 4000.0).left; // glass
+                direct *= through_glass(beginning, to_sun, far, frame.rays.w).left; // glass
                 light += select(min(direct, vec3f(BRIGHTEST)), direct, first);
             }
         }
 
         // Light would need one more surface than a path has to come by the last one.
-        if surface == MOST_SURFACES - 1u { break; }
+        if surface == most_surfaces - 1u { break; }
         let picked = spread_pair(sample, hashed(own + 3u)); // lamps
         let spot = spread_pair(sample, hashed(own + 4u)); // lamps
         let lamplight = left * aimed(finish, beginning, axes, far, close, picked, spot); // lamps
@@ -721,11 +891,15 @@ fn fs(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
     let sample = u32(frame.view.w);
     let place = u32(pixel.y) * u32(frame.view.x) + u32(pixel.x);
     let seed = hashed(place);
-    // Anywhere in the pixel, which smooths the edges.
-    let at = floor(pixel.xy) + spread_pair(sample, seed);
+    // Anywhere in the pixel, which smooths the edges. The first one is in the middle, so
+    // that a picture of few samples is sharp.
+    let at = floor(pixel.xy) + select(spread_pair(sample, seed), vec2f(0.5), sample == 0u);
     let uv = (at * 2.0 - frame.view.xy) / min(frame.view.x, frame.view.y);
     let eye = frame.look_at.xyz + orbit(vec3f(0.0, 0.0, -frame.camera.z));
     let ray = orbit(normalize(vec3f(uv.x, -uv.y, 2.45)));
+    eye_at = eye;
+    let block = vec2u(pixel.xy) / 8u;
+    block_seed = hashed(block.x + hashed(block.y + hashed(sample)));
     var light = followed(eye, ray, sample, hashed(seed + 1u));
     // One bad sample must not spoil the pixel for good.
     if !(dot(light, light) < 1e20) { light = vec3f(0.0); }

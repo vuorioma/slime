@@ -24,14 +24,16 @@ struct Frame {
     look: vec4f,
     // What the sun adds to the light on a matte surface that faces it.
     sunshine: vec4f,
-    // Toward the light that falls directly: the sun, or the one that is set.
+    // Toward the light that falls directly: the sun, unless it is moved.
     // w: how strong it is.
     light: vec4f,
-    // For the render mode: how wide the light that is set is, the tangent of half
-    // its angle, and 1 if there is one.
+    // For the render mode: how wide the light is, the tangent of half its angle, and
+    // how many times a path bounces. Then for every ray the most steps, and how far
+    // it goes.
     rays: vec4f,
 }
 @group(0) @binding(1) var<uniform> frame: Frame;
+fn most_steps() -> i32 { return i32(frame.rays.z); }
 // What one material is made of.
 struct Material {
     // Red, green and blue, and -1. For a textured material, the point of the
@@ -797,8 +799,7 @@ fn direct_share() -> f32 {
 // The light on a matte surface: the plain one, or that of the sky picture, by
 // which way the surface faces. The picture has the sun in it, so what that adds
 // is taken out first, and comes back as directly as the sun falls. Under a
-// picture of one's own all light is that of the picture, until a light is set, which then takes over a part
-// of it.
+// picture of one's own the light takes over a part of that of the picture.
 fn daylight(normal: vec3f, lit: f32) -> vec3f {
     let look = frame.look;
     let own = frame.sun.w < 0.5;
@@ -946,7 +947,7 @@ fn fs(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
     // The interpreter never runs for a ray that misses it.
     var t = 0.0;
     // How far a ray goes.
-    var end = 4000.0;
+    var end = frame.rays.w;
     if frame.centre.w > 0.0 {
         // Seen from the box, so that its faces are axis planes.
         let origin = unrotate(eye, frame.angles.xyz) - frame.centre.xyz;
@@ -967,14 +968,14 @@ fn fs(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
     // The surface is nearer than this to the next sample. The interpreter
     // passes over every part of the model that is farther away.
     var within = FAR;
-    for (var step_idx = 0; step_idx < MOST_STEPS && t <= end; step_idx++) {
+    for (var step_idx = 0; step_idx < most_steps() && t <= end; step_idx++) {
         var p = eye + ray * t;
         held_back = 1.0; // displace
         let d = distance_within(p, within);
         // Near enough to count as a hit: a fraction of a pixel. A ray that
         // skims along a floor gets nearer ever more slowly, so on its last
         // step two pixels will do.
-        let last = step_idx == MOST_STEPS - 1;
+        let last = step_idx == most_steps() - 1;
         let enough = max(0.5 * grain(p), select(0.00015, 0.002, last) * t);
         if d < enough { // plain
         if d * held_back < enough { // displace

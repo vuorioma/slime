@@ -4,7 +4,7 @@
 //! resources/sky.hdr is "Kloofendal 48d Partly Cloudy (Pure Sky)" from Poly
 //! Haven, CC0. Its columns go once around the horizon and its rows from
 //! straight up to straight down.
-use super::{fullscreen, paint, Frame};
+use super::{fullscreen, paint, Frame, Look};
 use wgpu::util::DeviceExt;
 
 const FILE: &[u8] = include_bytes!("../../resources/sky.hdr");
@@ -191,6 +191,20 @@ impl Light {
     }
 }
 
+/// The azimuth and the altitude of a direction in degrees, as Look has them.
+pub(super) fn angles([x, y, z]: [f32; 3]) -> [f32; 2] {
+    let up = y.clamp(-1.0, 1.0).asin().to_degrees();
+    let (least, most) = Look::ALTITUDES.into_inner();
+    [x.atan2(z).to_degrees(), up.clamp(least, most)]
+}
+
+/// The direction with these angles.
+pub(super) fn toward([azimuth, altitude]: [f32; 2]) -> [f32; 3] {
+    let (up, across) = altitude.to_radians().sin_cos();
+    let (x, z) = azimuth.to_radians().sin_cos();
+    [x * across, up, z * across]
+}
+
 /// The bits of a 16-bit float. Too large a number becomes the largest one.
 fn half_float(x: f32) -> u16 {
     let x = x.clamp(0.0, 65504.0);
@@ -301,11 +315,14 @@ pub(super) fn matte_shader() -> String {
 
 /// The sky on the GPU, blurred for every roughness.
 pub(super) struct Sky {
-    /// Whether this is a picture of one's own. It is used as it is, and no sun
-    /// is looked for in it.
+    /// Whether this is a picture of one's own. It is used as it is: its sun, if it
+    /// has one, stays in it.
     pub(super) own: bool,
     /// Toward the sun.
     sun: [f32; 3],
+    /// Toward the brightest place of the picture, where the light stands unless
+    /// it is moved.
+    light: [f32; 3],
     /// What the sun adds to the light on a matte surface that faces it.
     sunshine: [f32; 3],
     /// As it is in the file, for the background.
@@ -322,12 +339,14 @@ impl Sky {
             let [x, z] = SUN;
             let far = (x * x + z * z + 1.0).sqrt();
             let sun = [x / far, 1.0 / far, z / far];
-            return Self::from(device, queue, own.clone().exposed(), sun, None);
+            // Never from below, where no slider could put it.
+            let light = toward(angles(own.sun()));
+            return Self::from(device, queue, own.clone().exposed(), sun, light, None);
         }
         let light = Light::read(FILE).expect("resources/sky.hdr is a Radiance file");
         let light = light.turned().exposed();
         let (sun, sunshine) = (light.sun(), light.sunshine());
-        Self::from(device, queue, light, sun, Some(sunshine))
+        Self::from(device, queue, light, sun, sun, Some(sunshine))
     }
 
     /// Without sunshine it is a picture of one's own.
@@ -336,6 +355,7 @@ impl Sky {
         queue: &wgpu::Queue,
         mut light: Light,
         sun: [f32; 3],
+        toward_light: [f32; 3],
         sunshine: Option<[f32; 3]>,
     ) -> Self {
         let texels = |light: &Light| -> Vec<u16> {
@@ -447,6 +467,7 @@ impl Sky {
         Self {
             own: sunshine.is_none(),
             sun,
+            light: toward_light,
             sunshine: sunshine.unwrap_or_default(),
             clear,
             shiny,
@@ -455,13 +476,19 @@ impl Sky {
         }
     }
 
-    /// Says where the sun is, and how bright.
+    /// Where the light stands unless it is moved, as `angles` has it.
+    pub(super) fn angles(&self) -> [f32; 2] {
+        angles(self.light)
+    }
+
+    /// Says where the sun and the light are, and how bright.
     pub(super) fn write(&self, frame: &mut Frame) {
         let [x, y, z] = self.sun;
         frame[6] = [x, y, z, !self.own as u8 as f32];
         let [r, g, b] = self.sunshine;
         frame[8] = [r, g, b, 0.0];
-        frame[9] = frame[6];
+        let [x, y, z] = self.light;
+        frame[9] = [x, y, z, 1.0];
     }
 
     /// What the tracer reads: the background, the reflections and the light on
@@ -538,6 +565,16 @@ mod tests {
         assert!(up > 0.5 * WHITE && up < WHITE, "{up}");
         assert!(Light::read(&FILE[..5000]).is_none());
         assert!(Light::read(b"not a sky").is_none());
+    }
+
+    #[test]
+    fn angles_and_directions_agree() {
+        for given in [[-144.0, 48.0], [90.0, 5.0], [0.0, 30.0], [170.0, 80.0]] {
+            let back = angles(toward(given));
+            assert!((0..2).all(|i| (back[i] - given[i]).abs() < 0.01), "{back:?}");
+        }
+        // The light never comes from below.
+        assert_eq!(angles([0.0, -1.0, 0.0])[1], 5.0);
     }
 
     #[test]

@@ -10,6 +10,10 @@ pub(super) struct Paths {
     pub layer: wgpu::BindGroup,
     /// The sums of the light, the colours and the normals of the samples.
     sums: [wgpu::Buffer; 3],
+    /// The light on places of the model, which outlives a picture: it is as right
+    /// from everywhere. And what it was found under.
+    places: wgpu::Buffer,
+    lit: Option<[[f32; 4]; LIGHTING.end - LIGHTING.start]>,
     /// How many samples each pixel has.
     pub taken: u32,
     /// The next one, while its tiles are traced.
@@ -20,6 +24,13 @@ pub(super) struct Paths {
     pub spent: Duration,
     pub slowest: Duration,
 }
+
+/// How many places of the model have their light kept, and what one takes, in bytes:
+/// `Place` in path.wgsl.
+const PLACES: u64 = 1 << 19;
+const PLACE_SIZE: u64 = 20;
+/// The part of a frame that changes the light: the sun, the look and the limits of rays.
+const LIGHTING: std::ops::Range<usize> = 6..11;
 
 /// What each of the sums of the samples takes for a picture of this size, in bytes.
 fn space([width, height]: [u32; 2]) -> u64 {
@@ -91,8 +102,15 @@ impl Paths {
             let numbers = bytemuck::cast_slice(&numbers);
             buffers.push((2, filled("Glass", numbers, wgpu::BufferUsages::UNIFORM)));
         }
+        // A new buffer is full of zeros.
+        let places = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Light on places"),
+            size: PLACES * PLACE_SIZE,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let [light, colours, normals] = &sums;
-        let entries: Vec<_> = [(0, light), (3, colours), (4, normals)]
+        let entries: Vec<_> = [(0, light), (3, colours), (4, normals), (5, &places)]
             .into_iter()
             .chain(buffers.iter().map(|(binding, buffer)| (*binding, buffer)))
             .map(|(binding, buffer)| wgpu::BindGroupEntry {
@@ -110,11 +128,26 @@ impl Paths {
             bindings,
             layer,
             sums,
+            places,
+            lit: None,
             taken: 0,
             refining: None,
             each: None,
             spent: Duration::ZERO,
             slowest: Duration::ZERO,
+        }
+    }
+
+    /// Forgets the light on the model if this frame has another one than the last.
+    pub fn light(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &Frame) {
+        let mut lit = [[0.0; 4]; LIGHTING.end - LIGHTING.start];
+        lit.copy_from_slice(&frame[LIGHTING]);
+        // Whether the sky shows behind the model lights nothing.
+        lit[7 - LIGHTING.start][3] = 0.0;
+        if self.lit.replace(lit).is_some_and(|before| before != lit) {
+            let mut encoder = device.create_command_encoder(&Default::default());
+            encoder.clear_buffer(&self.places, 0, None);
+            queue.submit([encoder.finish()]);
         }
     }
 

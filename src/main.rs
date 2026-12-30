@@ -1,6 +1,7 @@
 mod atlas;
 mod benchmark;
 mod drop;
+mod fly;
 mod gpu;
 mod heights;
 mod mesh;
@@ -21,11 +22,11 @@ use std::{
 use winit::{
     application::ApplicationHandler,
     dpi::PhysicalSize,
-    event::{ElementState, WindowEvent},
+    event::{DeviceEvent, DeviceId, ElementState, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     keyboard::{KeyCode, PhysicalKey},
     platform::windows::{IconExtWindows, WindowAttributesExtWindows},
-    window::{Icon, Window, WindowId},
+    window::{CursorGrabMode, Icon, Window, WindowId},
 };
 
 /// Reading a file makes very many small lists and shapes, for which the
@@ -45,6 +46,12 @@ struct App {
     input: Option<egui_winit::State>,
     gui: egui::Context,
     camera: gpu::Camera,
+    /// The file is a new one, and the camera has not turned to its model yet.
+    unfocused: bool,
+    /// While the keyboard moves the camera and the mouse is locked and turns it. And how
+    /// fast that is, in units a second.
+    flight: Option<fly::Flight>,
+    speed: f32,
     /// What the dropdown in the Display window chose.
     view: gpu::View,
     /// How deeply nested a box the Box view shows. None: as deep as there are
@@ -311,6 +318,7 @@ impl App {
         self.modified = modified(&self.path);
         let chosen = if reset { &[][..] } else { &self.program.params };
         let loaded = load(&self.path, self.shape.as_deref(), chosen);
+        let mut loads = false;
         match loaded.and_then(|program| gpu.fits(&program).map(|()| program)) {
             Ok(program) => {
                 gpu.replace_program(&program);
@@ -318,6 +326,7 @@ impl App {
                 self.message = None;
                 self.mesh_stale = true;
                 self.paces.clear();
+                loads = true;
             }
             Err(e) => {
                 eprintln!("{e} (keeping previous program)");
@@ -337,6 +346,31 @@ impl App {
             gpu.replace_sky(own);
         }
         gpu.window.request_redraw();
+        if loads {
+            self.focus();
+        }
+    }
+
+    /// Has the camera look at the whole model, if its file is a new one.
+    fn focus(&mut self) {
+        if !std::mem::take(&mut self.unfocused) {
+            return;
+        }
+        let Some(bound) = &self.program.bound else {
+            self.camera = gpu::Camera::default();
+            return;
+        };
+        let corners = bound.corners();
+        self.camera = gpu::Camera::on(&corners);
+        // Rays have to get to the far side of a very large one.
+        let eye = self.camera.eye();
+        let far = corners.iter().map(|corner| {
+            let apart = [0, 1, 2].map(|i| corner[i] - eye[i]);
+            apart[0].hypot(apart[1]).hypot(apart[2])
+        });
+        let far = far.fold(0.0, f32::max).ceil();
+        let distance = &mut self.look.limits.distance;
+        *distance = distance.max(far).min(*gpu::Limits::DISTANCES.end());
     }
 
     /// Writes the parameters' values into the file as their defaults.
@@ -366,6 +400,7 @@ impl App {
         self.exported = None;
         self.box_depth = None;
         self.playing = None;
+        self.unfocused = true;
         self.reload(true);
     }
 
@@ -478,8 +513,9 @@ impl App {
                     return;
                 }
                 let usual = gpu::Look::for_window();
+                let [azimuth, altitude] = self.renderer.as_ref().map_or([0.0; 2], |gpu| gpu.light());
                 let look = &mut self.look;
-                ui.checkbox(&mut look.sky, "sky behind (Space)");
+                ui.checkbox(&mut look.sky, "sky behind");
                 let render = self.view == gpu::View::Render;
                 if render {
                     let samples = egui::Slider::new(&mut self.quality.samples, 1..=4096).logarithmic(true);
@@ -508,32 +544,41 @@ impl App {
                         });
                     });
                 }
-                ui.checkbox(&mut look.light, "own light")
-                    .on_hover_text("One light from a direction of its own, in place of the sun");
-                ui.add_enabled_ui(look.light, |ui| {
-                    for (name, value, range, unit, reset, does) in [
-                        ("strength", &mut look.strength, 0.0..=gpu::Look::MOST, "", usual.strength, "A sky picture of your own gets darker by as much"),
-                        ("light azimuth", &mut look.azimuth, gpu::Look::AZIMUTHS, "°", usual.azimuth, "The side that the light comes from: 0 is +Z, and 90 is +X"),
-                        ("light altitude", &mut look.altitude, gpu::Look::ALTITUDES, "°", usual.altitude, "How high the light stands above the horizon. At 90 it shines straight down"),
-                        ("size", &mut look.size, gpu::Look::SIZES, "°", usual.size, "How wide the light is. 0 makes hard shadows"),
-                    ] {
-                        // Without shadows its size does not show.
-                        if name == "size" && !render {
-                            continue;
+                for (name, value, range, reset, does) in [
+                    ("light azimuth", &mut look.azimuth, gpu::Look::AZIMUTHS, azimuth, "The side that the light comes from: 0 is +Z, and 90 is +X. It starts at the brightest place of the sky picture"),
+                    ("light altitude", &mut look.altitude, gpu::Look::ALTITUDES, altitude, "How high the light stands above the horizon. At 90 it shines straight down. It starts at the brightest place of the sky picture"),
+                ] {
+                    ui.horizontal(|ui| {
+                        let mut angle = value.unwrap_or(reset);
+                        let slider = egui::Slider::new(&mut angle, range).suffix("°").text(name);
+                        if ui.add(slider).on_hover_text(does).changed() {
+                            *value = Some(angle);
                         }
-                        ui.horizontal(|ui| {
-                            ui.add(egui::Slider::new(value, range).suffix(unit).text(name))
-                                .on_hover_text(does);
-                            if ui.small_button("reset").clicked() {
-                                *value = reset;
-                            }
-                        });
+                        if ui.small_button("reset").clicked() {
+                            *value = None;
+                        }
+                    });
+                }
+                for (name, value, range, unit, reset, does) in [
+                    ("light strength", &mut look.strength, 0.0..=gpu::Look::MOST, "", usual.strength, "How strong the light is. A sky picture of your own gets darker by as much"),
+                    ("soft shadow", &mut look.size, gpu::Look::SIZES, "°", usual.size, "How wide the light is. 0 makes hard shadows"),
+                ] {
+                    // The Fast view has no shadows.
+                    if name == "soft shadow" && !render {
+                        continue;
                     }
-                });
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Slider::new(value, range).suffix(unit).text(name))
+                            .on_hover_text(does);
+                        if ui.small_button("reset").clicked() {
+                            *value = reset;
+                        }
+                    });
+                }
                 ui.separator();
                 for (name, value, reset, does) in [
                     (
-                        "sky light",
+                        "sky contribution",
                         &mut look.ambient,
                         usual.ambient,
                         "Matte surfaces get the light of the sky picture. 1 is as bright as it is",
@@ -556,6 +601,35 @@ impl App {
                         }
                     });
                 }
+                ui.separator();
+                let limits = &mut look.limits;
+                let normal = gpu::Limits::default();
+                if render {
+                    ui.horizontal(|ui| {
+                        let slider = egui::Slider::new(&mut limits.bounces, gpu::Limits::BOUNCES);
+                        ui.add(slider.text("bounces"))
+                            .on_hover_text("How many times light goes on from a surface. Light that is known from before stands in for the rest, so fewer are faster and only less exact");
+                        if ui.small_button("reset").clicked() {
+                            limits.bounces = normal.bounces;
+                        }
+                    });
+                }
+                ui.horizontal(|ui| {
+                    let slider = egui::Slider::new(&mut limits.steps, gpu::Limits::STEPS).logarithmic(true);
+                    ui.add(slider.text("max steps"))
+                        .on_hover_text("How many steps a ray takes before it gives up. With too few, holes and dark spots show where rays skim along surfaces");
+                    if ui.small_button("reset").clicked() {
+                        limits.steps = normal.steps;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    let slider = egui::Slider::new(&mut limits.distance, gpu::Limits::DISTANCES).logarithmic(true);
+                    ui.add(slider.text("max distance"))
+                        .on_hover_text("How far a ray goes, from the camera and from each surface. What is farther away is not there: the sky shows, and shines in, instead");
+                    if ui.small_button("reset").clicked() {
+                        limits.distance = normal.distance;
+                    }
+                });
             });
         egui::Window::new("Mesh")
             .anchor(egui::Align2::RIGHT_BOTTOM, [-8.0, -8.0])
@@ -617,6 +691,11 @@ impl App {
                     }
                 }
                 ui.add(egui::Label::new(egui::RichText::new(text).monospace()).extend());
+                if self.flight.is_some() {
+                    let speed = self.speed;
+                    let text = format!("flying, {speed:.2} units/s. Space: stop");
+                    ui.add(egui::Label::new(egui::RichText::new(text).monospace()).extend());
+                }
             });
         // Everything the panel does not cover moves the camera.
         egui::CentralPanel::default()
@@ -688,6 +767,36 @@ impl App {
         true
     }
 
+    /// Starts to fly, or stops.
+    fn fly(&mut self, on: bool) {
+        let Some(gpu) = &self.renderer else {
+            return;
+        };
+        self.flight = None;
+        let mode = if on {
+            CursorGrabMode::Locked
+        } else {
+            CursorGrabMode::None
+        };
+        match gpu.window.set_cursor_grab(mode) {
+            Ok(()) if on => self.flight = Some(fly::Flight::new()),
+            Ok(()) => {}
+            Err(e) => self.message = Some(format!("The mouse cannot be locked: {e}")),
+        }
+        gpu.window.set_cursor_visible(self.flight.is_none());
+        gpu.window.request_redraw();
+    }
+
+    /// Starts the time, the parameter t, if there is one, or stops it.
+    fn run_time(&mut self) {
+        let plays = self.playing.as_ref().is_some_and(|(name, _)| name == "t");
+        if plays {
+            self.playing = None;
+        } else if self.program.params.iter().any(|p| p.name == "t" && !p.switch) {
+            self.playing = Some(("t".into(), Instant::now()));
+        }
+    }
+
     /// Whether the mesher has something to do.
     fn working(&self) -> bool {
         let gpu = self.renderer.as_ref();
@@ -698,6 +807,16 @@ impl App {
 impl ApplicationHandler<PathBuf> for App {
     fn user_event(&mut self, _: &ActiveEventLoop, dropped: PathBuf) {
         self.open(dropped);
+    }
+
+    // The mouse as it moves, also while it is locked.
+    fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
+        if let (Some(_), Some(gpu), DeviceEvent::MouseMotion { delta: (x, y) }) =
+            (&self.flight, &self.renderer, event)
+        {
+            self.camera.look(x as f32, y as f32);
+            gpu.window.request_redraw();
+        }
     }
 
     // Reload when the file is saved. Polling the modification time needs no
@@ -795,9 +914,39 @@ impl ApplicationHandler<PathBuf> for App {
         let (Some(gpu), Some(input)) = (self.renderer.as_mut(), self.input.as_mut()) else {
             return;
         };
-        let seen = input.on_window_event(&gpu.window, &event);
-        if seen.repaint {
+        // While it flies, the panels get no keys and no mouse. What comes up goes to them,
+        // since it may have gone down before. Tab would move between their controls.
+        let kept = match &event {
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                self.flight.is_some()
+                    || event.physical_key == PhysicalKey::Code(KeyCode::Tab)
+                        && !self.gui.wants_keyboard_input()
+            }
+            WindowEvent::MouseInput { state, .. } => {
+                self.flight.is_some() && *state == ElementState::Pressed
+            }
+            WindowEvent::CursorMoved { .. } | WindowEvent::MouseWheel { .. } => {
+                self.flight.is_some()
+            }
+            _ => false,
+        };
+        let consumed = !kept && {
+            let seen = input.on_window_event(&gpu.window, &event);
+            if seen.repaint {
+                gpu.window.request_redraw();
+            }
+            seen.consumed
+        };
+        if kept {
             gpu.window.request_redraw();
+        }
+        if let (Some(flight), WindowEvent::KeyboardInput { event, .. }) = (&mut self.flight, &event)
+        {
+            if let PhysicalKey::Code(key) = event.physical_key {
+                if flight.key(key, event.state == ElementState::Pressed) {
+                    return;
+                }
+            }
         }
         match event {
             WindowEvent::CloseRequested => events.exit(),
@@ -805,12 +954,30 @@ impl ApplicationHandler<PathBuf> for App {
                 self.minimized = size.width == 0 || size.height == 0;
                 gpu.resize(size);
             }
+            // Another window has the mouse now.
+            WindowEvent::Focused(false) if self.flight.is_some() => self.fly(false),
+            WindowEvent::MouseWheel { delta, .. } if self.flight.is_some() => {
+                let notches = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y,
+                    MouseScrollDelta::PixelDelta(by) => by.y as f32 / 50.0,
+                };
+                self.speed = fly::faster(self.speed, notches);
+            }
             // Keys that a text box in the panel used are not shortcuts.
             WindowEvent::KeyboardInput { event, .. }
-                if event.state == ElementState::Pressed && !event.repeat && !seen.consumed =>
+                if event.state == ElementState::Pressed && !event.repeat && !consumed =>
             {
                 match event.physical_key {
+                    PhysicalKey::Code(KeyCode::Escape) if self.flight.is_some() => self.fly(false),
                     PhysicalKey::Code(KeyCode::Escape) => events.exit(),
+                    PhysicalKey::Code(KeyCode::Space) => self.fly(self.flight.is_none()),
+                    PhysicalKey::Code(KeyCode::Enter | KeyCode::NumpadEnter) => self.run_time(),
+                    PhysicalKey::Code(KeyCode::Tab) => {
+                        self.view = match self.view {
+                            gpu::View::Render => gpu::View::Fast,
+                            _ => gpu::View::Render,
+                        }
+                    }
                     PhysicalKey::Code(KeyCode::KeyB) => {
                         self.view = match self.view {
                             gpu::View::Boxes => gpu::View::Fast,
@@ -823,7 +990,6 @@ impl ApplicationHandler<PathBuf> for App {
                             _ => gpu::View::Mesh,
                         }
                     }
-                    PhysicalKey::Code(KeyCode::Space) => self.look.sky = !self.look.sky,
                     PhysicalKey::Code(KeyCode::KeyR) => self.reload(true),
                     _ => {}
                 }
@@ -833,7 +999,16 @@ impl ApplicationHandler<PathBuf> for App {
                 let ctx = self.gui.clone();
                 let mut asked = Requests::default();
                 let played = self.play();
-                let output = ctx.run(raw, |ctx| asked = self.panel(ctx));
+                if let Some(flight) = &mut self.flight {
+                    flight.go(&mut self.camera, self.speed);
+                }
+                let mut output = ctx.run(raw, |ctx| asked = self.panel(ctx));
+                if let Some(flight) = &self.flight {
+                    output.platform_output.cursor_icon = egui::CursorIcon::None;
+                    if let (true, Some(gpu)) = (flight.moves(), &self.renderer) {
+                        gpu.window.request_redraw();
+                    }
+                }
                 asked.refresh |= played;
                 let (Some(gpu), Some(input)) = (self.renderer.as_mut(), self.input.as_mut()) else {
                     return;
@@ -1093,6 +1268,25 @@ fn aim(
     }))
 }
 
+/// The number after an option, if it is one in this range.
+fn within<T>(
+    option: &str,
+    given: Option<std::ffi::OsString>,
+    range: std::ops::RangeInclusive<T>,
+) -> Result<T, String>
+where
+    T: std::str::FromStr + PartialOrd + std::fmt::Display,
+{
+    given
+        .and_then(|given| given.to_string_lossy().parse().ok())
+        .filter(|number| range.contains(number))
+        .ok_or(format!(
+            "{option} needs a number from {} to {}",
+            range.start(),
+            range.end()
+        ))
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let started = Instant::now();
     let mut dump = false;
@@ -1171,6 +1365,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .filter(|n: &u32| (1..=65536).contains(n))
                     .ok_or("--samples needs a whole number from 1 to 65536")?,
             );
+        } else if arg == "--bounces" {
+            look.limits.bounces = within("--bounces", args.next(), gpu::Limits::BOUNCES)?;
+        } else if arg == "--max-steps" {
+            look.limits.steps = within("--max-steps", args.next(), gpu::Limits::STEPS)?;
         } else if arg == "--shape" {
             let name = args.next().ok_or("--shape needs the name of a function")?;
             shape = Some(name.to_string_lossy().into_owned());
@@ -1210,6 +1408,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     atlas::SIDES.end()
                 ))?;
         } else if let Some((option, value, range)) = [
+            ("--light-azimuth", &mut look.azimuth, gpu::Look::AZIMUTHS),
+            ("--light-altitude", &mut look.altitude, gpu::Look::ALTITUDES),
+        ]
+        .into_iter()
+        .find(|(option, ..)| arg == *option)
+        {
+            *value = Some(within(option, args.next(), range)?);
+        } else if let Some((option, value, range)) = [
             ("--sky-light", &mut look.ambient, 0.0..=gpu::Look::MOST),
             ("--warm-cool", &mut look.tint, 0.0..=gpu::Look::MOST),
             (
@@ -1218,25 +1424,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 0.0..=gpu::Look::MOST,
             ),
             ("--light", &mut look.strength, 0.0..=gpu::Look::MOST),
-            ("--light-azimuth", &mut look.azimuth, gpu::Look::AZIMUTHS),
-            ("--light-altitude", &mut look.altitude, gpu::Look::ALTITUDES),
             ("--light-size", &mut look.size, gpu::Look::SIZES),
+            (
+                "--max-distance",
+                &mut look.limits.distance,
+                gpu::Limits::DISTANCES,
+            ),
         ]
         .into_iter()
         .find(|(option, ..)| arg == *option)
         {
-            let given = args.next().ok_or(format!("{option} needs a number"))?;
-            let number = given.to_string_lossy().parse().ok();
-            *value = number.filter(|x: &f32| range.contains(x)).ok_or(format!(
-                "{option} needs a number from {} to {}",
-                range.start(),
-                range.end()
-            ))?;
+            *value = within(option, args.next(), range)?;
             look.contact_shadows |= option == "--contact-shadows";
-            look.light |= option.starts_with("--light");
         } else if arg == "--help" || arg == "-h" {
             println!(
-                "slime [--dump] [--boxes [names]] [--render out.png [--frames list.txt] [--size WxH] [--samples n [--denoise]] [--bounds [--box-depth n]] [--uv] [--sky] [--contact-shadows x] [--light x] [--light-azimuth x] [--light-altitude x] [--light-size x] [--sky-light x] [--warm-cool x] [--mesh] [--wireframe] [--camera-position x,y,z]\n      \
+                "slime [--dump] [--boxes [names]] [--render out.png [--frames list.txt] [--size WxH] [--samples n [--denoise]] [--bounds [--box-depth n]] [--uv] [--sky] [--contact-shadows x] [--light x] [--light-azimuth x] [--light-altitude x] [--light-size x] [--bounces n] [--max-steps n] [--max-distance x] [--sky-light x] [--warm-cool x] [--mesh] [--wireframe] [--camera-position x,y,z]\n      \
                  [--camera-target x,y,z]] [--export out.glb] [--resolution n] [--bake-resolution n] [--keep-images] [--shape name] [--set name=value]... [--no-cull]\n      \
                  [file.slime]\n\
                  slime --benchmark [--save-baseline]\n  \
@@ -1257,11 +1459,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                  --uv      Draw a checkerboard of the texture coordinates in the rendered views, instead of the materials.\n  \
                  --sky     Show the sky behind the model in the rendered views, instead of black.\n  \
                  --contact-shadows  Darken the rendered views where something near keeps the light away: 1 is normal, and 3 the most.\n  \
-                 --light   Light the rendered views from one direction, in place of the sun. It casts shadows with --samples. 1 is normal, and 3 the most.\n  \
+                 --light   How strong the light from one direction is. It casts shadows with --samples. 1 unless given, and 3 the most.\n  \
                  --light-azimuth, --light-altitude, --light-size  Where that light stands, in degrees around the Y axis and above the\n            \
-                 horizon, and how wide it is. -144, 48 and 5 unless given. Size 0 makes hard shadows. Each turns the light on.\n  \
+                 horizon, and how wide it is. At the brightest place of the sky picture, and 5 wide, unless given. Size 0 makes hard shadows.\n  \
                  --sky-light, --warm-cool  How the surface is shaded, each from 0, the plain look, to 3:\n            \
                  light from the sky, and a warm sun with cool shadows.\n  \
+                 --bounces, --max-steps, --max-distance  Where rays give up: how many times a path of --samples goes on from\n            \
+                 a surface, 2 unless given, and for every ray its steps, 512 unless given, and how far it goes, 1000 unless given.\n  \
                  --mesh    Render the mesh of the model, at --resolution, instead of tracing its surface.\n  \
                  --wireframe  Render the edges of that mesh.\n  \
                  --camera-position  Render one view from this position instead of four. 0,0,-5 unless given.\n  \
@@ -1456,6 +1660,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         input: None,
         gui: gui(),
         camera: gpu::Camera::default(),
+        unfocused: true,
+        flight: None,
+        speed: 4.0,
         message: None,
         playing: None,
         frame_time: Duration::ZERO,
@@ -1470,8 +1677,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         can_denoise,
         view: gpu::View::Fast,
         box_depth: None,
-        look: if look == gpu::Look::default() {
-            usual
+        // Limits alone do not make the look plain.
+        look: if look
+            == (gpu::Look {
+                limits: look.limits,
+                ..Default::default()
+            }) {
+            gpu::Look {
+                limits: look.limits,
+                ..usual
+            }
         } else {
             gpu::Look { sky: true, ..look }
         },
@@ -1494,6 +1709,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         path,
         shape,
     };
+    app.focus();
     events.run_app(&mut app)?;
     if let Some(e) = app.error {
         return Err(e.into());

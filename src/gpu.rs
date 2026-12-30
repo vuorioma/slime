@@ -179,8 +179,7 @@ fn assembled(trace: &str, extras: Extras, carded: bool, triplanar: bool, orm: bo
     let (interpreter, displace) = if extras.displaced {
         (interpreter, DISPLACE)
     } else {
-        let plain = without(&interpreter, &["// displace"]);
-        (plain, "const MOST_STEPS = 512;")
+        (without(&interpreter, &["// displace"]), "")
     };
     let measures = without(
         &interpreter,
@@ -339,8 +338,8 @@ impl Overlay {
     }
 }
 
-/// How the traced views shade the model, and whether the sky is behind it. The
-/// numbers say how strongly, up to MOST. With all of them 0 the look is plain.
+/// How the traced views shade the model, whether the sky is behind it, and how far
+/// rays go. The numbers of the shading say how strongly, up to MOST. With all of them 0 the look is plain.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Look {
     /// Whether the sky is behind the model, or black.
@@ -353,17 +352,43 @@ pub struct Look {
     pub contact_shadows: bool,
     /// How dark they are.
     pub darkness: f32,
-    /// One light in place of the sun.
-    pub light: bool,
-    /// How strong it is, up to MOST.
+    /// How strong the light is that falls directly, up to MOST.
     pub strength: f32,
     /// Where it stands, in degrees: around the Y axis from +Z toward +X, and
-    /// above the horizon.
-    pub azimuth: f32,
-    pub altitude: f32,
+    /// above the horizon. None: at the brightest place of the sky picture.
+    pub azimuth: Option<f32>,
+    pub altitude: Option<f32>,
     /// How wide it is, in degrees. At 0 its shadows are hard. Only the render
     /// mode has shadows.
     pub size: f32,
+    pub limits: Limits,
+}
+
+/// Where rays give up. Lower limits draw a heavy scene sooner, and less of it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Limits {
+    /// How many times a path of the render mode goes on from a surface.
+    pub bounces: u32,
+    /// The most steps of a ray.
+    pub steps: u32,
+    /// How far a ray goes. What is farther away is not there.
+    pub distance: f32,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            bounces: crate::slime::BOUNCES,
+            steps: crate::slime::STEPS,
+            distance: crate::slime::DISTANCE,
+        }
+    }
+}
+
+impl Limits {
+    pub const BOUNCES: std::ops::RangeInclusive<u32> = 1..=32;
+    pub const STEPS: std::ops::RangeInclusive<u32> = 16..=4096;
+    pub const DISTANCES: std::ops::RangeInclusive<f32> = 1.0..=4000.0;
 }
 
 impl Default for Look {
@@ -374,12 +399,11 @@ impl Default for Look {
             tint: 0.0,
             contact_shadows: false,
             darkness: 1.0,
-            light: false,
             strength: 1.0,
-            // As the sun of the sky picture.
-            azimuth: -144.0,
-            altitude: 48.0,
+            azimuth: None,
+            altitude: None,
             size: 5.0,
+            limits: Limits::default(),
         }
     }
 }
@@ -402,6 +426,7 @@ impl Look {
     pub const ALTITUDES: std::ops::RangeInclusive<f32> = 5.0..=90.0;
     pub const SIZES: std::ops::RangeInclusive<f32> = 0.0..=40.0;
 
+    /// Goes after what the program and the sky write, and changes that.
     fn write(self, frame: &mut Frame) {
         let contact = if self.contact_shadows {
             self.darkness
@@ -409,19 +434,21 @@ impl Look {
             0.0
         };
         frame[7] = [self.ambient, self.tint, contact, self.sky as u8 as f32];
-        if self.light {
-            let (across, up) = (
-                self.altitude.to_radians().cos(),
-                self.altitude.to_radians().sin(),
-            );
-            let (x, z) = self.azimuth.to_radians().sin_cos();
-            frame[9] = [x * across, up, z * across, self.strength];
+        let [mut x, mut y, mut z, _] = frame[9];
+        if self.azimuth.is_some() || self.altitude.is_some() {
+            let [azimuth, altitude] = sky::angles([x, y, z]);
+            let moved = [
+                self.azimuth.unwrap_or(azimuth),
+                self.altitude.unwrap_or(altitude),
+            ];
+            [x, y, z] = sky::toward(moved);
         }
+        frame[9] = [x, y, z, self.strength];
         frame[10] = [
             (self.size / 2.0).to_radians().tan(),
-            self.light as u8 as f32,
-            0.0,
-            0.0,
+            self.limits.bounces as f32,
+            self.limits.steps as f32,
+            self.limits.distance,
         ];
     }
 }
@@ -438,7 +465,7 @@ pub struct Quality {
 impl Default for Quality {
     fn default() -> Self {
         Self {
-            samples: 256,
+            samples: 8,
             denoise: false,
         }
     }
@@ -499,6 +526,9 @@ const TILE_TIME: Duration = Duration::from_millis(40);
 /// TIMEOUT for a tile that is slower than any before it.
 const SLOWEST_TILE: Duration = Duration::from_millis(400);
 
+/// How long a tile of AT_ONCE may take before it is cut smaller.
+const LONG_TILE: Duration = Duration::from_millis(200);
+
 /// How long tiles are traced before the window is shown again.
 const TILES: Duration = Duration::from_millis(60);
 
@@ -519,6 +549,18 @@ fn each_pixel(time: Duration, pixels: u64) -> f64 {
 fn tile_side(time: Duration, each: f64) -> u32 {
     let side = (time.as_secs_f64() / each.max(1e-12)).sqrt();
     (side as u32).clamp(SMALLEST_TILE, LARGEST_TILE)
+}
+
+/// The side of the next tiles, at `each` seconds a pixel. They take TILE_TIME, or more if
+/// that would need smaller ones than the GPU traces at once: those would last as long,
+/// and there would be more of them. Only what takes longer than LONG_TILE is cut smaller.
+fn next_side(each: f64) -> u32 {
+    let side = tile_side(TILE_TIME, each);
+    if each * AT_ONCE as f64 <= LONG_TILE.as_secs_f64() {
+        side.max(AT_ONCE.isqrt() as u32)
+    } else {
+        side
+    }
 }
 
 /// A part of the picture in pixels: left, top, width and height.
@@ -573,7 +615,7 @@ impl Refining {
     fn new(width: u32, height: u32, each: Option<f64>) -> Self {
         Self {
             left: tiles(width, height, LARGEST_TILE),
-            side: each.map_or(SMALLEST_TILE, |each| tile_side(TILE_TIME, each)),
+            side: each.map_or(SMALLEST_TILE, next_side),
             worst: each.unwrap_or(0.0),
             spent: Duration::ZERO,
         }
@@ -592,22 +634,22 @@ impl Refining {
     }
 
     /// Fits the size of the next tiles to how long this one took: smaller
-    /// when it was slow, and up to twice as wide when it was fast.
+    /// when it was slow for its size, and up to twice as wide otherwise.
     fn took(&mut self, [_, _, w, h]: Tile, time: Duration) {
         self.spent += time;
         let each = each_pixel(time, (w * h) as u64);
         // Forgotten little by little: a tile is also slow when something else
         // had the GPU meanwhile, and the rest must not stay tiny for that.
         self.worst = each.max(0.9 * self.worst);
-        let (side, fits) = (w.max(h), tile_side(TILE_TIME, each));
+        let (side, fits) = (w.max(h), next_side(each));
         self.side = if time > SLOWEST_TILE {
             fits.min(side / 2).max(SMALLEST_TILE)
         } else if fits < side {
             fits
-        } else if time < TILE_TIME {
-            self.side.max(fits.min(2 * side))
         } else {
-            self.side
+            // Also when it was slow: a small one lasts as long as its slowest ray,
+            // and so does a larger one.
+            self.side.max(fits.min(2 * side))
         };
         self.side = self.side.min(tile_side(SLOWEST_TILE, self.worst));
     }
@@ -637,6 +679,52 @@ fn first_divisor(width: u32, height: u32, records: usize) -> u32 {
 fn finer(took: Duration) -> Option<Duration> {
     let guess = took * 4;
     (guess * MARGIN < TIMEOUT).then_some(guess)
+}
+
+/// A full picture that takes no longer than this is traced at once, without a coarse
+/// one before it, also while the camera moves.
+const AT_FIRST: Duration = Duration::from_millis(100);
+/// One that takes no longer than this is traced in one command and not in tiles. Another
+/// view can take twice as long before it comes to TIMEOUT.
+const IN_ONE: Duration = Duration::from_millis(1000);
+
+/// What the last full picture took, by which the next one is judged.
+#[derive(Clone, Copy)]
+struct Whole {
+    took: Duration,
+    /// The same, evened out: now and then one is slow because the GPU was asleep.
+    usual: Duration,
+    /// The coarse picture of the same view that came before it: what its sides were
+    /// divided by, and how long it took.
+    coarse: Option<(u32, Duration)>,
+    /// What it was a picture of.
+    size: [u32; 2],
+    records: usize,
+    render: bool,
+}
+
+impl Whole {
+    /// Whether another picture is like this one.
+    fn like(&self, size: [u32; 2], records: usize, render: bool) -> bool {
+        self.size == size
+            && self.render == render
+            && self.records.abs_diff(records) <= self.records / 10
+    }
+
+    /// Whether to trace the next one at once.
+    fn at_first(&self) -> bool {
+        self.usual <= AT_FIRST
+    }
+
+    /// Whether to trace the next one in one command, when its coarse picture took this
+    /// long: longer than the last coarse one means as much longer for the full one.
+    fn in_one(&self, divisor: u32, coarse: Duration) -> bool {
+        let Some((_, before)) = self.coarse.filter(|(of, _)| *of == divisor) else {
+            return false;
+        };
+        let more = coarse.as_secs_f64() / before.as_secs_f64().max(1e-6);
+        !self.render && self.took.as_secs_f64() * more.max(1.0) <= IN_ONE.as_secs_f64()
+    }
 }
 
 /// Copies the stored picture of the model to the window, stretched if it is
@@ -688,6 +776,41 @@ impl Default for Camera {
 }
 
 impl Camera {
+    /// One that has all of these corners of a model in view, from the front, a bit from
+    /// the side and from above.
+    pub fn on(corners: &[[f32; 3]]) -> Self {
+        // How much of the shorter side of the view the model takes.
+        const PART: f32 = 0.85;
+        let mut camera = Self {
+            yaw: 0.5,
+            pitch: 0.35,
+            ..Self::default()
+        };
+        for i in 0..3 {
+            let along = corners.iter().map(|corner| corner[i]);
+            let low = along.clone().fold(f32::INFINITY, f32::min);
+            let high = along.fold(f32::NEG_INFINITY, f32::max);
+            camera.target[i] = 0.5 * (low + high);
+        }
+        let (sy, cy) = camera.yaw.sin_cos();
+        let (sp, cp) = camera.pitch.sin_cos();
+        let (right, up) = ([cy, 0.0, -sy], [sy * sp, cp, cy * sp]);
+        let ahead = camera.ahead();
+        let far = corners.iter().map(|corner| {
+            let along = |way: [f32; 3]| -> f32 {
+                (0..3).map(|i| way[i] * (corner[i] - camera.target[i])).sum()
+            };
+            let aside = along(right).abs().max(along(up).abs());
+            // The 2.45 is the focal length in trace.wgsl.
+            2.45 / PART * aside - along(ahead)
+        });
+        let far = far.fold(0.0, f32::max);
+        if far.is_finite() && far > 0.0 {
+            camera.distance = far.clamp(0.05, 3000.0);
+        }
+        camera
+    }
+
     /// Turns around the target so that the model follows the pointer.
     pub fn orbit(&mut self, dx: f32, dy: f32) {
         self.yaw = (self.yaw + dx * 0.008) % std::f32::consts::TAU;
@@ -710,6 +833,32 @@ impl Camera {
         let up = [sy * sp, cp, cy * sp];
         for i in 0..3 {
             self.target[i] += (up[i] * dy - right[i] * dx) * step;
+        }
+    }
+    /// The direction that it looks in.
+    fn ahead(&self) -> [f32; 3] {
+        let (sy, cy) = self.yaw.sin_cos();
+        let (sp, cp) = self.pitch.sin_cos();
+        [sy * cp, -sp, cy * cp]
+    }
+    pub fn eye(&self) -> [f32; 3] {
+        let ahead = self.ahead();
+        [0, 1, 2].map(|i| self.target[i] - self.distance * ahead[i])
+    }
+    /// Turns the eye where it is, as the mouse moves by so many pixels.
+    pub fn look(&mut self, dx: f32, dy: f32) {
+        let eye = self.eye();
+        self.yaw = (self.yaw + dx * 0.002) % std::f32::consts::TAU;
+        self.pitch = (self.pitch + dy * 0.002).clamp(-1.55, 1.55);
+        let ahead = self.ahead();
+        self.target = [0, 1, 2].map(|i| eye[i] + self.distance * ahead[i]);
+    }
+    /// Moves the eye by so much in the direction that it looks in, and to the right.
+    pub fn walk(&mut self, ahead: f32, right: f32) {
+        let (sy, cy) = self.yaw.sin_cos();
+        let (forward, side) = (self.ahead(), [cy, 0.0, -sy]);
+        for i in 0..3 {
+            self.target[i] += forward[i] * ahead + side[i] * right;
         }
     }
     fn write(&self, frame: &mut Frame) {
@@ -764,6 +913,8 @@ pub struct Renderer {
     /// What the sides of the picture are divided by, and how long it took to
     /// trace. None: `pending` has not been traced yet.
     level: Option<(u32, Duration)>,
+    /// What the last full picture took.
+    whole: Option<Whole>,
     /// The tiles of a picture that is too slow to trace in one command.
     refining: Option<Refining>,
     /// Whether the picture is as sharp as the window.
@@ -1350,6 +1501,7 @@ impl Renderer {
             pending: None,
             changed: Instant::now(),
             level: None,
+            whole: None,
             refining: None,
             finished: false,
             records: program.ops.len(),
@@ -1367,6 +1519,11 @@ impl Renderer {
     /// An error if the program is too long for this GPU to draw.
     pub fn fits(&self, program: &Program) -> Result<(), String> {
         fits(&self.device, program)
+    }
+
+    /// The azimuth and the altitude of the light unless it is moved.
+    pub fn light(&self) -> [f32; 2] {
+        self.sky.angles()
     }
 
     /// Takes the sky picture of the model, or None for the stock sky.
@@ -1560,6 +1717,9 @@ impl Renderer {
         }
         self.queue
             .write_buffer(&self.frame, 0, bytemuck::cast_slice(&frame));
+        if let Some(paths) = &mut self.paths {
+            paths.light(&self.device, &self.queue, &frame);
+        }
         self.pending = Some(frame);
         self.changed = Instant::now();
         self.clean = None;
@@ -1618,7 +1778,9 @@ impl Renderer {
         let started = Instant::now();
         let mut last = None;
         while !self.finished {
+            let known = self.known();
             let divisor = match self.level {
+                None if known.is_some_and(|whole| whole.at_first()) => 1,
                 None => {
                     // A path takes many rays.
                     let rays = if self.paths.is_some() { 16 } else { 1 };
@@ -1635,6 +1797,17 @@ impl Renderer {
                 }
                 Some((divisor, took)) => {
                     let Some(guess) = finer(took) else {
+                        let in_one = known.is_some_and(|whole| whole.in_one(divisor, took));
+                        if in_one && self.refining.is_none() {
+                            if last.is_some() || self.changed.elapsed() < SETTLE {
+                                break;
+                            }
+                            let took = self.trace_at(frame, 1);
+                            self.learn(took);
+                            self.level = Some((1, took));
+                            last = Some(took);
+                            continue;
+                        }
                         // Show the coarse picture first, and only refine a
                         // view that stays.
                         if last.is_none() && self.changed.elapsed() >= SETTLE {
@@ -1652,6 +1825,9 @@ impl Renderer {
                 }
             };
             let took = self.trace_at(frame, divisor);
+            if divisor == 1 {
+                self.learn(took);
+            }
             self.level = Some((divisor, took));
             last = Some(took);
         }
@@ -1668,6 +1844,26 @@ impl Renderer {
             last = Some(paths.spent);
         }
         last
+    }
+
+    /// What the last full picture took, if the next one is like it.
+    fn known(&self) -> Option<Whole> {
+        let size = [self.config.width, self.config.height];
+        self.whole
+            .filter(|whole| whole.like(size, self.records, self.paths.is_some()))
+    }
+
+    /// Notes how long a full picture took, right after the coarse one in `level`.
+    fn learn(&mut self, took: Duration) {
+        let usual = self.known().map_or(took, |whole| (whole.usual + took) / 2);
+        self.whole = Some(Whole {
+            took,
+            usual,
+            coarse: self.level,
+            size: [self.config.width, self.config.height],
+            records: self.records,
+            render: self.paths.is_some(),
+        });
     }
 
     /// Whether the sharp picture is there and gets more samples.
@@ -1780,6 +1976,8 @@ impl Renderer {
         }
         let spent = refining.spent;
         if refining.left.is_empty() {
+            // In one command it takes no longer than all its tiles do.
+            self.learn(spent);
             self.level = Some((1, spent));
             self.finished = true;
         } else {
