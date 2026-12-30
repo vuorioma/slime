@@ -78,11 +78,11 @@
 ; The rust has two parts, at the edges and at the pits. The sizes are how wide the image
 ; lies, so a smaller one is a higher frequency.
 ; metal-patches and rust-patches are the sizes of the patches of colour.
-(defn metal [[edge-rust :default 0.45 :range [0 1]] [edge-width :default 0.03 :range [0.01 0.3]]
-             [edge-noise :default 0.7 :range [0 1]] [noise-size :default 1 :range [0.2 4]]
+(defn metal [[edge-rust :default 0.31 :range [0 1]] [edge-width :default 0.08 :range [0.01 0.3]]
+             [edge-noise :default 0.73 :range [0 1]] [noise-size :default 1 :range [0.2 4]]
              [edge-softness :default 0.9 :range [0 1]]
-             [pit-rust :default 0.4 :range [0 1]] [pit-softness :default 0.9 :range [0 1]]
-             [pit-size :default 1 :range [0.3 4]] [pit-depth :default 0.15 :range [0 2]]
+             [pit-rust :default 0.17 :range [0 1]] [pit-softness :default 0.53 :range [0 1]]
+             [pit-size :default 0.8 :range [0.3 4]] [pit-depth :default 0.4 :range [0 2]]
              [grain :default 0.3 :range [0 1]] [grain-size :default 0.25 :range [0.1 2]]
              [turn :default 1 :range [-3.14 3.14]]
              [metal-darkness :default 2 :range [0 3]]

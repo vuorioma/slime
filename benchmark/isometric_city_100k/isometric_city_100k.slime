@@ -2,7 +2,7 @@
 
 ; An isometric city, after ref.jpg: nine blocks, each around a landmark.
 ; One unit is about ten steps. A block is 10 wide and the roads between them 3,
-; so the blocks stand at -13, 0 and 13. City scales all of it down at the end.
+; so the blocks stand at -13, 0 and 13. The last function makes it as large as life: 5 m to a unit.
 ; Look at it from the corner, from -x and -z.
 
 ; ---- Materials ----
@@ -107809,8 +107809,9 @@
 (defn coast-land [] (paint lawn (at 1.25 0 (slab 7.5 0.2 10))))
 (defn block [x z base s] (translate [x 0 z] (union base (translate [0 0.2 0] s))))
 
+; In metres: people are about 1.75 m tall.
 (defn isometric-city-100k []
-  (scale 0.026 (translate [-45.5 0 -32.5]
+  (scale 5 (translate [-45.5 0 -32.5]
     (union
       (ground)
       (block -13 -13 (pavement) (p1-block-m13-m13))
