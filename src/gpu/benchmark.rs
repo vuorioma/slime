@@ -88,7 +88,7 @@ impl Bench {
             &code,
             &materials,
             sky,
-            false,
+            &[],
         );
         let last = self.cards.as_ref();
         let mut cards = Cards::new(

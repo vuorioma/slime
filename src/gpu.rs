@@ -9,6 +9,7 @@ use crate::slime::{Color, Frame, Program};
 use std::collections::HashMap;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 use wgpu::util::DeviceExt;
 use winit::{dpi::PhysicalSize, window::Window};
@@ -22,6 +23,8 @@ const INTERPRETER: &str = include_str!("interpreter.wgsl");
 const DISPLACE: &str = include_str!("displace.wgsl");
 const TAPER: &str = include_str!("taper.wgsl");
 const WIRE: &str = include_str!("wire.wgsl");
+const NOISE: &str = include_str!("noise.wgsl");
+const VOLUME: &str = include_str!("volume.wgsl");
 
 /// What a model needs of the interpreter beyond the plain one. The code for
 /// it would slow down every other model.
@@ -37,11 +40,15 @@ pub struct Extras {
     wired: bool,
     /// It has a material with fields.
     graded: bool,
+    /// It has volumes.
+    filled: bool,
+    /// Its fields ask what is nearby, for an edge or a cavity.
+    probed: bool,
 }
 
 impl Extras {
     /// How many there are of them.
-    const KINDS: usize = 32;
+    const KINDS: usize = 128;
 
     fn of(program: &Program) -> Self {
         let [tapered, morphed, wired] = program.rare();
@@ -51,10 +58,20 @@ impl Extras {
             morphed,
             wired,
             graded: program.materials.iter().any(|m| m.fields.is_some()),
+            filled: program.volumes.is_some(),
+            probed: program.materials.iter().any(|m| m.fields.as_ref().is_some_and(|f| f.probes())),
         }
     }
     fn index(self) -> usize {
-        let rare = [self.displaced, self.tapered, self.morphed, self.wired, self.graded];
+        let rare = [
+            self.displaced,
+            self.tapered,
+            self.morphed,
+            self.wired,
+            self.graded,
+            self.filled,
+            self.probed,
+        ];
         rare.iter()
             .rev()
             .fold(0, |index, has| 2 * index + *has as usize)
@@ -98,10 +115,10 @@ fn tracer(extras: Extras, carded: bool, triplanar: bool, orm: bool) -> &'static 
         .get_or_init(|| assembled(TRACE, extras, carded, triplanar, orm))
 }
 
-/// The shader of the render mode, which leaves cards out. With `lamps` it aims
-/// rays at them, and with `glass` it runs on the records of a `Glass`, which is `mixed`
+/// The shader of the render mode, for a model that has cards if `carded` says so. With `lamps`
+/// it aims rays at them, and with `glass` it runs on the records of a `Glass`, which is `mixed`
 /// if some of it bends light more than the rest.
-fn path_tracer(extras: Extras, triplanar: bool, orm: bool, [lamps, glass, mixed]: [bool; 3]) -> String {
+fn path_tracer(extras: Extras, carded: bool, triplanar: bool, orm: bool, [lamps, glass, mixed]: [bool; 3]) -> String {
     let shared = TRACE.split("@fragment").next().unwrap_or(TRACE);
     let marks: &[&str] = match (lamps, glass) {
         (true, true) => &[],
@@ -116,21 +133,60 @@ fn path_tracer(extras: Extras, triplanar: bool, orm: bool, [lamps, glass, mixed]
         ],
     };
     let path = without(PATH, marks);
+    let path = without(
+        &path,
+        match (carded, glass) {
+            (false, _) => &["// flat", "// flat glass"],
+            (true, false) => &["// flat glass"],
+            (true, true) => &[],
+        },
+    );
+    let path = match (lamps, glass) {
+        _ if !extras.filled => without(
+            &path,
+            &[
+                "// volume",
+                "// volume open",
+                "// lamps volume",
+                "// glass volume",
+                "// glass lamps volume",
+            ],
+        ),
+        (true, true) => without(&path, &["// volume open"]),
+        (true, false) => without(&path, &["// glass volume", "// glass lamps volume"]),
+        (false, true) => without(
+            &path,
+            &["// volume open", "// lamps volume", "// glass lamps volume"],
+        ),
+        (false, false) => without(
+            &path,
+            &["// lamps volume", "// glass volume", "// glass lamps volume"],
+        ),
+    };
+    // With volumes, what goes for all of them is there without glass too.
+    let path = if extras.filled || !glass {
+        without(&path, &["// glass alone"])
+    } else {
+        path
+    };
     let path = without(&path, &[if glass && mixed { "// single" } else { "// mixed" }]);
     let path = if glass {
         path
     } else {
         without(&path, &["// single"])
     };
-    let whole = assembled(&format!("{shared}{path}"), extras, false, triplanar, orm);
-    if glass {
-        whole.replace(
-            "for (var pc = 0u; pc < arrayLength(&code); pc++) {",
-            "for (var pc = records.x; pc < records.y; pc++) {",
-        )
-    } else {
-        whole
-    }
+    let coarse = coarse::COARSE;
+    let whole = assembled(&format!("{shared}{path}\n{coarse}"), extras, false, triplanar, orm);
+    let whole = if glass { ranged(&whole) } else { whole };
+    whole
+}
+
+/// The interpreter so that it only runs the records of a part of the program.
+fn ranged(shader: &str) -> String {
+    shader.replace(
+        "for (var pc = 0u; pc < arrayLength(&code); pc++) {",
+        "for (var pc = records.x; pc < records.y; pc++) {",
+    )
 }
 
 /// `trace` with the interpreter, and without the lines that a model does not need.
@@ -151,6 +207,16 @@ fn assembled(trace: &str, extras: Extras, carded: bool, triplanar: bool, orm: bo
         without(&trace, &["// orm", "// orm triplanar"])
     };
     let trace = without(&trace, &[extras.unused()]);
+    let trace = if extras.filled {
+        without(&trace, if carded { &[] } else { &["// cards volume"] })
+    } else {
+        without(&trace, &["// volume", "// cards volume", "// fields volume"])
+    };
+    let trace = if extras.probed {
+        trace
+    } else {
+        without(&trace, &["// fields probed"])
+    };
     let trace = if extras.graded && extras.displaced {
         trace
     } else {
@@ -159,7 +225,7 @@ fn assembled(trace: &str, extras: Extras, carded: bool, triplanar: bool, orm: bo
     let trace = if extras.graded {
         trace
     } else {
-        without(&trace, &["// fields", "// lamps fields", "// glass fields"])
+        without(&trace, &["// fields", "// fields probed", "// fields volume", "// lamps fields", "// glass fields"])
     };
     let (interpreter, taper) = if extras.tapered {
         (INTERPRETER.to_owned(), TAPER)
@@ -187,7 +253,20 @@ fn assembled(trace: &str, extras: Extras, carded: bool, triplanar: bool, orm: bo
     );
     let places = without(&interpreter, &["// distance"]);
     let sky = sky::SKY;
-    format!("{trace}\n{sky}\n{displace}\n{taper}\n{wire}\n{measures}\n{places}")
+    let noise = if extras.graded { NOISE } else { "" };
+    let whole = format!("{trace}\n{sky}\n{displace}\n{taper}\n{wire}\n{noise}\n{measures}\n{places}");
+    if extras.filled {
+        // Only the render mode has a grid to look distances up in.
+        let volume = if trace.contains("fn leap(") {
+            VOLUME.to_owned()
+        } else {
+            let (shared, rest) = VOLUME.split_once("// ---- For the render mode ----").unwrap();
+            format!("{shared}{}", rest.split_once("// ---- For the Fast view ----").unwrap().1)
+        };
+        ranged(&format!("{whole}\nvar<private> records: vec2u;\n{volume}"))
+    } else {
+        whole
+    }
 }
 
 /// How many forms the tracer has, and the place of one among them.
@@ -465,7 +544,7 @@ pub struct Quality {
 impl Default for Quality {
     fn default() -> Self {
         Self {
-            samples: 8,
+            samples: 16,
             denoise: false,
         }
     }
@@ -540,6 +619,28 @@ const LARGEST_TILE: u32 = 256;
 /// fewer: a small tile lasts as long as its slowest ray.
 const AT_ONCE: u64 = 128 * 128;
 
+/// How many percent of the time the pictures of --render may keep the GPU. The rest is
+/// for the other programs, so that the screen does not freeze.
+static SHARE: AtomicU32 = AtomicU32::new(100);
+
+/// How long a tile should take when the GPU is shared, and its side at the least. The screen
+/// waits for one tile at the most, and still smaller ones hardly take less.
+const SHARED_TILE: Duration = Duration::from_millis(20);
+const SHARED_SIDE: u32 = 80;
+
+/// Lets --render keep the GPU for so many percent of the time.
+pub fn share(percent: u32) {
+    SHARE.store(percent.clamp(1, 100), Ordering::Relaxed);
+}
+
+/// Leaves the GPU alone after a command that took `time`, for as long as SHARE says.
+fn rest(time: Duration) {
+    let share = SHARE.load(Ordering::Relaxed);
+    if share < 100 {
+        std::thread::sleep(time * (100 - share) / share);
+    }
+}
+
 /// Seconds for a pixel of a picture or a tile that took `time`.
 fn each_pixel(time: Duration, pixels: u64) -> f64 {
     time.as_secs_f64() / pixels.max(AT_ONCE) as f64
@@ -555,6 +656,9 @@ fn tile_side(time: Duration, each: f64) -> u32 {
 /// that would need smaller ones than the GPU traces at once: those would last as long,
 /// and there would be more of them. Only what takes longer than LONG_TILE is cut smaller.
 fn next_side(each: f64) -> u32 {
+    if SHARE.load(Ordering::Relaxed) < 100 {
+        return tile_side(SHARED_TILE, each).max(SHARED_SIDE);
+    }
     let side = tile_side(TILE_TIME, each);
     if each * AT_ONCE as f64 <= LONG_TILE.as_secs_f64() {
         side.max(AT_ONCE.isqrt() as u32)
@@ -1461,7 +1565,7 @@ impl Renderer {
         let materials = Materials::new(&device, &queue, program, None);
         let code = Records::new(&device, program);
         let sky = sky::Sky::new(&device, &queue, own_sky.as_ref());
-        let bindings = bind(&device, &pipeline, &frame, &code, &materials, &sky, false);
+        let bindings = bind(&device, &pipeline, &frame, &code, &materials, &sky, &[]);
         let cards = Cards::new(&device, &queue, program, &frame, &sky, Shows::Colour, None);
         let gui = egui_wgpu::Renderer::new(&device, config.format, None, 1, false);
         let show = fullscreen(&device, config.format, SHOW, "Show the picture");
@@ -1504,7 +1608,7 @@ impl Renderer {
             whole: None,
             refining: None,
             finished: false,
-            records: program.ops.len(),
+            records: program.work(),
             worker,
             snapshot: None,
             solid,
@@ -1544,7 +1648,7 @@ impl Renderer {
         self.rebind();
         self.show_cards(program);
         self.paths = None;
-        self.records = program.ops.len();
+        self.records = program.work();
         self.pending = None;
     }
 
@@ -1570,7 +1674,7 @@ impl Renderer {
             &self.code,
             &self.materials,
             &self.sky,
-            false,
+            &[],
         );
     }
 
@@ -1692,7 +1796,7 @@ impl Renderer {
             self.pending = None;
             self.paths = render.then(|| {
                 paths::Paths::new(
-                    &self.device,
+                    (&self.device, &self.queue),
                     &mut self.tracers,
                     program,
                     &self.frame,
@@ -1717,9 +1821,6 @@ impl Renderer {
         }
         self.queue
             .write_buffer(&self.frame, 0, bytemuck::cast_slice(&frame));
-        if let Some(paths) = &mut self.paths {
-            paths.light(&self.device, &self.queue, &frame);
-        }
         self.pending = Some(frame);
         self.changed = Instant::now();
         self.clean = None;
@@ -2196,6 +2297,8 @@ struct Tracers {
     paths: HashMap<Lit, wgpu::RenderPipeline>,
     /// Those that a thread is making.
     coming: HashMap<Lit, Receiver<wgpu::RenderPipeline>>,
+    /// What fills the grids that they look distances up in, by `Extras::index`.
+    fillers: HashMap<usize, wgpu::ComputePipeline>,
 }
 
 /// Which of the shaders of the render mode: the place of the tracer that it goes with,
@@ -2212,6 +2315,7 @@ impl Tracers {
             made,
             paths: Default::default(),
             coming: Default::default(),
+            fillers: Default::default(),
         }
     }
 
@@ -2244,6 +2348,7 @@ impl Tracers {
         let extras = Extras::of(program);
         let triplanar = program.materials.iter().any(|m| m.triplanar);
         let orm = program.materials.iter().any(|m| m.orm.is_some());
+        let carded = !program.cards.is_empty();
         let glass = program.glass.as_ref();
         let more = [
             !program.lamps.is_empty(),
@@ -2252,16 +2357,23 @@ impl Tracers {
         ];
         let (device, format) = (device.clone(), self.format);
         let make = move || {
-            let shader = path_tracer(extras, triplanar, orm, more);
+            let shader = path_tracer(extras, carded, triplanar, orm, more);
             fullscreen(&device, format, &shader, "Path tracing")
         };
-        ((which_tracer(extras, false, triplanar, orm), more), make)
+        ((which_tracer(extras, carded, triplanar, orm), more), make)
     }
 
     /// The one that draws this program in the render mode.
     fn path(&mut self, device: &wgpu::Device, program: &Program) -> wgpu::RenderPipeline {
         let (which, make) = self.lit(device, program);
         self.paths.entry(which).or_insert_with(make).clone()
+    }
+
+    /// What fills the coarse grids of this program.
+    fn filler(&mut self, device: &wgpu::Device, program: &Program) -> wgpu::ComputePipeline {
+        let extras = Extras::of(program);
+        let make = || coarse::pipeline(device, extras);
+        self.fillers.entry(extras.index()).or_insert_with(make).clone()
     }
 
     /// Whether `path` has it at once. If not, a thread makes it, since the driver can take
@@ -2387,7 +2499,9 @@ fn trace_tile(
     paint_tile(&mut encoder, view, pipeline, bindings, layer, tile);
     queue.submit([encoder.finish()]);
     device.poll(wgpu::Maintain::Wait);
-    began.elapsed()
+    let time = began.elapsed();
+    rest(time);
+    time
 }
 
 /// Records one pass that runs a fullscreen pipeline over one tile and leaves
@@ -2667,10 +2781,10 @@ pub fn render(
     }
     let mut paths = quality.map(|_| {
         let size = [width, height];
-        paths::Paths::new(device, tracers, program, frame, code, materials, sky, size)
+        paths::Paths::new((device, queue), tracers, program, frame, code, materials, sky, size)
     });
     let pipeline = tracers.of(device, program);
-    let bindings = bind(device, &pipeline, frame, code, materials, sky, false);
+    let bindings = bind(device, &pipeline, frame, code, materials, sky, &[]);
     let mut cards = match quality {
         Some(_) => None,
         None => Cards::new(device, queue, program, frame, sky, Shows::Colour, None),
@@ -2852,7 +2966,7 @@ pub fn render(
 }
 
 /// Each material as the tracer reads it: red, green, blue and -1, or for an
-/// image its offset, nothing and its layer; then roughness, metalness, the scale of the
+/// image its offset, nothing and its layer; then roughness, or the density of a volume, metalness, the scale of the
 /// image and 1 if it is triplanar; then the emission and how much light
 /// goes through; then the offset, the layer of the ORM map or -1, and the index of
 /// refraction. One with fields has the number of its steps, the first of the materials that
@@ -2875,7 +2989,7 @@ fn material_data(program: &Program, layers: &[Option<usize>]) -> Vec<[[f32; 4]; 
         data.push([
             [rgb[0], rgb[1], rgb[2], layer],
             [
-                material.roughness,
+                material.density.unwrap_or(material.roughness),
                 material.metallic,
                 material.scale,
                 material.triplanar as u8 as f32,
@@ -3112,17 +3226,17 @@ impl Records {
     fn new(device: &wgpu::Device, program: &Program) -> Self {
         let code = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Slime instructions"),
-            contents: bytemuck::cast_slice(&program.ops),
+            contents: bytemuck::cast_slice(&program.with_volumes(&program.ops)),
             usage: wgpu::BufferUsages::STORAGE,
         });
         Self { code }
     }
 
     /// What the render mode reads of a model with glass.
-    fn parted(device: &wgpu::Device, glass: &crate::slime::Glass) -> Self {
+    fn parted(device: &wgpu::Device, program: &Program, glass: &crate::slime::Glass) -> Self {
         let code = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Slime instructions, opaque and clear"),
-            contents: bytemuck::cast_slice(&glass.ops),
+            contents: bytemuck::cast_slice(&program.with_volumes(&glass.ops)),
             usage: wgpu::BufferUsages::STORAGE,
         });
         Self { code }
@@ -3136,13 +3250,12 @@ fn bind(
     records: &Records,
     materials: &Materials,
     sky: &sky::Sky,
-    path: bool,
+    unused: &[u32],
 ) -> wgpu::BindGroup {
     let mut entries = materials.entries();
     entries.extend(materials.heights.as_ref().map(Heights::entry));
     entries.extend(sky.entries());
-    // The render mode has no use for a blurred sky.
-    entries.retain(|entry| !path || ![8, 14].contains(&entry.binding));
+    entries.retain(|entry| !unused.contains(&entry.binding));
     for (binding, buffer) in [&records.code, frame].into_iter().enumerate() {
         entries.push(wgpu::BindGroupEntry {
             binding: binding as u32,
@@ -3159,6 +3272,8 @@ fn bind(
 pub mod benchmark;
 mod boxes;
 mod cards;
+mod coarse;
+mod near_lamps;
 pub mod denoise;
 pub mod field;
 mod paths;

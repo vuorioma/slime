@@ -8,6 +8,8 @@ mod mesh;
 mod png;
 mod progress;
 mod simplify;
+#[cfg(test)]
+mod skill;
 mod skin;
 mod slime;
 mod texture;
@@ -199,6 +201,9 @@ const STEP: Duration = Duration::from_nanos(1_000_000_000 / 12);
 const FRAME: Duration = Duration::from_nanos(1_000_000_000 / 60);
 
 /// Says how far the work is, as in `meshing 40%`.
+/// The options that print something about the parts of a model.
+const MEASURES: [&str; 3] = ["--boxes", "--overlaps", "--floaters"];
+
 fn percent(what: &str, done: f32) -> String {
     format!("{what} {:.0}%", (done * 100.0).floor())
 }
@@ -524,10 +529,7 @@ impl App {
                     let denoise = egui::Checkbox::new(&mut self.quality.denoise, "denoise");
                     ui.add_enabled(self.can_denoise, denoise)
                         .on_hover_text("Take the rest of the noise out, which can take fine detail with it")
-                        .on_disabled_hover_text("Run get-oidn.ps1 in Slime's folder to download Open Image Denoise, and start Slime again");
-                    if !self.program.cards.is_empty() {
-                        ui.weak("Render leaves the cards out");
-                    }
+                        .on_disabled_hover_text("Run scripts/get-oidn.ps1 in Slime's folder to download Open Image Denoise, and start Slime again");
                     if self.renderer.as_ref().is_some_and(|gpu| !gpu.renders()) {
                         ui.weak("The window is too large for Render on this GPU");
                     }
@@ -1291,6 +1293,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let started = Instant::now();
     let mut dump = false;
     let mut boxes = None;
+    let mut margin = None;
     let mut measure = false;
     let mut save_baseline = false;
     let mut bounds = false;
@@ -1316,13 +1319,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     while let Some(arg) = args.next() {
         if arg == "--dump" {
             dump = true;
-        } else if arg == "--boxes" {
+        } else if let Some(&option) = MEASURES.iter().find(|option| arg == **option) {
             // The names can be left out, so what follows may be the file.
             let names = args.next_if(|next| {
                 let next = next.to_string_lossy();
                 !next.starts_with("--") && !next.to_lowercase().ends_with(".slime")
             });
-            boxes = Some(names.unwrap_or_default().to_string_lossy().into_owned());
+            let names = names.unwrap_or_default().to_string_lossy().into_owned();
+            if let Some((other, _)) = boxes.replace((option, names)) {
+                return Err(format!("{option} does not go with {other}").into());
+            }
+        } else if arg == "--margin" {
+            margin = Some(within("--margin", args.next(), 0.001..=1000.0)?);
         } else if arg == "--benchmark" {
             measure = true;
         } else if arg == "--save-baseline" {
@@ -1365,6 +1373,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .filter(|n: &u32| (1..=65536).contains(n))
                     .ok_or("--samples needs a whole number from 1 to 65536")?,
             );
+        } else if arg == "--gpu-share" {
+            gpu::share(within("--gpu-share", args.next(), 5..=100)?);
         } else if arg == "--bounces" {
             look.limits.bounces = within("--bounces", args.next(), gpu::Limits::BOUNCES)?;
         } else if arg == "--max-steps" {
@@ -1438,13 +1448,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             look.contact_shadows |= option == "--contact-shadows";
         } else if arg == "--help" || arg == "-h" {
             println!(
-                "slime [--dump] [--boxes [names]] [--render out.png [--frames list.txt] [--size WxH] [--samples n [--denoise]] [--bounds [--box-depth n]] [--uv] [--sky] [--contact-shadows x] [--light x] [--light-azimuth x] [--light-altitude x] [--light-size x] [--bounces n] [--max-steps n] [--max-distance x] [--sky-light x] [--warm-cool x] [--mesh] [--wireframe] [--camera-position x,y,z]\n      \
+                "slime [--dump] [--boxes [names]] [--overlaps [names]] [--floaters [names]] [--margin x] [--render out.png [--frames list.txt] [--size WxH] [--samples n [--denoise]] [--gpu-share percent] [--bounds [--box-depth n]] [--uv] [--sky] [--contact-shadows x] [--light x] [--light-azimuth x] [--light-altitude x] [--light-size x] [--bounces n] [--max-steps n] [--max-distance x] [--sky-light x] [--warm-cool x] [--mesh] [--wireframe] [--camera-position x,y,z]\n      \
                  [--camera-target x,y,z]] [--export out.glb] [--resolution n] [--bake-resolution n] [--keep-images] [--shape name] [--set name=value]... [--no-cull]\n      \
                  [file.slime]\n\
                  slime --benchmark [--save-baseline]\n  \
                  --dump    Print bytecode and exit without opening a window.\n  \
                  --boxes   Print the boxes of the parts that these functions make, as in oven,bakery/lamp, and how they lie\n            \
                  to each other. Without names, the boxes of every part. Exit without opening a window.\n  \
+                 --overlaps  Print which of these parts are inside each other, how deep and where, by their shapes and\n            \
+                 not their boxes. Without names, compare every function that adds a shape of its own.\n  \
+                 --floaters  Print which of these parts touch nothing, how far the nearest other thing is and what it is.\n            \
+                 There is a floor at the lowest point of the model, which counts as a thing.\n  \
+                 --margin  Leave out overlaps that are no deeper, or gaps that are no wider, in units of the scene.\n            \
+                 0.001 for --overlaps and 0.002 for --floaters unless given.\n  \
                  --render  Write four views of the model to a PNG and exit without opening a window.\n  \
                  --frames  Render many views into the folder that --render names, as 0000.png and so on: one for each line\n            \
                  of this file. A line has --camera-position, --camera-target and --set, as here. What it leaves\n            \
@@ -1453,7 +1469,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                  --samples  Follow light through the model, with so many random paths for each pixel, so that lamps light\n            \
                  what is around them. 16 is a rough preview, and 256 or more a clean picture.\n  \
                  --denoise  Take the noise out of that picture, so that 32 samples or so are enough. Needs Open Image\n            \
-                 Denoise, which get-oidn.ps1 downloads.\n  \
+                 Denoise, which scripts/get-oidn.ps1 downloads.\n  \
+                 --gpu-share  Rest between the tiles of rendered pictures, so that they keep the GPU for at most this many\n            \
+                 percent of the time and the screen does not freeze. 100 unless given.\n  \
                  --bounds  Draw the bounding boxes of the model and of every union instead of the surface.\n  \
                  --box-depth  Show the boxes of unions nested this deeply. As many levels as fit in 5000 boxes unless given.\n  \
                  --uv      Draw a checkerboard of the texture coordinates in the rendered views, instead of the materials.\n  \
@@ -1506,16 +1524,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         std::fs::write(&path, SESSION).map_err(|e| format!("{}: {e}", path.display()))?;
     }
-    if let Some(names) = boxes {
+    if margin.is_some() && !matches!(boxes, Some(("--overlaps" | "--floaters", _))) {
+        return Err("--margin needs --overlaps or --floaters".into());
+    }
+    if let Some((option, names)) = boxes {
         if dump || render.is_some() || export_to.is_some() {
-            return Err("--boxes does not go with --dump, --render or --export".into());
+            return Err(format!("{option} does not go with --dump, --render or --export").into());
         }
         let source =
             std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let folder = path.parent().unwrap_or(std::path::Path::new(""));
         let name = shape.unwrap_or_else(|| entry(&path));
-        let found = slime::boxes(&source, &name, &chosen, folder, &names)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let found = match option {
+            "--overlaps" => slime::overlaps(&source, &name, &chosen, folder, &names, margin),
+            "--floaters" => slime::floaters(&source, &name, &chosen, folder, &names, margin),
+            _ => slime::boxes(&source, &name, &chosen, folder, &names),
+        };
+        let found = found.map_err(|e| format!("{}: {e}", path.display()))?;
         std::io::stdout().lock().write_all(found.as_bytes())?;
         return Ok(());
     }
@@ -1542,9 +1567,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         if as_mesh.is_some() || bounds || overlay != gpu::Overlay::None {
             return Err("--samples does not go with --mesh, --wireframe, --bounds or --uv".into());
-        }
-        if !program.cards.is_empty() {
-            eprintln!("--samples leaves out the {} cards", program.cards.len());
         }
     }
     let camera = aim(position, target)?;

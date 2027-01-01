@@ -197,9 +197,14 @@ pub(super) fn find(shape: &Shape, materials: &[Material]) -> Vec<[[f32; 4]; 4]> 
         };
         lamps.push([[x, y, z, power], side(0), side(1), side(2)]);
     }
+    sort(&mut lamps);
+    lamps
+}
+
+/// Those that give the most light first, and no more than rays are aimed at.
+pub(super) fn sort(lamps: &mut Vec<[[f32; 4]; 4]>) {
     lamps.sort_by(|a, b| b[0][3].total_cmp(&a[0][3]));
     lamps.truncate(MOST);
-    lamps
 }
 
 #[cfg(test)]

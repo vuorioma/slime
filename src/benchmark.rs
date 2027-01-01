@@ -1,4 +1,4 @@
-//! Measures the scenes in `benchmark` as PILLARS.md says and compares them
+//! Measures the scenes in `benchmark` and compares them
 //! with a saved baseline: PSNR, lines of code, and milliseconds. The
 //! PSNR says how close a scene's picture is to its reference, which is
 //! typically a photo.
@@ -321,7 +321,7 @@ pub fn run(root: &Path, save: bool) -> Result<()> {
             examples += lines(&path)?;
         }
     }
-    let page = lines(&root.join("web").join("slime.html"))?;
+    let page = lines(&root.join("docs").join("index.html"))?;
     for (name, count) in [("language page lines", page), ("example lines", examples)] {
         writeln!(
             table,

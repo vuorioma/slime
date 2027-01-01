@@ -3,7 +3,7 @@
 *.pdb
 **/*.rs.bk
 
-# Open Image Denoise, from get-oidn.ps1
+# Open Image Denoise, from scripts/get-oidn.ps1
 /oidn/
 
 # Local experiments

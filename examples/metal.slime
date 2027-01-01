@@ -4,7 +4,7 @@
 (defn corrosion [size] (image "textures/corrosion.png" :scale size :mapping "triplanar"))
 
 ; The noise, from -1 to 1.
-(defn noise [size] (- (* 2 (nth (corrosion size) 2)) 1))
+(defn grain-noise [size] (- (* 2 (nth (corrosion size) 2)) 1))
 
 ; A colour measured on the screen, from 0 to 255, as the light that a material takes.
 (defn rgb [measured]
@@ -18,7 +18,7 @@
 (defn varied [colours size variation]
   (let [[a b] colours
         half (/ 0.35 (max 0.01 variation))]
-    (interpolate [[(- half) a] [half b]] (noise size) :ease "smooth")))
+    (interpolate [[(- half) a] [half b]] (grain-noise size) :ease "smooth")))
 
 ; From 0 to 1, gently, as x passes a half. A softness of 0 is a hard border.
 (defn smooth [x softness]
@@ -30,14 +30,14 @@
               metal-darkness metal-patches metal-variation rust-patches rust-variation]
   (let [[depth spread _] (corrosion pit-size)
         ; Rust at the edges, more in some places by the noise.
-        rim (* 2 edge-rust (edge edge-width) (max 0 (+ 1 (* 2.5 edge-noise (noise noise-size)))))
+        rim (* 2 edge-rust (edge edge-width) (max 0 (+ 1 (* 2.5 edge-noise (grain-noise noise-size)))))
         ; Rust at the pits, which reaches farther out the more there is.
         halo (* 4 pit-rust spread)
         ; Either will do, and where they meet they run into each other.
         a (smooth rim edge-softness)
         b (smooth halo pit-softness)
         both (- (+ a b) (* a b))
-        dents (+ (* -0.02 pit-depth depth) (* 0.004 grain (noise grain-size)))
+        dents (+ (* -0.02 pit-depth depth) (* 0.004 grain (grain-noise grain-size)))
         metal (material :color (* metal-darkness (varied metal-colours metal-patches metal-variation)) :roughness (+ 0.55 (* 0.4 both)) :metallic 0.85 :bump dents)
         rust (material :color (varied rust-colours rust-patches rust-variation)
                        :roughness 0.7 :metallic 0.1 :bump dents)]
@@ -53,7 +53,7 @@
     (union
       ; the body, with a neck for the rest
       (revolve (fill (join (bow 1 74 180) (polyline [(at 1 180) [-0.05 -1] [-0.05 0.2] [0.88 0.2] (at 1 74)]))))
-      (cylinder :r 0.8 :from [0 0 0] :to [0 0.36 0])
+      (cylinder :radius 0.8 :from [0 0 0] :to [0 0.36 0])
       ; the flange, with three notches
       (difference
         (revolve (fill (join (bow 1 51 70) (polyline [(at 1 70) (at 0.8 70) (at 0.8 51) (at 1 51)]))))

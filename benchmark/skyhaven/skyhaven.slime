@@ -233,8 +233,8 @@
           (island-stone [0 1.1 1] [0.65 2.6 1] 0)
           (island-stone [0 0.65 0.2] [0.65 1.8 1] 0)
           (island-stone [0 0.3 -0.65] [0.75 1.7 0.85] 0)
-          (translate [0 1.35 -0.65] (sphere :r 0.32))
-          (translate [0 3.45 1.8] (sphere :r 0.34))))))))
+          (translate [0 1.35 -0.65] (sphere :radius 0.32))
+          (translate [0 3.45 1.8] (sphere :radius 0.34))))))))
 
 ; stones round the water: [x z radius turn]
 (defn island-banks []
@@ -250,10 +250,10 @@
     (island-boulder [(dot d [1 0 0 0]) -0.08 (dot d [0 1 0 0])] (dot d [0 0 1 0]) (dot d [0 0 0 1]))))))
 (defn island-pad [r turn]
   (paint m-leaf-light (rotate [0 turn 0] (island-slab 0 0.05
-    (difference (circle :r r) (polygon [[0 0] [(* 1.3 r) -0.18] [(* 1.3 r) 0.18]]))))))
+    (difference (circle :radius r) (polygon [[0 0] [(* 1.3 r) -0.18] [(* 1.3 r) 0.18]]))))))
 (defn island-lily []
   (union
-    (paint m-gold (translate [0 0.1 0] (sphere :r 0.09)))
+    (paint m-gold (translate [0 0.1 0] (sphere :radius 0.09)))
     (paint m-blossom (union (for [i (range 5)]
       (rotate [0 (* i (/ tau 5)) 0] (translate [0.17 0.08 0] (rotate [0 0 0.5] (box :size [0.26 0.05 0.14])))))))))
 ; a wavering tongue, pointed at both ends: centre x, top y, length, half width
@@ -269,8 +269,8 @@
     (for [p [[-1.25 -0.2 -4.6] [5 -0.2 -7.25] [3.4 -0.2 -3.9]]] (translate p (island-lily)))
     ; ripples and current
     (paint island-m-shallow (union (for [d [[2 -6 0.9] [2 -6 1.7]]]
-      (island-slab -0.265 0.05 (difference (translate [(dot d [1 0 0]) (dot d [0 1 0])] (circle :r (dot d [0 0 1])))
-                                           (translate [(dot d [1 0 0]) (dot d [0 1 0])] (circle :r (- (dot d [0 0 1]) 0.08))))))))
+      (island-slab -0.265 0.05 (difference (translate [(dot d [1 0 0]) (dot d [0 1 0])] (circle :radius (dot d [0 0 1])))
+                                           (translate [(dot d [1 0 0]) (dot d [0 1 0])] (circle :radius (- (dot d [0 0 1]) 0.08))))))))
     (paint island-m-shallow (union (for [d [[1.1 -9.4 2.6] [2.7 -10.2 3] [2.9 -15 2.6] [1.3 -16 3.2] [2.2 -18 2.6]]]
       (island-slab -0.26 0.05 (island-tongue (dot d [1 0 0]) (dot d [0 1 0]) (dot d [0 0 1]) 0.07)))))))
 
@@ -298,7 +298,7 @@
     ; churned foam at the brink
     (paint m-foam (union (for [i (range 7)]
       (translate [(+ 0.65 (* 0.45 i)) (- -0.43 (* 0.06 (sin (* 5 i)))) (- -20.75 (* 0.14 (sin (* 3 i))))]
-        (sphere :r (+ 0.23 (* 0.06 (sin (* 7 i)))))))))))
+        (sphere :radius (+ 0.23 (* 0.06 (sin (* 7 i)))))))))))
 
 ; arched bridge over the stream, spanning x
 (defn island-arch [half lift]
@@ -309,14 +309,14 @@
 ; The arched stone bridge over the stream.
 (defn island-bridge []
   (translate [2 0 -14] (union
-    (paint m-cobble (extrude 2.3 (difference (island-arch 4.1 0.06) (translate [0 -1.6] (circle :r 2.55)))))
+    (paint m-cobble (extrude 2.3 (difference (island-arch 4.1 0.06) (translate [0 -1.6] (circle :radius 2.55)))))
     ; ring stones, right through
     (paint m-rock (union (for [i (range 9)]
       (let [a (+ 0.62 (* i 0.237))]
         (translate [(* 2.72 (cos a)) (+ -1.75 (* 2.72 (sin a))) 0]
           (rotate [0 0 a] (box :size [0.44 0.58 3.2])))))))
     (for [s [-1 1]] (translate [0 0 (* s 1.3)] (union
-      (paint m-stone (extrude 0.42 (difference (island-arch 3.9 0.55) (translate [0 -1.75] (circle :r 2.6)))))
+      (paint m-stone (extrude 0.42 (difference (island-arch 3.9 0.55) (translate [0 -1.75] (circle :radius 2.6)))))
       ; coping
       (paint m-stone (union (for [i (range 9)]
         (let [x (* 0.88 (- i 4)) k (* -0.505 (sin (* 0.374 x)))]
@@ -326,13 +326,13 @@
       (for [e [-1 1]] (translate [(* e 4) 0 0] (paint m-stone (union
         (offset 0.05 (translate [0 0.5 0] (box :size [0.5 1.3 0.5])))
         (translate [0 1.22 0] (offset 0.04 (box :size [0.66 0.1 0.66])))
-        (translate [0 1.5 0] (sphere :r 0.24)))))))))))) 
+        (translate [0 1.5 0] (sphere :radius 0.24)))))))))))) 
 
 ; cobbled ways, each a ribbon a few centimetres proud of the grass
 (defn island-paths []
   (union
     (paint m-cobble (union
-      (island-slab 0.05 0.3 (translate [-3 -1.9] (circle :r 2)))
+      (island-slab 0.05 0.3 (translate [-3 -1.9] (circle :radius 2)))
       ; tavern
       (island-slab 0.03 0.3 (polygon [
         [-3.14 -0.65] [-2.28 -0.43] [-1.02 -0.28] [0.43 -0.02] [1.91 0.05] [3.37 0.24] [4.89 0.18] [6.41 0.25] 
@@ -405,8 +405,8 @@
 ; Helpers: an upright cylinder, a piece pushed out to the wall and turned, a disc, and rings.
 (defn obs-cyl [r h] (revolve (rectangle :size [(* 2 r) h])))
 (defn obs-turn [a d y s] (rotate [0 a 0] (translate [0 y (- d)] s)))
-(defn obs-disc [r h] (extrude h (circle :r r)))
-(defn obs-torus [r t] (revolve (translate [r 0] (circle :r t))))
+(defn obs-disc [r h] (extrude h (circle :radius r)))
+(defn obs-torus [r t] (revolve (translate [r 0] (circle :radius t))))
 (defn obs-hoop [r t] (rotate [(/ pi 2) 0 0] (obs-torus r t)))
 
 ; An octagonal frustum standing on y=0, a0 and a1 are centre to flat.
@@ -429,7 +429,7 @@
 
 ; Arched openings
 (defn obs-arch [w h]
-  (union (translate [0 (/ h 2)] (rectangle :size [w h])) (translate [0 h] (circle :r (/ w 2)))))
+  (union (translate [0 (/ h 2)] (rectangle :size [w h])) (translate [0 h] (circle :radius (/ w 2)))))
 ; Windows, quoins and bars run right through the tower and show on both sides.
 ; d is the distance from the axis to the wall.
 (defn obs-window [w h d]
@@ -481,7 +481,7 @@
       (translate [0 1.72 -1.4] (rotate [-0.852 0 0] (box :size [0.86 0.12 0.66])))
       (translate [0 4.03 -0.72] (rotate [-0.951 0 0] (box :size [0.86 0.14 1.85])))
       (translate [0 3.3 -1.0] (revolve (polygon [[-0.02 0] [0.3 0] [0.36 0.6] [0.24 0.67] [0.04 1.35] [-0.02 1.35]])))))
-    (paint m-gold (translate [0 4.68 -1.0] (sphere :r 0.1)))))
+    (paint m-gold (translate [0 4.68 -1.0] (sphere :radius 0.1)))))
 
 ; The heavy lower storey with its buttresses and windows.
 (defn obs-base []
@@ -517,7 +517,7 @@
       (paint m-iron (union
         (for [y [0.45 1.55]] (union
           (translate [-0.1 y -0.19] (box :size [1.2 0.11 0.05]))
-          (for [x [-0.55 0.3]] (translate [x y -0.22] (sphere :r 0.04)))))
+          (for [x [-0.55 0.3]] (translate [x y -0.22] (sphere :radius 0.04)))))
         (translate [0.5 1.0 -0.2] (box :size [0.16 0.3 0.04]))))
       (paint m-brass (translate [0.5 0.95 -0.25] (obs-hoop 0.1 0.025)))
       (paint m-glow (translate [0 1.95 -0.17] (obs-disc 0.27 0.08)))
@@ -535,14 +535,14 @@
           (polygon (for [k (range n) q [[root -1.0] [tip -0.42] [tip 0.42] [root 1.0]]]
             (let [b (+ (* k (/ tau n)) (/ (* m (dot q [0 1])) r)) d (dot q [1 0])]
               [(* d (cos b)) (* d (sin b))])))
-          (circle :r rim)))
+          (circle :radius rim)))
         (extrude (* h 0.6) (union (for [k (range bars)] (rotate (* k (/ pi bars)) (rectangle :size [(* 2 (+ rim 0.05)) 0.2])))))
         (obs-disc (* 0.28 r) (* h 1.25))))))
 
 (defn obs-axle []
   (union
     (paint m-iron (translate [0 0 0.35] (obs-disc 0.12 1.1)))
-    (paint m-gold (translate [0 0 -0.24] (sphere :r 0.15)))))
+    (paint m-gold (translate [0 0 -0.24] (sphere :radius 0.15)))))
 
 ; The gear train on the side of the tower. Positions and angles are chosen so the teeth mesh.
 (defn obs-gears []
@@ -565,10 +565,10 @@
     (paint m-teal (extrude 0.08 (polygon [[-0.62 0] [0.62 0] [0.62 -3.1] [0 -3.7] [-0.62 -3.1]])))
     (paint m-gold (union
       (for [s [-1 1]] (translate [(* s 0.54) -1.55 -0.05] (box :size [0.07 3.1 0.04])))
-      (translate [0 -1.1 -0.05] (extrude 0.05 (difference (circle :r 0.36) (translate [0.16 0.08] (circle :r 0.3)))))
+      (translate [0 -1.1 -0.05] (extrude 0.05 (difference (circle :radius 0.36) (translate [0.16 0.08] (circle :radius 0.3)))))
       (translate [0 -2.3 -0.05] (extrude 0.05 (obs-star 0.36)))
       (translate [0 0.04 -0.05] (rotate [0 (/ pi 2) 0] (obs-disc 0.07 1.6)))
-      (for [s [-1 1]] (translate [(* s 0.8) 0.04 -0.05] (sphere :r 0.12)))))))
+      (for [s [-1 1]] (translate [(* s 0.8) 0.04 -0.05] (sphere :radius 0.12)))))))
 
 ; The tall middle of the tower.
 (defn obs-shaft []
@@ -592,9 +592,9 @@
 (defn obs-through [d s] (extrude (* 2 d) s))
 (defn obs-dial [r d]
   (union
-    (paint obs-m-face (union (obs-through (+ d 0.12) (circle :r r)) (obs-through (+ d 0.17) (circle :r (* r 0.58)))))
-    (paint m-gold (union (obs-through (+ d 0.19) (circle :r (* r 0.44))) (obs-through (+ d 0.23) (obs-star (* r 0.32)))))
-    (paint obs-m-night (obs-through (+ d 0.21) (circle :r (* r 0.39))))
+    (paint obs-m-face (union (obs-through (+ d 0.12) (circle :radius r)) (obs-through (+ d 0.17) (circle :radius (* r 0.58)))))
+    (paint m-gold (union (obs-through (+ d 0.19) (circle :radius (* r 0.44))) (obs-through (+ d 0.23) (obs-star (* r 0.32)))))
+    (paint obs-m-night (obs-through (+ d 0.21) (circle :radius (* r 0.39))))
     ; hour marks are bars across, under the raised middle. The quarters are wider.
     (paint m-iron (union (for [k (range 6)]
       (rotate [0 0 (* k (/ pi 6))]
@@ -604,7 +604,7 @@
       (rotate [0 0 -1.05] (obs-through (+ d 0.33) (polygon [[-0.05 -0.4] [0.05 -0.4] [(* r 0.045) (* r 0.65)] [0 (* r 0.9)] [(* r -0.045) (* r 0.65)]])))))
     (paint m-brass (union
       (for [s [-1 1]] (translate [0 0 (* s (+ d 0.06))] (obs-hoop (* r 1.05) (* r 0.085))))
-      (obs-through (+ d 0.4) (circle :r (* r 0.06)))))))
+      (obs-through (+ d 0.4) (circle :radius (* r 0.06)))))))
 ; One clock face.
 (defn obs-clock [r d]
   (union
@@ -613,7 +613,7 @@
     (paint m-iron (union
       (for [i (range 6) j [1 2 3 4]] (rotate [0 0 (* (+ (* 5 i) j) (/ tau 60))]
         (box :size [(* r 0.024) (* r 1.94) (* 2 (+ d 0.135))])))))
-    (paint obs-m-face (obs-through (+ d 0.145) (circle :r (* r 0.88))))
+    (paint obs-m-face (obs-through (+ d 0.145) (circle :radius (* r 0.88))))
     (paint m-brass (translate [0 0 (- d)] (obs-hoop (* r 1.17) (* r 0.05))))))
 
 ; The clock room, below the balcony.
@@ -659,11 +659,11 @@
     (paint m-brass (translate [0 17.33 0] (obs-rail 3.9 0.16 0.1)))
     (for [k (range 8)] (obs-turn (* pi (+ 0.125 (* k 0.25))) 4.14 16.3 (union
       (paint obs-m-trim (revolve (polygon [[-0.02 0] [0.2 0] [0.13 0.2] [0.13 0.95] [0.24 1.08] [0.1 1.3] [-0.02 1.3]])))
-      (paint m-glow (translate [0 1.44 0] (sphere :r 0.2))))))))
+      (paint m-glow (translate [0 1.44 0] (sphere :radius 0.2))))))))
 
 (defn obs-rib [r w]
   (rotate [0 (/ pi 2) 0] (extrude w (intersection
-    (difference (circle :r r) (circle :r (- r 0.22)))
+    (difference (circle :radius r) (circle :radius (- r 0.22)))
     (translate [2 2] (rectangle :size [4 4]))))))
 
 ; The brass telescope that looks out of the dome.
@@ -679,7 +679,7 @@
     (paint obs-m-bronze (union
       (for [y [2.4 3.05 4.0 4.85]] (translate [0 y 0] (obs-cyl 0.58 0.14)))
       (for [y [3.2 4.2]] (translate [0 y 0.55] (box :size [0.1 0.12 0.4])))))
-    (paint m-glass (translate [0 5.25 0] (sphere :r 0.52)))))))
+    (paint m-glass (translate [0 5.25 0] (sphere :radius 0.52)))))))
 
 ; Drum, dome, telescope. The dome is a hollow copper shell, slit to the front.
 (defn obs-dome []
@@ -693,11 +693,11 @@
     (translate [0 18.2 0] (union
       (difference
         (paint m-copper (union
-          (sphere :r 2.8)
+          (sphere :radius 2.8)
           (translate [0 0.1 0] (obs-cyl 2.85 0.2))
           (for [k (range 1 8)] (rotate [0 (* k (/ pi 8)) 0] (obs-disc 2.88 0.1)))
           (for [e [0.42 0.82]] (translate [0 (* 2.79 (sin e)) 0] (obs-torus (* 2.79 (cos e)) 0.05)))))
-        (paint obs-m-inside (sphere :r 2.62))
+        (paint obs-m-inside (sphere :radius 2.62))
         (translate [0 -1.5 0] (box :size [7 3 7]))
         (paint obs-m-inside (translate [0 1.7 -1.35] (box :size [1.3 3.2 3.5]))))
       (paint m-brass (union (for [s [-1 1]] (translate [(* s 0.7) 0 0] (obs-rib 2.87 0.16)))
@@ -719,7 +719,7 @@
     (paint m-timber (translate [0 17.12 0] (obs-torus 1.58 0.06)))
     (paint m-brass (translate [0 21.1 0] (union
       (revolve (polygon [[-0.02 0] [0.16 0] [0.1 0.2] [0.04 0.3] [0.03 1.7] [-0.02 1.7]]))
-      (translate [0 0.42 0] (sphere :r 0.15))
+      (translate [0 0.42 0] (sphere :radius 0.15))
       (translate [0 1.3 0] (rotate [0 0.5 0] (union
         (box :size [1.3 0.06 0.05])
         (extrude 0.06 (polygon [[0.6 -0.17] [1.0 0] [0.6 0.17]]))
@@ -738,8 +738,8 @@
         (for [y [-0.45 0.45]] (translate [0 y 0] (obs-torus 0.8 0.035)))))
       (paint m-gold (rotate [0.41 0 0] (difference (obs-cyl 1.0 0.18) (obs-cyl 0.94 0.3))))
       (paint m-iron (obs-cyl 0.03 2.3))
-      (paint m-gold (sphere :r 0.27))
-      (paint m-teal (translate [0.55 0.1 0.2] (sphere :r 0.11))))))))
+      (paint m-gold (sphere :radius 0.27))
+      (paint m-teal (translate [0.55 0.1 0.2] (sphere :radius 0.11))))))))
 
 ; The whole observatory. y = 0 is the top of the terrace.
 (defn obs []
@@ -765,9 +765,9 @@
 (defn mill-b [w h d] (box :size [w h d]))
 (defn mill-turn [a s] (rotate [0 a 0] s))
 ; cylinders along y, z and x
-(defn mill-cy [r h] (rotate [(/ pi 2) 0 0] (extrude h (circle :r r))))
-(defn mill-cz [r h] (extrude h (circle :r r)))
-(defn mill-cx [r h] (rotate [0 (/ pi 2) 0] (extrude h (circle :r r))))
+(defn mill-cy [r h] (rotate [(/ pi 2) 0 0] (extrude h (circle :radius r))))
+(defn mill-cz [r h] (extrude h (circle :radius r)))
+(defn mill-cx [r h] (rotate [0 (/ pi 2) 0] (extrude h (circle :radius r))))
 ; a flat bar of width w and depth d from [x0 y0] to [x1 y1] in the XY plane
 (defn mill-bar [x0 y0 x1 y1 w d]
   (let [l (length [(- x1 x0) (- y1 y0)])
@@ -777,7 +777,7 @@
                          [(- x1 nx) (- y1 ny)] [(+ x1 nx) (+ y1 ny)]]))))
 (defn mill-arch [w h d]
   (extrude d (union (translate [0 (* h -0.5)] (rectangle :size [w h]))
-                    (circle :r (* w 0.5)))))
+                    (circle :radius (* w 0.5)))))
 
 ; ---- lantern hanging from its origin
 (defn mill-lantern []
@@ -810,7 +810,7 @@
   (mill-p m-wood (union
     (mill-b w 0.16 0.2)
     (mill-p m-leaf (mill-at 0 0.09 0 (offset 0.05 (mill-b (- w 0.12) 0.06 0.1))))
-    (mill-p m-red (for [i (range 4)] (mill-at (* w 0.23 (- i 1.5)) (+ 0.17 (* 0.03 (sin (* i 3)))) (- (* 0.05 (sin (* i 1.9))) 0.04) (sphere :r 0.065)))))))
+    (mill-p m-red (for [i (range 4)] (mill-at (* w 0.23 (- i 1.5)) (+ 0.17 (* 0.03 (sin (* i 3)))) (- (* 0.05 (sin (* i 1.9))) 0.04) (sphere :radius 0.065)))))))
 
 ; ---- stone base
 (defn mill-base []
@@ -842,7 +842,7 @@
         (for [y [0.4 1.35]] (union
           (mill-at -0.1 y -0.055 (mill-b 0.8 0.07 0.03))
           (mill-at 0.3 y -0.055 (mill-cz 0.07 0.03))))
-        (mill-p m-brass (mill-at 0.36 0.98 -0.09 (sphere :r 0.055)))
+        (mill-p m-brass (mill-at 0.36 0.98 -0.09 (sphere :radius 0.055)))
         (mill-at 0 1.68 -0.04 (mill-cz 0.21 0.03))
         (mill-p m-glow (mill-at 0 1.68 -0.05 (mill-cz 0.165 0.04)))
         (mill-at 0 1.68 -0.065 (mill-b 0.03 0.34 0.04))
@@ -865,7 +865,7 @@
         (mill-at (* s 0.76) 0.42 -0.5 (mill-b 0.04 0.9 0.04))
         (mill-at (* s 0.76) 0.17 -1.18 (mill-b 0.04 1.05 0.04))
         (mill-at (* s 0.76) 0.78 -0.84 (rotate [-0.26 0 0] (mill-b 0.05 0.04 0.76)))
-        (mill-at (* s 0.76) 0.72 -1.2 (mill-p m-brass (sphere :r 0.055)))
+        (mill-at (* s 0.76) 0.72 -1.2 (mill-p m-brass (sphere :radius 0.055)))
         (mill-at (* s 1.05) 2.08 -0.1 (mill-b 0.035 0.035 0.45)))))
       (for [s [-1 1]] (mill-at (* s 1.05) 2.05 -0.22 (mill-lantern))))))
 
@@ -915,7 +915,7 @@
       (mill-at 0 1.35 -0.08 (mill-b 0.62 0.04 0.06))
       (for [s [-1 1]] (mill-at (* s 0.48) 0.98 -0.06 (mill-b 0.13 2.05 0.24)))
       (mill-at 0 2.02 -0.09 (mill-b 1.3 0.17 0.32))
-      (mill-p m-brass (mill-at 0.33 0.85 -0.12 (sphere :r 0.045)))))))))
+      (mill-p m-brass (mill-at 0.33 0.85 -0.12 (sphere :radius 0.045)))))))))
 
 ; ---- gallery, deck top y 3.95
 (defn mill-side [k s] (mill-turn (* k (/ pi 4)) s))
@@ -935,7 +935,7 @@
       (mill-at 0 3.75 -3.3 (mill-b 0.15 0.2 1.6))
       (mill-at 0 3.21 -3.225 (rotate [0.684 0 0] (mill-b 0.16 0.16 1.61))))))
     (mill-p m-brass (for [k (range 8)]
-      (mill-at (* 4.05 (sin (* (+ k 0.5) (/ pi 4)))) 5.13 (* 4.05 (cos (* (+ k 0.5) (/ pi 4)))) (sphere :r 0.095)))))))
+      (mill-at (* 4.05 (sin (* (+ k 0.5) (/ pi 4)))) 5.13 (* 4.05 (cos (* (+ k 0.5) (/ pi 4)))) (sphere :radius 0.095)))))))
 
 ; ---- cap. Gothic arch, half width 2.1 and height 3, with lapped shingle courses
 (defn mill-cw [t] (- (sqrt (- 10.195 (* t t))) 1.093))
@@ -977,7 +977,7 @@
     ; ridge and finial
     (mill-p m-copper (union
       (mill-at 0 3.0 -0.8 (offset 0.02 (mill-b 0.18 0.12 2.75)))
-      (mill-at 0 3.0 0.5 (sphere :r 0.2))))
+      (mill-at 0 3.0 0.5 (sphere :radius 0.2))))
     (mill-p m-brass (mill-at 0 3.03 -1.95 (revolve (polygon
       [[-0.02 0] [0.12 0] [0.05 0.25] [0.16 0.36] [0.16 0.48] [0.04 0.6] [-0.02 0.95]])))))))
 
@@ -1086,7 +1086,7 @@
       (mill-at 0 0.83 -1.3 (mill-b 2 0.07 0.16))))
     (mill-p m-shingle (mill-at 0 2.02 -0.6 (rotate [-0.365 0 0] (union (for [i (range 5)]
       (mill-at 0 (* 0.012 (sin (* i 9))) (- 0.85 (* i 0.37)) (rotate [-0.09 0 0] (mill-b 2.35 0.06 0.44))))))))
-    (mill-p m-glow (mill-at 0 1.3 -0.55 (sphere :r 0.09)))
+    (mill-p m-glow (mill-at 0 1.3 -0.55 (sphere :radius 0.09)))
     (for [x [-0.42]] (mill-at x 0.55 -0.9 (mill-turn (* x 0.7) (mill-sack))))))
 
 (defn mill-fence [] ; one straight length, 1.75 wide
@@ -1143,7 +1143,7 @@
 ; Helpers: a placed box, an upright disc, a rod along z, and a grid of copies.
 (defn tavern-block [size at] (translate at (box :size size)))
 (defn tavern-disc [r h] (revolve (rectangle :size [(* 2 r) h])))
-(defn tavern-rodz [r h] (extrude h (circle :r r)))
+(defn tavern-rodz [r h] (extrude h (circle :radius r)))
 (defn tavern-grid [nx dx ny dy s] (array :count ny :axis dy (array :count nx :axis dx s)))
 ; a timber between two points of a wall that faces -z
 (defn tavern-beam [p q w d]
@@ -1213,10 +1213,10 @@
   (let [n (/ w 0.2) x (+ 0.1 (* w -0.5))]
     (translate [0 y -0.22] (union
       (paint m-wood (box :size [w 0.2 0.24]))
-      (paint m-leaf (translate [x 0.13 0] (array :count n :axis [0.2 0 0] (sphere :r 0.098))))
-      (paint m-leaf-light (translate [(+ x 0.06) 0.06 -0.12] (array :count (- n 0.5) :axis [0.2 0.004 0] (sphere :r 0.07))))
-      (paint m-red (translate [x 0.21 -0.07] (array :count (/ n 2) :axis [0.4 0 0] (sphere :r 0.065))))
-      (paint m-blossom (translate [(+ x 0.2) 0.17 -0.1] (array :count (/ n 2) :axis [0.4 0 0] (sphere :r 0.07))))))))
+      (paint m-leaf (translate [x 0.13 0] (array :count n :axis [0.2 0 0] (sphere :radius 0.098))))
+      (paint m-leaf-light (translate [(+ x 0.06) 0.06 -0.12] (array :count (- n 0.5) :axis [0.2 0.004 0] (sphere :radius 0.07))))
+      (paint m-red (translate [x 0.21 -0.07] (array :count (/ n 2) :axis [0.4 0 0] (sphere :radius 0.065))))
+      (paint m-blossom (translate [(+ x 0.2) 0.17 -0.1] (array :count (/ n 2) :axis [0.4 0 0] (sphere :radius 0.07))))))))
 
 ; --- fittings ---
 (defn tavern-lantern []
@@ -1232,7 +1232,7 @@
   (translate at (union
     (paint m-brass (tavern-disc 0.07 0.12))
     (paint m-wood (union (tavern-disc 0.065 0.18) (tavern-block [0.06 0.1 0.025] [0.09 0 0])))
-    (paint m-foam (translate [0.01 0.09 0] (sphere :r 0.066))))))
+    (paint m-foam (translate [0.01 0.09 0] (sphere :radius 0.066))))))
 ; a barrel with iron hoops
 (defn tavern-barrel []
   (union
@@ -1250,12 +1250,12 @@
 ; arched door, facing -z, sill at y 0.2
 (defn tavern-door []
   (translate [0 0.2 0] (union
-    (paint m-wood (translate [0 0 -0.06] (extrude 0.12 (union (translate [0 0.8] (rectangle :size [1.2 1.6])) (translate [0 1.6] (circle :r 0.6))))))
+    (paint m-wood (translate [0 0 -0.06] (extrude 0.12 (union (translate [0 0.8] (rectangle :size [1.2 1.6])) (translate [0 1.6] (circle :radius 0.6))))))
     (paint m-timber (translate [-0.4 1 -0.12] (array :count 5 :axis [0.2 0 0] (box :size [0.02 2 0.02]))))
     (paint m-iron (union
       (for [y [0.35 1.4]] (tavern-block [0.95 0.09 0.05] [-0.1 y -0.13]))
       (for [y [0.35 1.4]] (translate [0.4 y -0.13] (rotate [0 0 (/ pi 4)] (box :size [0.14 0.14 0.05]))))
-      (translate [0.42 0.92 -0.15] (extrude 0.03 (shell 0.03 (circle :r 0.08))))
+      (translate [0.42 0.92 -0.15] (extrude 0.03 (shell 0.03 (circle :radius 0.08))))
       (translate [0 1.8 -0.12] (tavern-rodz 0.2 0.05))))
     (paint m-glow (translate [0 1.8 -0.13] (tavern-grid 2 [0.13 0 0] 2 [0 0.13 0] (tavern-block [0.11 0.11 0.06] [-0.065 -0.065 0]))))
     (paint m-rock (union
@@ -1271,7 +1271,7 @@
   (union
     (paint m-timber (tavern-block [1.15 2.2 0.16] [0 1.15 0]))
     (paint m-teal (tavern-block [0.95 2.05 0.2] [0 1.15 0]))
-    (paint m-iron (union (for [y [0.6 1.75]] (tavern-block [0.8 0.08 0.24] [-0.05 y 0])) (translate [0.36 1.1 -0.13] (sphere :r 0.05))))
+    (paint m-iron (union (for [y [0.6 1.75]] (tavern-block [0.8 0.08 0.24] [-0.05 y 0])) (translate [0.36 1.1 -0.13] (sphere :radius 0.05))))
     (paint m-rock (union (tavern-block [1.7 0.28 0.26] [0 2.4 0]) (tavern-block [1.5 0.24 0.7] [0 0 -0.35])))
     (tavern-wall-lantern [0.95 1.7 -0.3])))
 
@@ -1349,7 +1349,7 @@
         (tavern-block [1.3 0.14 0.15] [0 4.1 0])))
       (translate [0 2.0 0] (tavern-pane 1.5 1.35 5 5 m-glow))
       (tavern-flowers 1.6 1.2)
-      (paint m-gold (translate [0 3.55 -0.06] (extrude 0.12 (difference (circle :r 0.32) (translate [0.14 0.08] (circle :r 0.27))))))
+      (paint m-gold (translate [0 3.55 -0.06] (extrude 0.12 (difference (circle :radius 0.32) (translate [0.14 0.08] (circle :radius 0.27))))))
       (translate [0 5.36 -0.45] (tavern-gablet 3 9 9 0.34 tavern-a)))))
 ; The timber-framed upper floor.
 (defn tavern-upper []
@@ -1420,19 +1420,19 @@
       (paint m-iron (union
         (tavern-block [0.05 0.9 0.12] [-0.06 -0.1 0])
         (tavern-block [1.4 0.06 0.06] [-0.7 0.2 0])
-        (translate [-1.4 0.2 0] (sphere :r 0.07))
+        (translate [-1.4 0.2 0] (sphere :radius 0.07))
         (tavern-beam [-0.08 -0.45] [-0.6 0.18] 0.05 0.04)
-        (translate [-0.3 0.05 0] (extrude 0.04 (shell 0.03 (circle :r 0.12))))
+        (translate [-0.3 0.05 0] (extrude 0.04 (shell 0.03 (circle :radius 0.12))))
         (for [x [-1.15 -0.45]] (tavern-block [0.03 0.3 0.03] [x 0.06 0]))))
       (translate [-0.8 -0.52 0] (rotate [0 0 0.05] (union
         (paint m-brass (tavern-rodz 0.58 0.06))
         (paint m-teal (tavern-rodz 0.52 0.1))
-        (paint m-gold (translate [-0.1 0.06 0] (extrude 0.14 (difference (circle :r 0.4) (translate [0.16 0.08] (circle :r 0.34))))))
+        (paint m-gold (translate [-0.1 0.06 0] (extrude 0.14 (difference (circle :radius 0.4) (translate [0.16 0.08] (circle :radius 0.34))))))
         ; the mug the moon leans on
         (translate [0.14 -0.12 0] (union
-          (paint m-wood (union (box :size [0.28 0.34 0.16]) (translate [0.18 0 0] (extrude 0.12 (shell 0.045 (circle :r 0.09))))))
+          (paint m-wood (union (box :size [0.28 0.34 0.16]) (translate [0.18 0 0] (extrude 0.12 (shell 0.045 (circle :radius 0.09))))))
           (paint m-brass (box :size [0.3 0.12 0.17]))
-          (paint m-foam (translate [-0.11 0.2 0] (array :count 3 :axis [0.11 0 0] (sphere :r 0.055))))))))))))
+          (paint m-foam (translate [-0.11 0.2 0] (array :count 3 :axis [0.11 0 0] (sphere :radius 0.055))))))))))))
 
 ; --- lean-to woodshed on the right ---
 (defn tavern-leanto []
@@ -1520,7 +1520,7 @@
 ; Helpers: a rod, a beam, a ball and a disc.
 (defn tree-rod [at tilt len r] (translate at (rotate tilt (box :size [(* 2 r) (* 2 r) (+ len r)]))))
 (defn tree-beam [at tilt size] (translate at (rotate tilt (box :size size))))
-(defn tree-ball [at r] (translate at (sphere :r r)))
+(defn tree-ball [at r] (translate at (sphere :radius r)))
 (defn tree-disc [h r] (revolve (polygon [[-0.02 0] [r 0] [r h] [-0.02 h]])))
 
 ; moss is melted into the bark, so its edge is soft
@@ -1768,15 +1768,15 @@
 (defn tree-box [size at] (translate at (box :size size)))
 (defn tree-arch [w h]
   (union (translate [0 (/ (- h (/ w 2)) 2)] (rectangle :size [w (- h (/ w 2))]))
-         (translate [0 (- h (/ w 2))] (circle :r (/ w 2)))))
+         (translate [0 (- h (/ w 2))] (circle :radius (/ w 2)))))
 
 ; the round window, facing -z
 (defn tree-window [r]
   (union
     (paint m-timber (union
-      (difference (extrude 0.16 (circle :r (+ r 0.1))) (extrude 0.3 (circle :r r)))
+      (difference (extrude 0.16 (circle :radius (+ r 0.1))) (extrude 0.3 (circle :radius r)))
       (box :size [(* 2 r) 0.05 0.12]) (box :size [0.05 (* 2 r) 0.12])))
-    (paint m-glow (extrude 0.07 (circle :r (+ r 0.02))))))
+    (paint m-glow (extrude 0.07 (circle :radius (+ r 0.02))))))
 
 ; one slope of the roof, falling along +x from the ridge
 (defn tree-slope []
@@ -1807,7 +1807,7 @@
       (paint m-timber (extrude 0.14 (tree-arch 1.02 2.08)))
       (paint m-teal (extrude 0.2 (tree-arch 0.82 1.96)))
       (paint tree-m-dark (translate [-0.2 0.8 0] (array :count 3 :axis [0.2 0 0] (box :size [0.018 1.5 0.21]))))
-      (paint m-glow (translate [0 1.5 0] (extrude 0.22 (circle :r 0.15))))
+      (paint m-glow (translate [0 1.5 0] (extrude 0.22 (circle :radius 0.15))))
       (paint m-iron (union (tree-box [0.5 0.06 0.23] [-0.15 0.4 0]) (tree-box [0.5 0.06 0.23] [-0.15 1.15 0])))
       (paint m-brass (tree-ball [0.3 0.92 -0.13] 0.05))))
     ; windows
@@ -1816,8 +1816,8 @@
     (for [s [-1 1]] (translate [(* s 1.27) 1.3 0] (rotate [0 (/ pi 2) 0] (tree-window 0.36))))
     ; flower box
     (paint m-wood (tree-box [0.95 0.2 0.24] [0.62 0.68 -1.08]))
-    (paint m-leaf (translate [0.25 0.8 -1.1] (array :count 5 :axis [0.185 0 0] (sphere :r 0.09))))
-    (paint m-blossom (translate [0.2 0.89 -1.14] (array :count 7 :axis [0.14 0 0] (sphere :r 0.055))))
+    (paint m-leaf (translate [0.25 0.8 -1.1] (array :count 5 :axis [0.185 0 0] (sphere :radius 0.09))))
+    (paint m-blossom (translate [0.2 0.89 -1.14] (array :count 7 :axis [0.14 0 0] (sphere :radius 0.055))))
     ; crooked stovepipe
     (paint m-copper (union
       (tree-box [0.17 1.0 0.17] [0.75 3.35 0.4])
@@ -1849,7 +1849,7 @@
         (tree-box [0.14 0.08 3.2] [x 5.67 -2.47]) (tree-box [0.05 0.05 3.1] [x 5.0 -2.47])
         (translate [x 5.33 -3.84] (array :count 16 :axis [0 0 0.19] (box :size [0.04 0.66 0.04])))))))
     ; a string of lights under the deck edge
-    (paint m-glow (translate [-2.2 4.4 -4.06] (array :count 12 :axis [0.4 0 0] (sphere :r 0.055))))
+    (paint m-glow (translate [-2.2 4.4 -4.06] (array :count 12 :axis [0.4 0 0] (sphere :radius 0.055))))
     (paint m-rope (tree-box [4.6 0.02 0.02] [0 4.46 -4.06]))))
 
 ; rope ladder hanging from the gap in the rail
@@ -1905,7 +1905,7 @@
     (paint tree-m-dark (translate [0 0 0.25] (extrude 0.5 (tree-arch 0.95 1.28))))
     (paint m-red (translate [0 0.02 -0.02] (extrude 0.1 (tree-arch 0.72 1.14))))
     (paint tree-m-dark (translate [-0.18 0.5 -0.02] (array :count 3 :axis [0.18 0 0] (box :size [0.014 0.95 0.11]))))
-    (paint m-glow (translate [0 0.8 -0.02] (extrude 0.13 (circle :r 0.12))))
+    (paint m-glow (translate [0 0.8 -0.02] (extrude 0.13 (circle :radius 0.12))))
     (paint m-brass (union (tree-ball [0.25 0.5 -0.1] 0.04) (tree-box [0.3 0.035 0.12] [-0.18 0.25 -0.02])))
     (paint m-stone (union (tree-box [0.95 0.16 0.42] [0 0 -0.35]) (tree-box [0.7 0.1 0.35] [0.05 0 -0.75])))))))
 
@@ -1969,7 +1969,7 @@
       (rotate [(- (ship-atan2 dy (+ h 0.00001))) (ship-atan2 (+ dx 0.00001) dz) 0] s))))
 ; a rope between points a and b
 (defn ship-rope [a b [r :default 0.025]]
-  (ship-aim a b (extrude (length (- b a)) (circle :r r))))
+  (ship-aim a b (extrude (length (- b a)) (circle :radius r))))
 ; a square beam between points a and b
 (defn ship-beam [a b [w :default 0.12] [h :default 0.12]]
   (ship-aim a b (extrude (length (- b a)) (rectangle :size [w h]))))
@@ -1979,11 +1979,11 @@
 (defn ship-sag [a b sag [n :default 7] [r :default 0.03]]
   (for [i (range n)]
     (ship-rope (ship-sag-at a b sag (/ i n)) (ship-sag-at a b sag (/ (+ i 1.03) n)) :r r)))
-(defn ship-cyl [r h] (rotate [(/ pi 2) 0 0] (extrude h (circle :r r))))
+(defn ship-cyl [r h] (rotate [(/ pi 2) 0 0] (extrude h (circle :radius r))))
 (defn ship-bx [p s] (translate p (box :size s)))
 ; a flat profile (x, z) laid down at height y
 (defn ship-flat [y h p] (translate [0 y 0] (rotate [(/ pi 2) 0 0] (extrude h p))))
-(defn ship-ring [r t] (revolve (translate [r 0] (circle :r t))))
+(defn ship-ring [r t] (revolve (translate [r 0] (circle :radius t))))
 ; the same ring and rod standing with their axis along x
 (defn ship-ring-x [r t] (rotate [0 0 (/ pi 2)] (ship-ring r t)))
 (defn ship-cyl-x [r h] (rotate [0 0 (/ pi 2)] (ship-cyl r h)))
@@ -2024,10 +2024,10 @@
 ; The round emblem on the side of the envelope.
 (defn ship-emblem []
   (union
-    (paint m-gold (intersection (ship-skin 0.07) (ship-through (circle :r 1.75))))
-    (paint m-teal (intersection (ship-skin 0.1) (ship-through (circle :r 1.58))))
+    (paint m-gold (intersection (ship-skin 0.07) (ship-through (circle :radius 1.75))))
+    (paint m-teal (intersection (ship-skin 0.1) (ship-through (circle :radius 1.58))))
     (paint m-gold (intersection (ship-skin 0.13) (ship-through (union
-      (difference (circle :r 1.2) (translate [0 0.32] (circle :r 1.08)))
+      (difference (circle :radius 1.2) (translate [0 0.32] (circle :radius 1.08)))
       (translate [0 0.32] (ship-star 8 0.72 0.3))))))))
 ; The gas envelope: skin, coloured gores, ribs, bands and nose cone.
 (defn ship-envelope []
@@ -2050,10 +2050,10 @@
       (translate [0 0 -10.45] (ship-lie (ship-ring (+ 0.06 (ship-er -10.45)) 0.11)))
       (translate [0 0 -11] (ship-lie (revolve (polygon
         [[-0.02 0.2] [0.75 0.2] [0.7 -0.06] [0.42 -0.2] [0.24 -0.42] [0.13 -0.8] [0.05 -1.15] [-0.02 -1.2]]))))
-      (translate [0 0 -11.75] (sphere :r 0.2))
+      (translate [0 0 -11.75] (sphere :radius 0.2))
       (for [i (range 14)]
         (let [a (/ (* tau i) 14) r (+ 0.08 (ship-er -10.62))]
-          (translate [(* r (cos a)) (* r (sin a)) -10.64] (sphere :r 0.07))))))
+          (translate [(* r (cos a)) (* r (sin a)) -10.64] (sphere :radius 0.07))))))
     ; brass tail cap
     (paint m-brass (translate [0 0 10.9] (ship-lie (revolve (polygon
       [[-0.02 -0.9] [0.5 -0.9] [0.4 -0.3] [0.12 0.25] [-0.02 0.3]])))))))
@@ -2184,7 +2184,7 @@
       [[-1.65 2.2] [-1.25 2.52] [-0.7 2.86] [0 3.05] [0.7 2.86] [1.25 2.52] [1.65 2.2] [1.6 2.1] [0 2.75] [-1.6 2.1]]))))
     (paint m-timber (translate [0 0 3.45] (extrude 2.55 (polygon [[-1.3 2.2] [1.3 2.2] [0 2.9]]))))
     (paint m-gold (ship-bx [0 3.05 3.45] [0.12 0.12 3.3]))
-    (paint m-brass (union (for [z [1.8 5.1]] (translate [0 3.1 z] (sphere :r 0.12)))))
+    (paint m-brass (union (for [z [1.8 5.1]] (translate [0 3.1 z] (sphere :radius 0.12)))))
     ; side, stern and front windows
     (for [s [-1 1] z [2.88 3.98]]
       (translate [(* s 1.27) 1.4 z] (rotate [0 (* s (/ pi -2)) 0] (ship-window 0.62 0.82))))
@@ -2193,9 +2193,9 @@
     ; door
     (paint m-teal (ship-bx [-0.35 1.2 2.18] [0.82 1.75 0.1]))
     (paint m-timber (union (ship-bx [-0.8 1.2 2.16] [0.1 1.85 0.16]) (ship-bx [0.1 1.2 2.16] [0.1 1.85 0.16]) (ship-bx [-0.35 2.1 2.16] [1.0 0.1 0.18])))
-    (paint m-glow (translate [-0.35 1.6 2.12] (extrude 0.05 (circle :r 0.2))))
+    (paint m-glow (translate [-0.35 1.6 2.12] (extrude 0.05 (circle :radius 0.2))))
     (paint m-brass (union (translate [-0.35 1.6 2.12] (ship-lie (ship-ring 0.2 0.035)))
-      (translate [-0.04 1.15 2.09] (sphere :r 0.05))))
+      (translate [-0.04 1.15 2.09] (sphere :radius 0.05))))
     ; stove pipe
     (paint m-copper (translate [0.75 0 4.1] (union (translate [0 3.1 0] (ship-cyl 0.11 1.0)) (translate [0 3.65 0] (ship-cyl 0.2 0.06)) (translate [0 3.5 0] (ship-cyl 0.15 0.06)))))))
 (defn ship-wheel []
@@ -2205,12 +2205,12 @@
       (paint m-wood (union
         (ship-lie (ship-ring 0.42 0.04))
         (for [i (range 4)] (rotate [0 0 (* i (/ pi 4))] (box :size [1.2 0.045 0.045])))))
-      (paint m-brass (union (ship-lie (ship-ring 0.33 0.018)) (translate [0 0 0.08] (extrude 0.33 (circle :r 0.09)))))))
+      (paint m-brass (union (ship-lie (ship-ring 0.33 0.018)) (translate [0 0 0.08] (extrude 0.33 (circle :radius 0.09)))))))
     ; compass binnacle
     (translate [0.75 0.3 0.1] (union
       (paint m-timber (translate [0 0.35 0] (ship-cyl 0.13 0.7)))
-      (paint m-brass (translate [0 0.75 0] (sphere :r 0.19)))
-      (paint m-glow (translate [0 0.8 -0.1] (sphere :r 0.13)))))))
+      (paint m-brass (translate [0 0.75 0] (sphere :radius 0.19)))
+      (paint m-glow (translate [0 0.8 -0.1] (sphere :radius 0.13)))))))
 ; copper gas boiler feeding the envelope
 (defn ship-burner []
   (union
@@ -2282,13 +2282,13 @@
               (ship-rope (ship-skin-at z 6 s) (ship-skin-at (+ z 0.5) 16 s) :r 0.03)
               (ship-rope (ship-skin-at (+ z 0.5) 16 s) (ship-skin-at (+ z 1) 6 s) :r 0.03)
               (ship-rope (ship-skin-at z 6 s) (ship-skin-at (+ z 1) 6 s) :r 0.045))))))
-        (paint m-brass (union (for [i (range 13)] (translate (ship-skin-at (- i 6.5) 26 s) (sphere :r 0.075)))))
+        (paint m-brass (union (for [i (range 13)] (translate (ship-skin-at (- i 6.5) 26 s) (sphere :radius 0.075)))))
         ; suspension ropes, three to each cleat
         (for [i (range 6)]
           (let [z (+ -6.5 (* 2 i)) q (* 0.72 (+ z 0.9)) c [(* s (- 1.95 (* 0.033 q q))) 1.0 q]]
             (union
               (paint m-rope (union (for [k [0 1 2]] (ship-rope c (ship-skin-at (+ z k) 26 s) :r 0.024))))
-              (paint m-brass (translate c (sphere :r 0.09))))))
+              (paint m-brass (translate c (sphere :radius 0.09))))))
         ; struts
         (paint m-timber (union (for [z [-2.7 1.7]] (ship-beam [(* s 1.72) 0.3 z] [(* s 1.95) 4.8 z] :w 0.14 :h 0.14))))
         (paint m-iron (union (ship-rope [(* s 1.76) 1.1 -2.7] [(* s 1.93) 4.4 1.7] :r 0.02)
@@ -2310,10 +2310,10 @@
       (translate [0 0 1.15] (ship-lie (revolve (polygon [[-0.02 -0.15] [0.22 -0.15] [0.22 0.08] [0.13 0.28] [-0.02 0.36]]))))
       (translate [0 0 1.18] (union (for [i (range 4)] (rotate [0 0 (+ turn (* i (/ pi 2)))] (ship-blade)))))))
     (paint m-iron (union
-      (translate [0 0 -1.07] (extrude 0.14 (circle :r 0.2)))
+      (translate [0 0 -1.07] (extrude 0.14 (circle :radius 0.2)))
       (for [s [-1 1] z [-0.45 -0.05 0.3]]
         (ship-rope [(* s 0.4) 0.25 z] [(* s 0.62) 0.42 (+ z 0.1)] :r 0.05))))
-    (paint m-glow (union (for [s [-1 1]] (translate [(* s 0.5) 0 0.15] (sphere :r 0.1)))))))
+    (paint m-glow (union (for [s [-1 1]] (translate [(* s 0.5) 0 0.15] (sphere :radius 0.1)))))))
 ; The propeller engines.
 (defn ship-engines []
   (for [s [-1 1]]
@@ -2327,10 +2327,10 @@
 (defn ship-pennant []
   (translate [0 13.3 -4] (union
     (paint m-timber (translate [0 0.7 0] (ship-cyl 0.05 1.8)))
-    (paint m-brass (translate [0 1.65 0] (sphere :r 0.1)))
+    (paint m-brass (translate [0 1.65 0] (sphere :radius 0.1)))
     (rotate [0 (/ pi -2) 0] (union
       (paint m-red (translate [0 1.15 0] (extrude 0.05 (polygon [[0 0.38] [0.6 0.33] [1.2 0.24] [2.1 0.12] [1.5 0] [2.0 -0.16] [1.2 -0.22] [0.6 -0.3] [0 -0.35]]))))
-      (paint m-gold (translate [0.5 1.16 0] (extrude 0.09 (circle :r 0.17)))))))))
+      (paint m-gold (translate [0.5 1.16 0] (extrude 0.09 (circle :radius 0.17)))))))))
 ; The whole airship.
 (defn ship-airship []
   (translate [-13 0 0] (union
@@ -2345,7 +2345,7 @@
       (ship-bx [0 0.12 0] [0.3 0.25 0.3])
       (ship-bx [-0.28 2.62 0] [0.75 0.1 0.1])
       (ship-beam [0 2.15 0] [-0.42 2.6 0] :w 0.07 :h 0.07)))
-    (paint m-brass (translate [0 2.85 0] (sphere :r 0.1)))
+    (paint m-brass (translate [0 2.85 0] (sphere :radius 0.1)))
     (translate [-0.52 2.15 0] (ship-lantern))))
 (defn ship-bollard []
   (union
@@ -2355,7 +2355,7 @@
   (let [d (/ (- x1 x0) 4)]
     (union
       (paint m-timber (union (for [i (range 5)] (ship-bx [(+ x0 (* i d)) 0.78 z] [0.12 1.15 0.12]))))
-      (paint m-brass (union (for [i (range 5)] (translate [(+ x0 (* i d)) 1.4 z] (sphere :r 0.075)))))
+      (paint m-brass (union (for [i (range 5)] (translate [(+ x0 (* i d)) 1.4 z] (sphere :radius 0.075)))))
       (paint m-rope (union (for [i (range 4) y [0.8 1.2]]
         (union (ship-sag [(+ x0 (* i d)) y z] [(+ x0 (* (+ i 1) d)) y z] 0.09 :n 4 :r 0.028))))))))
 ; mast at the origin, jib out towards -z
@@ -2386,7 +2386,7 @@
     (translate [0 0.68 -2.73] (ship-crate 0.86))))
 (defn ship-sign []
   (union
-    (paint m-timber (union (ship-bx [0 1.25 0] [0.14 2.5 0.14]) (translate [0 2.55 0] (sphere :r 0.12))))
+    (paint m-timber (union (ship-bx [0 1.25 0] [0.14 2.5 0.14]) (translate [0 2.55 0] (sphere :radius 0.12))))
     (paint m-teal (translate [-0.15 2.15 -0.1] (extrude 0.06 (polygon [[0.65 0.16] [-0.6 0.16] [-0.85 0] [-0.6 -0.16] [0.65 -0.16]]))))
     ; a little airship on the board
     (paint m-gold (translate [-0.1 2.17 -0.13] (extrude 0.05 (union (scale 0.2 (polygon [[-1.2 0] [-0.6 0.42] [0.2 0.45] [1.2 0.1] [1.6 0.35] [1.6 -0.35] [1.2 -0.1] [0.2 -0.45] [-0.6 -0.42]])) (translate [-0.05 -0.115] (rectangle :size [0.2 0.05]))))))
@@ -2640,15 +2640,15 @@
   (translate [0 2.72 0]
     (union
       ; a glowing core ring, seen through the runes and joints cut in the stone ring
-      (paint shrine-m-rune (extrude 0.5 (difference (circle :r 1.74) (circle :r 1.44))))
+      (paint shrine-m-rune (extrude 0.5 (difference (circle :radius 1.74) (circle :radius 1.44))))
       (paint shrine-m-pale (difference
-        (offset 0.03 (extrude 0.5 (difference (circle :r 1.8) (circle :r 1.38))))
+        (offset 0.03 (extrude 0.5 (difference (circle :radius 1.8) (circle :radius 1.38))))
         (for [i (range 8)] (rotate [0 0 (+ 0.196 (* i (/ pi 8)))] (box :size [4 0.02 1])))
         (for [i (range 14)] (let [t (- (* i (/ tau 16)) 0.785)]
           (translate [(* 1.6 (cos t)) (* 1.6 (sin t)) 0] (rotate [0 0 t]
             (union (box :size [0.28 0.06 1])
               (translate [(* 0.07 (sin (* i 1.3))) 0.045 0] (rotate [0 0 (+ 0.8 (* 0.5 (sin (* i 2.3))))] (box :size [0.2 0.055 1]))))))))))
-      (paint m-brass (extrude 0.16 (difference (circle :r 1.44) (circle :r 1.33))))
+      (paint m-brass (extrude 0.16 (difference (circle :radius 1.44) (circle :radius 1.33))))
       ; keystone, side blocks and foot
       (paint m-stone (union
         (translate [0 1.85 0] (extrude 0.64 (polygon [[-0.17 -0.45] [0.17 -0.45] [0.29 0.2] [0.12 0.36] [-0.12 0.36] [-0.29 0.2]])))
@@ -2673,10 +2673,10 @@
       (paint shrine-m-crystal (rotate [0.12 0.3 0.1] (shrine-gem 0.3 0.75)))
       (paint shrine-m-rune (union
         (for [i (range 6)] (let [t (* i (/ tau 6))] (translate [(* 0.86 (cos t)) (* 0.86 (sin t)) 0] (rotate [0.4 (* i 0.8) (- t 0.5)] (extrude 0.07 (polygon [[-0.06 0] [0 -0.17] [0.06 0] [0 0.17]]))))))
-        (for [i (range 2)] (let [t (+ 0.45 (* i 2.6))] (translate [(* 0.7 (cos t)) (* 0.7 (sin t)) (* 0.2 (sin (* i 2)))] (sphere :r 0.03))))))
+        (for [i (range 2)] (let [t (+ 0.45 (* i 2.6))] (translate [(* 0.7 (cos t)) (* 0.7 (sin t)) (* 0.2 (sin (* i 2)))] (sphere :radius 0.03))))))
       (paint m-brass (union
-        (rotate [1.2 0 0.35] (revolve (translate [0.52 0] (circle :r 0.018))))
-        (rotate [1.9 0 -0.3] (revolve (translate [0.6 0] (circle :r 0.014)))))))))
+        (rotate [1.2 0 0.35] (revolve (translate [0.52 0] (circle :radius 0.018))))
+        (rotate [1.9 0 -0.3] (revolve (translate [0.6 0] (circle :radius 0.014)))))))))
 
 ; ---- furniture ----
 (defn shrine-brazier []
@@ -2684,7 +2684,7 @@
     (paint m-stone (revolve (polygon [[-0.02 0] [0.3 0] [0.28 0.14] [0.17 0.2] [0.13 0.4] [0.13 0.6] [0.2 0.72] [-0.02 0.72]])))
     (paint m-iron (union
       (translate [0 0.72 0] (revolve (polygon [[-0.02 0] [0.12 0] [0.3 0.14] [0.36 0.3] [0.31 0.3] [0.26 0.2] [-0.02 0.2]])))
-      (translate [0 1.02 0] (revolve (translate [0.345 0] (circle :r 0.03))))))
+      (translate [0 1.02 0] (revolve (translate [0.345 0] (circle :radius 0.03))))))
     (paint shrine-m-dark (translate [0 0.9 0] (shrine-cyl 0.3 0.1)))
     (paint shrine-m-flame (union
       (for [i (range 4)] (translate [(* 0.16 (cos (* i 1.57))) 0.92 (* 0.16 (sin (* i 1.57)))]
@@ -2703,8 +2703,8 @@
       (union
         (union :smooth 0.07
           (revolve (polygon [[-0.02 0] [0.36 0] [0.33 0.3] [0.25 0.75] [0.24 1.0] [0.29 1.3] [0.22 1.46] [-0.02 1.5]]))
-          (translate [-0.25 1.26 0] (sphere :r 0.14))
-          (translate [0.25 1.26 0] (sphere :r 0.14))
+          (translate [-0.25 1.26 0] (sphere :radius 0.14))
+          (translate [0.25 1.26 0] (sphere :radius 0.14))
           (translate [-0.27 1.08 -0.12] (rotate [0.5 0 0.1] (shrine-cyl 0.09 0.42)))
           (translate [0.27 1.08 -0.12] (rotate [0.5 0 -0.1] (shrine-cyl 0.09 0.42)))
           (translate [-0.13 0.95 -0.29] (rotate [0 0 1.2] (shrine-cyl 0.07 0.34)))
@@ -2712,20 +2712,20 @@
         (for [i (range 6)] (let [t (- (* i 0.7) 3.32)] (translate [(* 0.31 (cos t)) 0.36 (* 0.31 (sin t))] (rotate [0 (- t) 0.13] (offset 0.03 (box :size [0.02 0.68 0.03]))))))
         (difference
           (union :smooth 0.06
-            (translate [0 1.62 0.01] (sphere :r 0.19))
-            (translate [0 1.74 0.07] (sphere :r 0.12)))
-          (paint shrine-m-dark (translate [0 1.6 -0.15] (sphere :r 0.125))))
-        (translate [0 1.58 -0.05] (sphere :r 0.095))
+            (translate [0 1.62 0.01] (sphere :radius 0.19))
+            (translate [0 1.74 0.07] (sphere :radius 0.12)))
+          (paint shrine-m-dark (translate [0 1.6 -0.15] (sphere :radius 0.125))))
+        (translate [0 1.58 -0.05] (sphere :radius 0.095))
         (translate [0 0.72 0.2] (rotate [-0.12 0 0] (shrine-block 0.56 1.3 0.12)))
         ; sword, point down
         (translate [0 0.46 -0.4] (union
           (box :size [0.11 0.9 0.035])
           (translate [0 0.46 0] (box :size [0.42 0.07 0.08]))
           (translate [0 0.58 0] (shrine-cyl 0.03 0.24))
-          (translate [0 0.72 0] (sphere :r 0.055)))))))
+          (translate [0 0.72 0] (sphere :radius 0.055)))))))
     (paint m-leaf (union
-      (translate [-0.3 0.95 -0.42] (sphere :r 0.09)) (translate [0.42 0.93 0.1] (sphere :r 0.12))
-      (translate [-0.27 2.32 0.03] (sphere :r 0.09)) (translate [0.5 0.2 -0.5] (sphere :r 0.14))))))
+      (translate [-0.3 0.95 -0.42] (sphere :radius 0.09)) (translate [0.42 0.93 0.1] (sphere :radius 0.12))
+      (translate [-0.27 2.32 0.03] (sphere :radius 0.09)) (translate [0.5 0.2 -0.5] (sphere :radius 0.14))))))
 
 ; Fallen stones in the grass.
 (defn shrine-rubble []
@@ -2756,7 +2756,7 @@
 (defn shrine-flower [m h]
   (union (paint m-leaf (translate [0 (/ h 2) 0] (box :size [0.02 h 0.02])))
     (paint m (translate [0 h 0] (shrine-cyl 0.07 0.03)))
-    (paint m-gold (translate [0 (+ h 0.015) 0] (sphere :r 0.032)))))
+    (paint m-gold (translate [0 (+ h 0.015) 0] (sphere :radius 0.032)))))
 (defn shrine-rim [t in s] (let [r (- (shrine-r t) in)] (translate [(* r (cos t)) 0 (* r (sin t))] (rotate [0 (* t 3) 0] s))))
 ; Grass, flowers and ivy.
 (defn shrine-plants []
@@ -2779,10 +2779,10 @@
     ; blossom in many small balls, the paler ones on top
     (for [c [[0.85 2.7 0.1] [-0.6 2.6 0.2] [0.15 2.85 -0.75] [0.15 3.35 0.1] [0.2 2.6 0.8]]]
       (translate c (union
-        (paint m-blossom (union (sphere :r 0.44)
-          (for [i (range 4)] (translate [(* 0.44 (cos (* i 1.6))) (- (* 0.06 i) 0.24) (* 0.44 (sin (* i 1.6)))] (sphere :r (+ 0.23 (* 0.05 (sin (* i 1.9)))))))))
+        (paint m-blossom (union (sphere :radius 0.44)
+          (for [i (range 4)] (translate [(* 0.44 (cos (* i 1.6))) (- (* 0.06 i) 0.24) (* 0.44 (sin (* i 1.6)))] (sphere :radius (+ 0.23 (* 0.05 (sin (* i 1.9)))))))))
         (paint shrine-m-petal (union
-          (for [i (range 4)] (translate [(* 0.33 (cos (+ 0.7 (* i 1.6)))) (+ 0.22 (* 0.05 i)) (* 0.33 (sin (+ 0.7 (* i 1.6))))] (sphere :r (+ 0.2 (* 0.04 (sin (* i 2.9))))))))))))
+          (for [i (range 4)] (translate [(* 0.33 (cos (+ 0.7 (* i 1.6)))) (+ 0.22 (* 0.05 i)) (* 0.33 (sin (+ 0.7 (* i 1.6))))] (sphere :radius (+ 0.2 (* 0.04 (sin (* i 2.9))))))))))))
     ; petals on the grass
     (paint m-blossom (union (for [i (range 7)] (translate [(* (+ 0.7 (* 0.12 i)) (cos (* i 2.4))) (- 0 (* 0.02 i)) (* (+ 0.7 (* 0.12 i)) (sin (* i 2.4)))] (box :size [0.1 0.1 0.07])))))))
 
@@ -2871,9 +2871,9 @@
 ; helpers: box, upright cylinder, sphere, lathe, ring
 (defn market-b [size at] (translate at (box :size size)))
 (defn market-c [r h at] (translate at (revolve (rectangle :size [(* 2 r) h]))))
-(defn market-s [r at] (translate at (sphere :r r)))
+(defn market-s [r at] (translate at (sphere :radius r)))
 (defn market-l [pts] (revolve (polygon pts)))
-(defn market-ring [r w] (revolve (translate [r 0] (circle :r w))))
+(defn market-ring [r w] (revolve (translate [r 0] (circle :radius w))))
 
 ; the square: cobbles, curb, inlaid ring and star
 (defn market-square []
@@ -2946,7 +2946,7 @@
     (union
       (rotate [0 (/ pi -2) 0] (extrude 0.27 shape))
       (market-b [0.27 0.16 0.03] [0 (- drop 0.09) front])
-      (translate [0 (- drop 0.17) front] (extrude 0.03 (circle :r 0.134)))
+      (translate [0 (- drop 0.17) front] (extrude 0.03 (circle :radius 0.134)))
       (market-b [0.27 0.1 0.03] [0 (- drop 0.05) back]))))))
 (defn market-awning [a b shape front back drop]
   (union (market-strips a -1.215 shape front back drop) (market-strips b -0.945 shape front back drop)
@@ -2976,7 +2976,7 @@
     (paint cloth (union (market-b [2.4 0.8 0.8] [0 0.44 -0.55])
       (translate [-1.1 0.45 -0.95] (array :count 12 :axis [0.2 0 0] (revolve (rectangle :size [0.1 0.76]))))))
     (paint trim (union (market-b [2.52 0.1 0.03] [0 0.83 -1.04])
-      (translate [-1.15 0.78 -1.04] (array :count 11 :axis [0.23 0 0] (extrude 0.03 (circle :r 0.1))))))))
+      (translate [-1.15 0.78 -1.04] (array :count 11 :axis [0.23 0 0] (extrude 0.03 (circle :radius 0.1))))))))
 
 ; an open wooden crate
 (defn market-crate [w d h]
@@ -3018,8 +3018,8 @@
   (paint market-m-orange (rotate [(/ pi -2) 0 0] (market-l [[-0.02 -0.13] [0.01 -0.12] [0.035 0.06] [0.03 0.09] [-0.02 0.09]])))
   (paint m-leaf-light (union (for [a [-0.35 0 0.35]] (rotate [0 a 0] (market-b [0.018 0.018 0.14] [0 0.01 -0.15])))))))
 (defn market-cabbage [] (union
-  (paint m-leaf-light (sphere :r 0.085))
-  (paint m-leaf (union (for [i (range 5)] (rotate [0 (* i (/ tau 5)) 0] (translate [0 -0.01 -0.065] (rotate [-0.5 0 0] (extrude 0.018 (circle :r 0.075))))))))))
+  (paint m-leaf-light (sphere :radius 0.085))
+  (paint m-leaf (union (for [i (range 5)] (rotate [0 (* i (/ tau 5)) 0] (translate [0 -0.01 -0.065] (rotate [-0.5 0 0] (extrude 0.018 (circle :radius 0.075))))))))))
 (defn market-tilted [at s] (translate at (rotate [-0.32 0 0] (union (market-crate 0.55 0.42 0.17) s))))
 (defn market-fruit [] (union
   (market-frame m-leaf m-white 2.6)
@@ -3139,8 +3139,8 @@
   (paint mat (offset 0.012 (extrude 0.035 (polygon [[(* s -0.2) 0] [(* s -0.13) (* s 0.045)] [(* s -0.02) (* s 0.065)] [(* s 0.1) (* s 0.035)] [(* s 0.15) (* s 0.01)] [(* s 0.15) (* s -0.01)] [(* s 0.08) (* s -0.04)] [(* s -0.04) (* s -0.06)] [(* s -0.14) (* s -0.035)]]))))
   (paint fin (extrude 0.025 (polygon [[(* s 0.13) 0] [(* s 0.24) (* s 0.08)] [(* s 0.21) 0] [(* s 0.24) (* s -0.08)]])))
   (paint fin (extrude 0.02 (polygon [[(* s -0.05) (* s 0.05)] [(* s 0.05) (* s 0.11)] [(* s 0.08) (* s 0.03)]])))
-  (paint m-glow (translate [(* s -0.135) (* s 0.012) 0] (extrude 0.066 (circle :r (* s 0.015)))))
-  (paint m-iron (translate [(* s -0.135) (* s 0.012) 0] (extrude 0.072 (circle :r (* s 0.008)))))))
+  (paint m-glow (translate [(* s -0.135) (* s 0.012) 0] (extrude 0.066 (circle :radius (* s 0.015)))))
+  (paint m-iron (translate [(* s -0.135) (* s 0.012) 0] (extrude 0.072 (circle :radius (* s 0.008)))))))
 (defn market-crab [] (paint m-red (union
   (market-l [[-0.02 0.01] [0.07 0.02] [0.1 0.045] [0.06 0.08] [-0.02 0.09]])
   (for [s [-1 1]] (union
@@ -3289,7 +3289,7 @@
   (paint m-white (union (market-s 0.04 [-0.11 0.13 -0.215]) (market-s 0.035 [0.02 0.06 -0.24]) (market-s 0.045 [0.08 0.07 -0.21])))
   (paint m-blossom (market-s 0.011 [-0.11 0.143 -0.252]))
   (paint m-timber (union (for [s [-1 1]] (market-b [0.03 0.008 0.012] [(+ -0.1 (* s 0.036)) 0.165 -0.226]))))
-  (paint m-wood (union (for [a [-0.6 -0.1 0.4 0.9 3.4 3.9]] (rotate [0 a 0] (translate [0.13 0.11 0] (extrude 0.018 (circle :r 0.093)))))))))
+  (paint m-wood (union (for [a [-0.6 -0.1 0.4 0.9 3.4 3.9]] (rotate [0 a 0] (translate [0.13 0.11 0] (extrude 0.018 (circle :radius 0.093)))))))))
 (defn market-pigeon [] (union
   (paint market-m-grey (translate [0 0.12 0] (rotate [(+ (/ pi -2) 0.35) 0 0] (market-l [[-0.02 -0.13] [0.025 -0.12] [0.055 -0.04] [0.06 0.03] [0.035 0.1] [-0.02 0.12]]))))
   (paint market-m-emerald (market-c 0.03 0.06 [0 0.185 -0.085])) (paint market-m-grey (market-s 0.036 [0 0.225 -0.095]))
@@ -3383,9 +3383,9 @@
 ; an upright rod standing on y = 0
 (defn flora-rod [r h] (translate [0 (/ h 2) 0] (revolve (rectangle :size [(* 2 r) h]))))
 (defn flora-taper [r0 r1 h] (revolve (polygon [[-0.02 0] [r0 0] [r1 h] [-0.02 h]])))
-(defn flora-ball [r p] (translate p (sphere :r r)))
+(defn flora-ball [r p] (translate p (sphere :radius r)))
 ; a lying rod along x
-(defn flora-beam [r h] (rotate [0 (/ pi 2) 0] (extrude h (circle :r r))))
+(defn flora-beam [r h] (rotate [0 (/ pi 2) 0] (extrude h (circle :radius r))))
 (defn flora-block [size r] (offset r (box :size (- size (* 2 r)))))
 
 ; --- trees
@@ -3470,7 +3470,7 @@
     (paint m-leaf (flora-fan 0.2 0.38))
     (for [p [[0 0.42 0] [0.19 0.33 -0.02] [-0.19 0.31 0.02]]]
       (union :smooth 0.003
-        (paint m (translate p (rotate [1.0 0 0] (extrude 0.03 (circle :r 0.09)))))
+        (paint m (translate p (rotate [1.0 0 0] (extrude 0.03 (circle :radius 0.09)))))
         (paint m-gold (flora-ball 0.034 (+ p [0 0.01 -0.015])))))))
 (defn flora-tulips [m]
   (union :smooth 0.003
@@ -3572,7 +3572,7 @@
     (paint m-rope (union :smooth 0.003 (translate [0 1.06 0] (flora-rod 0.28 0.05))
       (for [s [-1 1]] (translate [(* s 0.7) 1.4 0] (rotate [0 0 (* s -1.57)] (flora-fan 0.13 0.27))))))
     (translate [0 1.78 0] (union :smooth 0.003
-      (paint m-canvas (sphere :r 0.21))
+      (paint m-canvas (sphere :radius 0.21))
       (paint flora-m-dark (union :smooth 0.003 (flora-ball 0.035 [-0.08 0.04 -0.19]) (flora-ball 0.035 [0.08 0.04 -0.19]) (translate [0 -0.08 -0.19] (box :size [0.15 0.02 0.04]))))
       (paint flora-m-orange (translate [0 -0.01 -0.19] (rotate [-1.57 0 0] (flora-taper 0.035 0 0.16))))
       (paint m-rope (translate [0 0.1 0] (rotate [0.1 0 0.12] (revolve (polygon [[-0.02 0.42] [0.05 0.4] [0.16 0.1] [0.4 0.02] [0.4 -0.02] [-0.02 -0.02]])))))

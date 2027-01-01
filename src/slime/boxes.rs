@@ -58,14 +58,25 @@ impl Wanted {
     }
 }
 
-struct Part {
+/// A shape, and what it is in from the outside in: each with the number of the
+/// child that leads on.
+pub(super) type Inside = (Vec<(Shape, usize)>, Shape);
+
+pub(super) struct Part {
     call: Rc<Call>,
-    parent: Option<usize>,
+    pub(super) parent: Option<usize>,
     bound: Aabb,
     /// How many copies an array or a ring makes. The box is around them all.
     copies: f32,
     /// Whether it is cut away from something.
     cuts: bool,
+    /// Whether it only gives another shape its form, as a cutter does.
+    pub(super) shapes_others: bool,
+    /// Whether its function adds a shape itself, or changes those of the
+    /// functions that it calls by more than where they are.
+    pub(super) own: bool,
+    /// What it is made of, if `Parts::solid` asks for that.
+    pub(super) solids: Vec<Inside>,
 }
 
 /// How the walk got to a shape.
@@ -78,11 +89,18 @@ struct Way {
     parent: Option<usize>,
     copies: f32,
     cuts: bool,
+    shapes_others: bool,
+    /// What it went through, if `Parts::solid` asks for that.
+    through: Vec<(Shape, usize)>,
 }
 
 #[derive(Default)]
-struct Parts {
-    parts: Vec<Part>,
+pub(super) struct Parts {
+    pub(super) parts: Vec<Part>,
+    /// Whether to keep the shapes too, and not only their boxes.
+    solid: bool,
+    /// The shapes that no call inside the part made, each with that part.
+    pub(super) loose: Vec<(Option<usize>, Inside)>,
     /// The parts that a call has made inside a parent, and how often each
     /// shape of its list has come up there. The shapes of a list are met one by
     /// one and belong to one part.
@@ -109,6 +127,7 @@ impl Parts {
             let made = self.made.get(&key).and_then(|made| made.get(*met - 1));
             if let Some(&place) = made {
                 self.parts[place].bound = self.parts[place].bound.join(bound);
+                self.keep(place, shape, way);
                 return place;
             }
             self.made.entry(key).or_default().push(self.parts.len());
@@ -119,12 +138,54 @@ impl Parts {
             bound,
             copies: way.copies,
             cuts: way.cuts,
+            shapes_others: way.shapes_others,
+            own: false,
+            solids: Vec::new(),
         });
+        self.keep(self.parts.len() - 1, shape, way);
         self.parts.len() - 1
+    }
+
+    fn keep(&mut self, part: usize, shape: &Shape, way: &Way) {
+        if self.solid {
+            let solid = (way.through.clone(), shape.clone());
+            self.parts[part].solids.push(solid);
+        }
+    }
+
+    /// The shapes where they stand in the world, with what is cut from them.
+    pub(super) fn placed(solids: &[Inside]) -> Result<Vec<Shape>> {
+        let place = |(through, shape): &Inside| {
+            let around = through.iter().rev();
+            around.fold(Ok(shape.clone()), |inner: Result<Shape>, (outer, child)| {
+                let inner = inner?;
+                let kind = match &outer.kind {
+                    // The shape itself has been met without the MIRROR.
+                    Kind::Transform(op, _) if op[0] == MIRROR => {
+                        let [_, normal @ ..] = *op;
+                        let [x, y, z] = normal;
+                        Kind::Transform([REFLECT, x, y, z], inner)
+                    }
+                    Kind::Transform(op, _) => Kind::Transform(*op, inner),
+                    Kind::Modifier(op, _) => Kind::Modifier(*op, inner),
+                    Kind::Region(op, region, _) => Kind::Region(*op, region.clone(), inner),
+                    Kind::Copies(fold, _) => Kind::Copies(fold.clone(), inner),
+                    Kind::Fold(op, shapes) if matches!(op[0], DIFFERENCE | INTERSECTION) => {
+                        let mut shapes = shapes.clone();
+                        shapes[*child] = inner;
+                        Kind::Fold(*op, shapes)
+                    }
+                    _ => return Ok(inner),
+                };
+                Node::new(3, outer.radius, kind)
+            })
+        };
+        solids.iter().map(place).collect()
     }
 
     fn walk(&mut self, shape: &Shape, mut way: Way) {
         if !shape.tagged {
+            self.add_loose(shape, &way);
             return;
         }
         let mut tag = shape.tag.as_ref();
@@ -132,10 +193,27 @@ impl Parts {
             way.parent = Some(self.enter(now, shape, &way));
             tag = now.inner.as_ref();
         }
+        if self.solid {
+            let changes = match &shape.kind {
+                Kind::Transform(op, _) => op[0] == ELONGATE,
+                Kind::Modifier(op, _) => op[0] != PAINT,
+                Kind::Fold(op, _) => op[0] != UNION || blends(op),
+                _ => false,
+            };
+            if let Some(part) = way.parent.filter(|_| changes) {
+                self.parts[part].own = true;
+            }
+        }
+        let through = |way: &mut Way, child: usize, solid: bool| {
+            if solid {
+                way.through.push((shape.clone(), child));
+            }
+        };
         match &shape.kind {
             Kind::Transform(op, child) if op[0] == ELONGATE => {
                 let half = [1, 2, 3].map(|i| f32::from_bits(op[i]));
                 way.stretch(half);
+                through(&mut way, 0, self.solid);
                 self.walk(child, way);
             }
             Kind::Transform(op, child) => {
@@ -143,9 +221,13 @@ impl Parts {
                     self.walk(child, way.clone());
                 }
                 way.at.iter_mut().for_each(|at| *at = at.child(op));
+                through(&mut way, 0, self.solid);
                 self.walk(child, way);
             }
-            Kind::Modifier(_, child) | Kind::Region(_, _, child) => self.walk(child, way),
+            Kind::Modifier(_, child) | Kind::Region(_, _, child) => {
+                through(&mut way, 0, self.solid);
+                self.walk(child, way)
+            }
             Kind::Copies(fold, child) => {
                 let count = f32::from_bits(fold[0][1]);
                 let turns: Vec<Instruction> = if fold[0][0] == ARRAY {
@@ -173,22 +255,38 @@ impl Parts {
                 };
                 way.at = way.at.iter().flat_map(copies).collect();
                 way.copies *= count;
+                through(&mut way, 0, self.solid);
                 self.walk(child, way);
             }
             Kind::Fold(op, shapes) => {
                 for (i, child) in shapes.iter().enumerate() {
                     let mut way = way.clone();
                     way.cuts |= op[0] == DIFFERENCE && i > 0;
+                    way.shapes_others |= matches!(op[0], DIFFERENCE | INTERSECTION) && i > 0;
+                    through(&mut way, i, self.solid);
                     self.walk(child, way);
                 }
             }
             // What these are made of is flat, and only solids have a tag.
-            Kind::Leaf(_) | Kind::Points(..) | Kind::Extrude(..) | Kind::Sweep(..) => {}
+            Kind::Leaf(_) | Kind::Points(..) | Kind::Extrude(..) | Kind::Sweep(..) => {
+                self.add_loose(shape, &way)
+            }
         }
     }
 
+    fn add_loose(&mut self, shape: &Shape, way: &Way) {
+        if !self.solid || way.shapes_others {
+            return;
+        }
+        if let Some(part) = way.parent {
+            self.parts[part].own = true;
+        }
+        let solid = (way.through.clone(), shape.clone());
+        self.loose.push((way.parent, solid));
+    }
+
     /// The part and what it is in, from the inside out.
-    fn line_of(&self, part: usize) -> impl Iterator<Item = usize> + '_ {
+    pub(super) fn line_of(&self, part: usize) -> impl Iterator<Item = usize> + '_ {
         std::iter::successors(Some(part), |i| self.parts[*i].parent)
     }
 
@@ -244,7 +342,7 @@ impl Way {
 }
 
 /// Closer than this, or this deep into each other, boxes only touch.
-const TOUCH: f32 = 5e-4;
+pub(super) const TOUCH: f32 = 5e-4;
 /// Up to this many pairs are all printed.
 const FEW_PAIRS: usize = 45;
 /// The most parts that are compared with each other.
@@ -267,7 +365,7 @@ fn between(a: &Aabb, b: &Aabb) -> (f32, String) {
 }
 
 /// Rows with their columns below each other.
-fn table(rows: &[Vec<String>], out: &mut String) {
+pub(super) fn table(rows: &[Vec<String>], out: &mut String) {
     let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
     let widest = |i: usize| {
         rows.iter()
@@ -286,15 +384,23 @@ fn table(rows: &[Vec<String>], out: &mut String) {
     }
 }
 
-/// The boxes of the parts that are wanted, on the axes of the function that
-/// is drawn, and for parts asked for by name how they lie to each other.
-pub fn boxes(
+/// The parts of a model, and which of them are wanted.
+pub(super) struct Found {
+    pub(super) wanted: Wanted,
+    pub(super) memory: Memory,
+    pub(super) parts: Parts,
+    pub(super) labels: Vec<String>,
+    pub(super) shown: Vec<usize>,
+}
+
+pub(super) fn find(
     source: &str,
     entry: &str,
     chosen: &[Parameter],
     folder: &Path,
     names: &str,
-) -> Result<String> {
+    solid: bool,
+) -> Result<Found> {
     let wanted = Wanted::new(names)?;
     let mut memory = Memory::new(source, folder)?;
     let (whole, params) = eval::construct(&mut memory, entry, chosen, Some(&wanted))?;
@@ -304,13 +410,18 @@ pub fn boxes(
             "{entry} returns a profile. Use extrude or revolve to make a solid"
         ));
     }
-    let mut found = Parts::default();
+    let mut found = Parts {
+        solid,
+        ..Parts::default()
+    };
     let start = Way {
         at: vec![Placement::WORLD],
         more: [0.0; 3],
         parent: None,
         copies: 1.0,
         cuts: false,
+        shapes_others: false,
+        through: Vec::new(),
     };
     found.walk(&whole, start);
     for path in &wanted.0 {
@@ -325,6 +436,31 @@ pub fn boxes(
     let shown: Vec<usize> = (0..found.parts.len())
         .filter(|i| wanted.all() || wanted.0.iter().any(|path| found.fits(*i, path)))
         .collect();
+    Ok(Found {
+        wanted,
+        memory,
+        parts: found,
+        labels,
+        shown,
+    })
+}
+
+/// The boxes of the parts that are wanted, on the axes of the function that
+/// is drawn, and for parts asked for by name how they lie to each other.
+pub fn boxes(
+    source: &str,
+    entry: &str,
+    chosen: &[Parameter],
+    folder: &Path,
+    names: &str,
+) -> Result<String> {
+    let Found {
+        wanted,
+        parts: found,
+        labels,
+        shown,
+        ..
+    } = find(source, entry, chosen, folder, names, false)?;
 
     let mut rows = vec![["part", "line", "x", "y", "z"].map(String::from).to_vec()];
     for &i in &shown {

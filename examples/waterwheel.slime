@@ -8,14 +8,14 @@
 
 ; The wheel is drawn flat, turning about z.
 (defn rim []
-  (difference (circle :r 1.12) (circle :r 0.86)))
+  (difference (circle :radius 1.12) (circle :radius 0.86)))
 
 (defn wheel [buckets spokes]
   (union
     (paint oak
       (union
         (mirror [0 0 1] (translate [0 0 (/ wide 2)] (extrude 0.05 (rim))))
-        (extrude wide (shell 0.03 (circle :r 0.87)))
+        (extrude wide (shell 0.03 (circle :radius 0.87)))
         ; a bucket: a bent board between the rims
         (extrude wide
           (ring buckets (stroke :width 0.03 (polyline [[0.86 0] [0.97 0.02] [1.1 0.17]]))))
@@ -24,8 +24,8 @@
             (extrude 0.06 (ring spokes (translate [0.45 0] (rectangle :size [0.9 0.08]))))))))
     (paint iron
       (union
-        (cylinder :r 0.06 :from [0 0 -0.6] :to [0 0 0.6])
-        (mirror [0 0 1] (cylinder :r 0.13 :from [0 0 0.18] :to [0 0 0.27]))))))
+        (cylinder :radius 0.06 :from [0 0 -0.6] :to [0 0 0.6])
+        (mirror [0 0 1] (cylinder :radius 0.13 :from [0 0 0.18] :to [0 0 0.27]))))))
 
 (defn pier []
   (translate [0 -0.75 0.52] (extrude 0.22 (polygon [[-0.42 -0.72] [0.42 -0.72] [0.2 0.84] [-0.2 0.84]]))))

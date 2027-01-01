@@ -8,21 +8,21 @@
 
 (defn can [c]
   (union
-    (paint tin (union (cylinder :r 0.07 :h 0.2) (mirror [0 1 0] (translate [0 0.1 0] (torus :r 0.066 :tube 0.006)))))
-    (paint (ink c) (cylinder :r 0.072 :h 0.16))
-    (paint card (translate [0 0.01 -0.04] (extrude 0.068 (circle :r 0.04))))))
+    (paint tin (union (cylinder :radius 0.07 :height 0.2) (mirror [0 1 0] (translate [0 0.1 0] (torus :radius 0.066 :tube 0.006)))))
+    (paint (ink c) (cylinder :radius 0.072 :height 0.16))
+    (paint card (translate [0 0.01 -0.04] (extrude 0.068 (circle :radius 0.04))))))
 
 (defn carton [c]
   (union
     (paint (ink c) (box :size [0.2 0.32 0.09]))
-    (paint card (translate [0 -0.02 -0.044] (extrude 0.006 (union (circle :r 0.07) (translate [0 0.11] (rectangle :size [0.15 0.03]))))))))
+    (paint card (translate [0 -0.02 -0.044] (extrude 0.006 (union (circle :radius 0.07) (translate [0 0.11] (rectangle :size [0.15 0.03]))))))))
 
 (defn bottle [c]
   (union
     (paint (ink c)
       (revolve (fill (join (polyline [[-0.01 -0.16] [0.06 -0.16]]) (bezier [0.06 0.03] [0.06 0.1] [0.022 0.09] [0.022 0.17]) (polyline [[0.022 0.17] [-0.01 0.17]])))))
-    (paint card (translate [0 -0.06 0] (cylinder :r 0.062 :h 0.1)))
-    (paint tin (translate [0 0.175 0] (cylinder :r 0.026 :h 0.03)))))
+    (paint card (translate [0 -0.06 0] (cylinder :radius 0.062 :height 0.1)))
+    (paint tin (translate [0 0.175 0] (cylinder :radius 0.026 :height 0.03)))))
 
 ; n across, two deep and as many high as given.
 (defn block [across high size item]

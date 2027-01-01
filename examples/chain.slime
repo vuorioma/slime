@@ -4,7 +4,7 @@
 (def rust (material :color [0.4 0.18 0.08] :roughness 0.8 :metallic 0.4))
 
 (defn link []
-  (elongate [0.32 0 0] (torus :r 0.2 :tube 0.07)))
+  (elongate [0.32 0 0] (torus :radius 0.2 :tube 0.07)))
 
 (defn chain [[links :default 3]]
   (let [step 0.54]

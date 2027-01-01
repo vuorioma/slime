@@ -29,7 +29,7 @@
           (union
             (array :count 5 :axis [0 0.012 0] (translate [0 -0.024 0] (box :size [0.36 0.002 0.002])))
             (for [n (range 9)]
-              (translate [(- (* 0.04 n) 0.16) (* 0.006 (randn -4 4 [line n])) 0] (sphere :r 0.007)))))))))
+              (translate [(- (* 0.04 n) 0.16) (* 0.006 (randn -4 4 [line n])) 0] (sphere :radius 0.007)))))))))
 
 (defn piano [[octaves :default 7]]
   (let [wide (+ (* 7 key octaves) 0.24)]
@@ -51,7 +51,7 @@
         (translate [0 0.8 0.08] (rotate [0.15 0 0] (mirror [1 0 0] (translate [0.23 0 0] (sheet)))))
         (paint brass
           (translate [0 -0.92 0.05]
-            (for [x [-0.14 0 0.14]] (translate [x 0 0] (elongate [0 0 0.2] (sphere :r 0.035))))))
+            (for [x [-0.14 0 0.14]] (translate [x 0 0] (elongate [0 0 0.2] (sphere :radius 0.035))))))
         ; the stool
         (translate [0 -0.5 -0.95]
           (union
@@ -59,4 +59,4 @@
             (paint lacquer
               (union
                 (translate [0 -0.09 0] (box :size [0.86 0.08 0.36]))
-                (mirror [1 0 0] (mirror [0 0 1] (cone :r 0.02 :top 0.035 :from [0.38 -0.5 0.14] :to [0.38 -0.1 0.14])))))))))))
+                (mirror [1 0 0] (mirror [0 0 1] (cone :radius 0.02 :top 0.035 :from [0.38 -0.5 0.14] :to [0.38 -0.1 0.14])))))))))))

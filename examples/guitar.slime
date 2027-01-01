@@ -22,12 +22,12 @@
 (defn guitar [[frets :default 17]]
   (rotate [0 0 -0.35]
     (union
-      (paint spruce (difference (extrude 0.36 (body)) (translate [0 -0.12 -0.15] (extrude 0.3 (circle :r 0.17)))))
-      (paint dark (translate [0 -0.12 0.02] (extrude 0.02 (circle :r 0.18))))
+      (paint spruce (difference (extrude 0.36 (body)) (translate [0 -0.12 -0.15] (extrude 0.3 (circle :radius 0.17)))))
+      (paint dark (translate [0 -0.12 0.02] (extrude 0.02 (circle :radius 0.18))))
       (paint walnut
         (union
           (translate [0 0 0.02] (extrude 0.3 (difference (offset 0.012 (body)) (offset -0.02 (body)))))
-          (translate [0 -0.12 -0.18] (extrude 0.012 (shell 0.05 (circle :r 0.21))))
+          (translate [0 -0.12 -0.18] (extrude 0.012 (shell 0.05 (circle :radius 0.21))))
           (translate [0 bridge -0.2] (offset 0.012 (box :size [0.5 0.09 0.04])))
           (translate [0 0.65 -0.2] (box :size [0.19 1.4 0.06]))
           (extrude :from [0 0.35 -0.12] :to [0 1.4 -0.17] (rectangle :size [0.17 0.1]))
@@ -41,12 +41,12 @@
             (translate [0 (+ bridge (string-length n)) -0.232] (box :size [0.19 0.012 0.012])))
           (for [i (range 6)]
             (let [x (- i 2.5)]
-              (cylinder :r (- 0.0055 (* 0.0006 i)) :from [(* 0.045 x) bridge -0.25] :to [(* 0.028 x) nut -0.24])))
+              (cylinder :radius (- 0.0055 (* 0.0006 i)) :from [(* 0.045 x) bridge -0.25] :to [(* 0.028 x) nut -0.24])))
           (mirror [1 0 0]
             (for [y [1.47 1.59 1.71]]
               (union
-                (cylinder :r 0.016 :from [0.1 y -0.14] :to [0.19 y -0.14])
-                (translate [0.2 y -0.14] (scale 0.5 (elongate [0 0.05 0] (sphere :r 0.05)))))))))
+                (cylinder :radius 0.016 :from [0.1 y -0.14] :to [0.19 y -0.14])
+                (translate [0.2 y -0.14] (scale 0.5 (elongate [0 0.05 0] (sphere :radius 0.05)))))))))
       (paint ivory
         (union
           (translate [0 nut -0.235] (box :size [0.19 0.02 0.03]))
@@ -54,4 +54,4 @@
           ; dots between the frets that a player looks for
           (for [n [3 5 7 9 12]]
             (translate [0 (+ bridge (/ (+ (string-length n) (string-length (- n 1))) 2)) -0.23]
-              (extrude 0.006 (circle :r 0.018)))))))))
+              (extrude 0.006 (circle :radius 0.018)))))))))

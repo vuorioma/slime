@@ -1,6 +1,6 @@
 use super::curve::{self, Bend, Knot, Many, Segment};
-use super::fields::{combined, Field, Layer, Layers, Term};
-use super::memory::{Known, Memory};
+use super::fields::{combined, Field, DEPTH, Layer, Layers, Term};
+use super::memory::{Known, Memory, Part};
 use super::params::{apply, positive, random, Parameter};
 use super::syntax::{Expr, Form};
 use super::*;
@@ -17,6 +17,19 @@ pub enum Value {
     Material(Rc<Layers>),
     Curve(Rc<Curve>),
     Field(Rc<Field>),
+    Function(Rc<Closure>),
+}
+
+/// What `fn` makes. It outlives the build, so it says where its text is
+/// instead of borrowing it.
+pub struct Closure {
+    /// The address of its form.
+    form: usize,
+    /// The definition that it is written in, as `Eval::home` has it.
+    home: usize,
+    /// The local names that it uses, by their place in `Lambda::words`, and
+    /// what they were where it was made.
+    captured: Vec<(usize, Value)>,
 }
 
 /// What `arc`, `bezier` and `join` make. A file cannot read it as a list.
@@ -50,6 +63,8 @@ impl Value {
             Err("expected a scalar, got a field, which differs over a surface. \
                  Only :color, :roughness and :metallic of a material take one"
                 .into())
+        } else if let Self::Function(_) = self {
+            Err("expected a scalar, got a function. Call it, as in (f 1)".into())
         } else {
             Err("expected a scalar".into())
         }
@@ -74,6 +89,7 @@ impl Value {
             Self::Material(_) => "material",
             Self::Curve(_) => "curve",
             Self::Field(_) => "field",
+            Self::Function(_) => "function",
         }
     }
     /// Whether the two are equal, also all through a list. Values of two
@@ -116,6 +132,7 @@ impl Value {
             Self::Curve(curve) => key.extend([5, Rc::as_ptr(curve) as usize]),
             Self::Bool(x) => key.extend([6, *x as usize]),
             Self::Field(field) => key.extend([7, Rc::as_ptr(field) as usize]),
+            Self::Function(function) => key.extend([8, Rc::as_ptr(function) as usize]),
         }
     }
     /// A number, or a field.
@@ -237,8 +254,8 @@ impl Args<'_> {
             (None, None) => Ok(None),
             (Some(a), Some(b)) => {
                 let (a, b) = (point(a)?, point(b)?);
-                if self.has("h") || self.has("height") {
-                    return Err("the height comes from :from and :to. Leave :h out".into());
+                if self.has("height") {
+                    return Err("the height comes from :from and :to. Leave :height out".into());
                 }
                 if a == b {
                     return Err(":from and :to are the same point".into());
@@ -255,7 +272,7 @@ impl Args<'_> {
             return Ok((distance(a, b), Some([a, b])));
         }
         let h = self
-            .option("h|height")
+            .option("height")
             .unwrap_or(Value::num(1.3))
             .scalar()?;
         positive(h, "height")?;
@@ -272,7 +289,12 @@ impl Args<'_> {
     }
     fn finish(&self) -> Result<()> {
         if let Some((k, _)) = self.named.first() {
-            return Err(format!("unexpected argument :{k}"));
+            let word = match *k {
+                "r" => ". Write :radius",
+                "h" => ". Write :height",
+                _ => "",
+            };
+            return Err(format!("unexpected argument :{k}{word}"));
         }
         if !self.pos.is_empty() {
             return Err(
@@ -291,6 +313,7 @@ pub(super) const BUILT_IN: &[&str] = &[
     "defn",
     "let",
     "for",
+    "fn",
     "if",
     "and",
     "or",
@@ -359,6 +382,8 @@ pub(super) const BUILT_IN: &[&str] = &[
     "image",
     "edge",
     "cavity",
+    "noise",
+    "volume",
     "array",
     "ring",
     "mirror",
@@ -614,7 +639,7 @@ fn tapering(a: &mut Args) -> Result<f32> {
     let Value::Num(taper) = taper else {
         return Err(
             "a taper is one number, the size at the far end. For a size along the way, wire takes a \
-             list as its :r"
+             list as its :radius"
                 .into(),
         );
     };
@@ -727,7 +752,26 @@ struct Function<'a> {
     written: &'a [Form],
     body: &'a Form,
 }
+/// A `fn` of the file.
+struct Lambda<'a> {
+    params: Rc<[Input<'a>]>,
+    body: &'a Form,
+    /// Every word in it that could be a name, each once.
+    words: Vec<&'a str>,
+}
+
+/// These follow the address of a definition in a key, where a call of the
+/// definition itself has the kind of its first argument. No value has them.
+const MAKES: usize = 100;
+const CALLS: usize = 101;
+
 struct Eval<'a> {
+    parts: &'a [Part],
+    /// Every `fn` that this build has come across, by the address of its form.
+    lambdas: Quickly<usize, Rc<Lambda<'a>>>,
+    /// The definition whose text is being evaluated: the address of its value
+    /// or body. An edit forgets what was made in a definition by this.
+    home: usize,
     globals: Quickly<&'a str, Value>,
     funcs: Quickly<&'a str, Function<'a>>,
     params: Vec<Parameter>,
@@ -766,6 +810,9 @@ pub fn construct(
 ) -> Result<(Shape, Vec<Parameter>)> {
     let parts = memory.parts.clone();
     let mut vm = Eval {
+        parts: &parts,
+        lambdas: Default::default(),
+        home: 0,
         globals: Default::default(),
         funcs: Default::default(),
         params: Vec::new(),
@@ -785,6 +832,7 @@ pub fn construct(
     for (key, place) in [("position", places(0, 3)), ("normal", places(3, 6)), ("uv", places(6, 8))] {
         vm.globals.insert(key, place);
     }
+    vm.globals.insert("depth", Value::Field(Rc::new(Field::Place(DEPTH))));
     vm.globals.insert("true", Value::Bool(true));
     vm.globals.insert("false", Value::Bool(false));
     for form in parts.iter().map(|part| &part.form) {
@@ -804,6 +852,7 @@ pub fn construct(
         )
     })?;
     let (params, written, body) = (f.params.clone(), f.written, f.body);
+    vm.home = std::ptr::from_ref(body) as usize;
     let mut env = Env::default();
     for ((name, spec), written) in params.iter().copied().zip(written) {
         // Nothing calls this function, so nothing can give it an argument.
@@ -825,6 +874,7 @@ pub fn construct(
             Value::Num(x) => (x, false),
             Value::Bool(x) => (x as u8 as f32, true),
             other => {
+                located(written.line, callable(name, &other))?;
                 env.insert(name, other);
                 continue;
             }
@@ -870,7 +920,8 @@ impl<'a> Eval<'a> {
             ("def", [_, v]) => {
                 // It sees only the file, so it never changes. What is made
                 // from it is known by its address, which must not either.
-                let key = vec![std::ptr::from_ref(v) as usize];
+                self.home = std::ptr::from_ref(v) as usize;
+                let key = vec![self.home];
                 let value = match self.recall(&key)? {
                     Some(value) => value,
                     None => {
@@ -880,6 +931,7 @@ impl<'a> Eval<'a> {
                         value
                     }
                 };
+                callable(name, &value)?;
                 self.globals.insert(name, value);
             }
             ("defn", [_, params, body]) => {
@@ -889,17 +941,8 @@ impl<'a> Eval<'a> {
                     ));
                 }
                 let written = params.vector()?;
-                let params = written
-                    .iter()
-                    .map(|p| param_parts(p).map(|(n, d, _)| (n, d)));
-                let params = params.collect::<Result<Rc<[_]>>>()?;
-                for (i, (n, _)) in params.iter().enumerate() {
-                    if params[..i].iter().any(|(known, _)| known == n) {
-                        return Err(format!("duplicate parameter {n}"));
-                    }
-                }
                 let function = Function {
-                    params,
+                    params: inputs(written)?,
                     written,
                     body,
                 };
@@ -970,8 +1013,161 @@ impl<'a> Eval<'a> {
         let value = self.eval(test, env)?;
         located(test.line, value.truth())
     }
+    /// The function that `fn` makes here. The same one again if all that it
+    /// uses is the same, so that calls of it are known again too.
+    fn function(&mut self, form: &'a Form, env: &Env<'a>) -> Result<Value> {
+        let address = std::ptr::from_ref(form) as usize;
+        let lambda = match self.lambdas.get(&address) {
+            Some(lambda) => lambda.clone(),
+            None => self.read(form)?,
+        };
+        let mut key = vec![self.home, MAKES, address];
+        let mut captured = Vec::new();
+        for (at, word) in lambda.words.iter().enumerate() {
+            if let Some(value) = env.get(word) {
+                key.push(at);
+                value.identify(&mut key);
+                captured.push((at, value.clone()));
+            }
+        }
+        if let Some(known) = self.recall(&key)? {
+            return Ok(known);
+        }
+        let made = Value::Function(Rc::new(Closure {
+            form: address,
+            home: self.home,
+            captured,
+        }));
+        self.remember(key, &made, 0, Vec::new());
+        Ok(made)
+    }
+    fn read(&mut self, form: &'a Form) -> Result<Rc<Lambda<'a>>> {
+        let (_, [params, body]) = form.call()? else {
+            return Err("expected (fn [params] body)".into());
+        };
+        let params = inputs(params.vector()?)?;
+        let (mut words, mut seen) = (Vec::new(), Quickly::default());
+        form.words(&mut |word| {
+            if seen.insert(word, ()).is_none() {
+                words.push(word);
+            }
+        });
+        let lambda = Rc::new(Lambda {
+            params,
+            body,
+            words,
+        });
+        let address = std::ptr::from_ref(form) as usize;
+        self.lambdas.insert(address, lambda.clone());
+        Ok(lambda)
+    }
+    fn apply(&mut self, name: &str, f: &Rc<Closure>, args: Args<'a>) -> Result<Value> {
+        let lambda = match self.lambdas.get(&f.form) {
+            Some(lambda) => lambda.clone(),
+            // An earlier build made it, and this one has not read it yet.
+            None => {
+                let home = |part: &&'a Part| {
+                    let named = part.form.definition();
+                    named.is_some_and(|(_, body)| std::ptr::from_ref(body) as usize == f.home)
+                };
+                let part = self.parts.iter().find(home);
+                let form = part.and_then(|part| part.form.at(f.form));
+                self.read(form.ok_or("the function is no longer in the file")?)?
+            }
+        };
+        let mut locals = Env::default();
+        for (at, value) in &f.captured {
+            locals.insert(lambda.words[*at], value.clone());
+        }
+        let mut key = vec![f.home, CALLS, Rc::as_ptr(f) as usize];
+        let from = std::mem::replace(&mut self.home, f.home);
+        self.fill(name, &lambda.params, args, &mut locals, &mut key)?;
+        let kept = Some(Value::Function(f.clone()));
+        let result = self.result(key, lambda.body, locals, kept)?;
+        self.home = from;
+        Ok(result)
+    }
+    /// Gives each parameter its value, and adds them to the key in order.
+    fn fill(
+        &mut self,
+        name: &str,
+        params: &[Input<'a>],
+        mut args: Args<'a>,
+        locals: &mut Env<'a>,
+        key: &mut Vec<usize>,
+    ) -> Result<()> {
+        for (param, spec) in params.iter().copied() {
+            // A parameter without a default takes the next positional
+            // argument. One with a default is given by name or left out.
+            let v = match spec {
+                None => args
+                    .take(param)
+                    .ok_or_else(|| format!("missing {param} in call to {name}"))?,
+                Some(expr) => match args.option(param) {
+                    Some(v) => v,
+                    None => self.eval(expr, locals)?,
+                },
+            };
+            callable(param, &v)?;
+            v.identify(key);
+            locals.insert(param, v);
+        }
+        args.finish()
+    }
+    /// What the body of a function comes to. `kept` is what the key has the
+    /// address of besides the locals.
+    fn result(
+        &mut self,
+        key: Vec<usize>,
+        body: &'a Form,
+        locals: Env<'a>,
+        kept: Option<Value>,
+    ) -> Result<Value> {
+        if let Some(result) = self.recall(&key)? {
+            return Ok(result);
+        }
+        let before = self.work;
+        let result = self.eval(body, &locals)?;
+        let arguments = locals.0.into_iter().map(|(_, v)| v).chain(kept).collect();
+        self.remember(key, &result, self.work - before, arguments);
+        Ok(result)
+    }
+    fn arguments(&mut self, forms: &'a [Form], env: &Env<'a>) -> Result<Args<'a>> {
+        let mut args = Args::default();
+        let mut it = forms.iter();
+        while let Some(expr) = it.next() {
+            if let Some(key) = expr.atom().ok().and_then(|s| s.strip_prefix(':')) {
+                let value = self.eval(
+                    it.next().ok_or_else(|| format!("missing :{key} value"))?,
+                    env,
+                )?;
+                if args.has(key) {
+                    return Err(format!("duplicate argument :{key}"));
+                }
+                args.named.push((key, value));
+            } else {
+                args.pos.push_back(self.eval(expr, env)?)
+            }
+        }
+        Ok(args)
+    }
     fn call(&mut self, form: &'a Form, env: &Env<'a>) -> Result<Value> {
+        if let Expr::Call(items) = &form.expr {
+            // The function is itself the result of a call, as in
+            // ((fn [x] (* x x)) 3).
+            if let Some((head @ Form { expr: Expr::Call(_), .. }, forms)) = items.split_first() {
+                let f = match self.eval(head, env)? {
+                    Value::Function(f) => f,
+                    other => return Err(format!("cannot call a {}", other.kind())),
+                };
+                let args = self.arguments(forms, env)?;
+                return self.apply("the function", &f, args);
+            }
+        }
         let (name, forms) = form.call()?;
+        if name == "fn" {
+            return self.function(form, env);
+        }
         if name == "let" || name == "for" {
             let [bindings, body] = forms else {
                 return Err(format!("expected ({name} [bindings] body)"));
@@ -1023,61 +1219,33 @@ impl<'a> Eval<'a> {
             }
             return Ok(Value::Bool(!decides));
         }
-        let mut args = Args::default();
-        let mut it = forms.iter();
-        while let Some(expr) = it.next() {
-            if let Some(key) = expr.atom().ok().and_then(|s| s.strip_prefix(':')) {
-                let value = self.eval(
-                    it.next().ok_or_else(|| format!("missing :{key} value"))?,
-                    env,
-                )?;
-                if args.has(key) {
-                    return Err(format!("duplicate argument :{key}"));
-                }
-                args.named.push((key, value));
-            } else {
-                args.pos.push_back(self.eval(expr, env)?)
-            }
+        let mut args = self.arguments(forms, env)?;
+        // A local function hides one of the file. Another value does not, and
+        // no function has the name of a builtin.
+        if let Some(Value::Function(f)) = env.get(name) {
+            return self.apply(name, f, args);
         }
         if let Some(f) = self.funcs.get(name) {
             let (params, body) = (f.params.clone(), f.body);
             let mut locals = Env::default();
-            for (key, spec) in params.iter().copied() {
-                // A parameter without a default takes the next positional
-                // argument. One with a default is given by name or left out.
-                let v = match spec {
-                    None => args
-                        .take(key)
-                        .ok_or_else(|| format!("missing {key} in call to {name}"))?,
-                    Some(expr) => match args.option(key) {
-                        Some(v) => v,
-                        None => self.eval(expr, &locals)?,
-                    },
-                };
-                locals.insert(key, v);
-            }
-            args.finish()?;
+            let home = std::ptr::from_ref(body) as usize;
+            let mut key = vec![home];
+            let from = std::mem::replace(&mut self.home, home);
+            self.fill(name, &params, args, &mut locals, &mut key)?;
             let tags = self.wanted.is_some_and(|wanted| {
                 wanted.tags(name, locals.0.iter().any(|(_, v)| v.has_shape()))
             });
-            let named = |result: Value| {
-                if tags {
-                    tagged(name, form.line, result)
-                } else {
-                    result
-                }
-            };
-            let mut key = vec![std::ptr::from_ref(body) as usize];
-            // One value for each parameter, in order.
-            locals.0.iter().for_each(|(_, v)| v.identify(&mut key));
-            if let Some(result) = self.recall(&key)? {
-                return Ok(named(result));
-            }
-            let before = self.work;
-            let result = self.eval(body, &locals)?;
-            let arguments = locals.0.into_iter().map(|(_, v)| v).collect();
-            self.remember(key, &result, self.work - before, arguments);
-            return Ok(named(result));
+            let result = self.result(key, body, locals, None)?;
+            self.home = from;
+            return Ok(if tags {
+                tagged(name, form.line, result)
+            } else {
+                result
+            });
+        }
+        if let Some(Value::Function(f)) = self.globals.get(name) {
+            let f = f.clone();
+            return self.apply(name, &f, args);
         }
         let value = match name {
             "+" | "-" | "*" | "/" | "min" | "max" | "sqrt" | "abs" | "sin" | "cos" | "dot"
@@ -1122,9 +1290,11 @@ impl<'a> Eval<'a> {
             "polyline" => self.polyline(&mut args)?,
             "join" => self.join(&mut args)?,
             "material" => Value::Material(Rc::new(Layers::new(vec![material(&mut args)?]))),
+            "volume" => Value::Material(Rc::new(Layers::new(vec![volume(&mut args)?]))),
             "image" => image(&mut args)?,
+            "noise" => self.noise(&mut args)?,
             "edge" | "cavity" => {
-                let r = args.need("r|distance")?.scalar()?;
+                let r = args.need("distance")?.scalar()?;
                 positive(r, "the distance")?;
                 let field = if name == "edge" { Field::Edge } else { Field::Cavity };
                 Value::Field(Rc::new(field(r)))
@@ -1336,6 +1506,23 @@ impl<'a> Eval<'a> {
             (a, b) => between(a, b, u),
         }
     }
+    /// (noise size :detail n :at [x y z]).
+    fn noise(&mut self, a: &mut Args) -> Result<Value> {
+        let size = a.need("size")?.scalar()?;
+        positive(size, "the size of a noise")?;
+        let detail = a.option("detail").map_or(Ok(1.0), |detail| detail.scalar())?;
+        if !(1.0..=10.0).contains(&detail) || detail.fract() != 0.0 {
+            return Err(format!("the :detail of a noise is a whole number from 1 to 10, not {detail}"));
+        }
+        let at = match a.option("at") {
+            None => [0, 1, 2].map(|which| Term::Field(Rc::new(Field::Place(which)))),
+            Some(at) => match at.items() {
+                Ok([x, y, z]) => [x.term()?, y.term()?, z.term()?],
+                _ => return Err("the :at of a noise is a place, [x y z]".into()),
+            },
+        };
+        Ok(Value::Field(Rc::new(Field::Noise(at, size, detail as u8))))
+    }
     /// `interpolate` where the number differs over the surface. There are no shapes.
     fn graded(&mut self, stops: &[(f32, Value)], at: Term, smooth: bool) -> Result<Value> {
         let Some((_, first)) = stops.first() else {
@@ -1545,17 +1732,17 @@ impl<'a> Eval<'a> {
             tolerance,
         })))
     }
-    /// (arc start end :r radius) or (arc start end :through point).
+    /// (arc start end :radius radius) or (arc start end :through point).
     fn arc(&mut self, a: &mut Args) -> Result<Value> {
         let tolerance = tolerance(a)?;
-        let bend = match (a.option("r|radius"), a.option("through")) {
+        let bend = match (a.option("radius"), a.option("through")) {
             (Some(r), None) => {
                 let r = r.scalar()?;
                 positive(r.abs(), "the size of the radius")?;
                 Bend::Radius(r)
             }
             (None, Some(middle)) => Bend::Through(middle.numbers()?),
-            _ => return Err("arc needs either :r or :through".into()),
+            _ => return Err("arc needs either :radius or :through".into()),
         };
         let start = a.need("start")?.numbers()?;
         let end = a.need("end")?.numbers()?;
@@ -1872,8 +2059,8 @@ impl<'a> Eval<'a> {
     /// goes through smoothly.
     fn radii(&mut self, a: &mut Args) -> Result<Vec<wire::Stop>> {
         let example = "[[0 0.1] [0.3 0.14] [1 0.02]]";
-        let list = match a.option("r|radius") {
-            None => return Err("a wire needs :r, its radius".into()),
+        let list = match a.option("radius") {
+            None => return Err("a wire needs :radius, its radius".into()),
             Some(Value::Num(r)) => {
                 positive(r, "radius")?;
                 return Ok(vec![wire::Stop::even(r)]);
@@ -2037,7 +2224,7 @@ impl<'a> Eval<'a> {
         let zero = 0.0;
         match name {
             "cylinder" | "capsule" => {
-                let r = a.option("r|radius").unwrap_or(Value::num(0.5)).scalar()?;
+                let r = a.option("radius").unwrap_or(Value::num(0.5)).scalar()?;
                 positive(r, "radius")?;
                 let (height, between) = a.height()?;
                 let mut half = height * 0.5;
@@ -2058,7 +2245,7 @@ impl<'a> Eval<'a> {
                 upright(Node::new(3, half.hypot(r), wall)?, between)
             }
             "cone" => {
-                let r = a.option("r|radius").unwrap_or(Value::num(0.5)).scalar()?;
+                let r = a.option("radius").unwrap_or(Value::num(0.5)).scalar()?;
                 let top = a.option("top").unwrap_or(Value::num(0.0)).scalar()?;
                 if r < 0.0 || top < 0.0 {
                     return Err("the radius of a cone cannot be negative".into());
@@ -2080,7 +2267,7 @@ impl<'a> Eval<'a> {
                 Node::new(3, height, Kind::Leaf(card))
             }
             "torus" => {
-                let r = a.option("r|radius").unwrap_or(Value::num(0.6)).scalar()?;
+                let r = a.option("radius").unwrap_or(Value::num(0.6)).scalar()?;
                 let tube = a.option("tube").unwrap_or(Value::num(0.2)).scalar()?;
                 positive(r, "radius")?;
                 positive(tube, "tube")?;
@@ -2212,7 +2399,7 @@ impl<'a> Eval<'a> {
                 } else {
                     (2, CIRCLE)
                 };
-                let r = a.option("r|radius").unwrap_or(Value::num(0.8)).scalar()?;
+                let r = a.option("radius").unwrap_or(Value::num(0.8)).scalar()?;
                 positive(r, "radius")?;
                 Node::new(dim, r, Kind::Leaf(instruction(op, &[r])))
             }
@@ -2526,9 +2713,22 @@ fn bound_names<'f>(target: &'f Form, out: &mut Vec<&'f str>) -> Result<()> {
     items.iter().try_for_each(|item| bound_names(item, out))
 }
 
+/// A call by the name of a builtin always means the builtin, so a function
+/// cannot have that name.
+fn callable(name: &str, value: &Value) -> Result<()> {
+    if matches!(value, Value::Function(_)) && BUILT_IN.contains(&name) {
+        return Err(format!(
+            "{name} is built in. Give the function another name"
+        ));
+    }
+    Ok(())
+}
+
 fn bind<'a>(target: &'a Form, value: &Value, env: &mut Env<'a>) -> Result<()> {
     let Expr::Vector(names) = &target.expr else {
-        env.insert(target.name()?, value.clone());
+        let name = target.name()?;
+        callable(name, value)?;
+        env.insert(name, value.clone());
         return Ok(());
     };
     let items = value
@@ -2818,6 +3018,69 @@ fn material(a: &mut Args) -> Result<Layer> {
         roughness,
         metallic,
         bump,
+        density: None,
+        emission: None,
+    })
+}
+
+/// (volume :density d :color c :emission e). Each can be a field.
+fn volume(a: &mut Args) -> Result<Layer> {
+    let mut made = Material {
+        density: Some(1.0),
+        ..Material::default()
+    };
+    let three = |value: &Value, name: &str| match value.items() {
+        Ok([r, g, b]) => Ok([r.term()?, g.term()?, b.term()?]),
+        _ => Err(format!("the {name} of a volume is [r g b]")),
+    };
+    let mut density = None;
+    match a.option("density") {
+        Some(Value::Field(field)) => density = Some(Term::Field(field)),
+        Some(value) => {
+            let number = value.scalar()?;
+            if !(number >= 0.0 && number.is_finite()) {
+                return Err(format!("the :density of a volume is 0 or more, not {number}"));
+            }
+            made.density = Some(number);
+        }
+        None => {}
+    }
+    let mut color = None;
+    if let Some(value) = a.option("color") {
+        if value.has_field() {
+            color = Some(three(&value, ":color")?);
+        } else {
+            three(&value, ":color")?;
+            let mut rgb = [0.0; 3];
+            for (to, from) in rgb.iter_mut().zip(value.vector(3)?) {
+                *to = share(&Value::Num(from), "a color component")?;
+            }
+            made.color = Color::Rgb(rgb);
+        }
+    }
+    let mut emission = None;
+    if let Some(value) = a.option("emission") {
+        if value.has_field() {
+            emission = Some(three(&value, ":emission")?);
+        } else {
+            three(&value, ":emission")?;
+            for (to, from) in made.emission.iter_mut().zip(value.vector(3)?) {
+                if !(from >= 0.0) {
+                    return Err(format!("an emission component is 0 or more, not {from}"));
+                }
+                *to = from;
+            }
+        }
+    }
+    Ok(Layer {
+        weight: Term::Number(1.0),
+        made,
+        color,
+        roughness: None,
+        metallic: None,
+        bump: None,
+        density,
+        emission,
     })
 }
 
@@ -2856,6 +3119,20 @@ fn param_parts(p: &Form) -> Result<(&str, Option<&Form>, Option<&Form>)> {
         return Err(wrong());
     }
     Ok((name, default, range))
+}
+
+/// The parameters of a function, each with a name of its own.
+fn inputs(written: &[Form]) -> Result<Rc<[Input<'_>]>> {
+    let params = written
+        .iter()
+        .map(|p| param_parts(p).map(|(n, d, _)| (n, d)));
+    let params = params.collect::<Result<Rc<[_]>>>()?;
+    for (i, (n, _)) in params.iter().enumerate() {
+        if params[..i].iter().any(|(known, _)| known == n) {
+            return Err(format!("duplicate parameter {n}"));
+        }
+    }
+    Ok(params)
 }
 
 /// The two ends of a parameter's slider.

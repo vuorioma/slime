@@ -10,6 +10,8 @@ fn validate_shader() {
         morphed: false,
         wired: false,
         graded: false,
+        filled: false,
+        probed: false,
     });
     let morphed = Extras {
         morphed: true,
@@ -25,7 +27,12 @@ fn validate_shader() {
     };
     let every = Extras { wired: true, ..all };
     let graded = Extras { graded: true, ..plain };
+    let graded_only = graded;
+    let graded = Extras { probed: true, ..graded };
     let raised = Extras { displaced: true, ..graded };
+    let fog = Extras { filled: true, ..plain };
+    let smoke = Extras { filled: true, ..graded_only };
+    let deep = Extras { filled: true, ..raised };
     let shader = shader(plain);
     assert!(!shader.contains("displaced(") && !shader.contains("swept_taper("));
     assert!(!shader.contains("34u") && !shader.contains("wire("));
@@ -59,20 +66,39 @@ fn validate_shader() {
         with(cards::CARDS),
         with(boxes::BOXES),
         mesh_shader(),
-        path_tracer(plain, false, false, [false, false, false]),
-        path_tracer(plain, false, false, [true, false, false]),
-        path_tracer(plain, false, false, [false, true, false]),
-        path_tracer(displaced, true, true, [false, true, false]),
-        path_tracer(every, true, true, [true, false, false]),
-        path_tracer(every, true, true, [true, true, false]),
-        path_tracer(plain, false, false, [false, true, true]),
-        path_tracer(displaced, true, true, [false, true, true]),
-        path_tracer(every, true, true, [true, true, true]),
+        path_tracer(plain, false, false, false, [false, false, false]),
+        path_tracer(plain, true, false, false, [false, false, false]),
+        path_tracer(every, true, true, true, [true, false, false]),
+        path_tracer(plain, true, false, false, [false, true, false]),
+        path_tracer(deep, true, true, true, [true, true, true]),
+        path_tracer(smoke, true, false, false, [true, true, false]),
+        path_tracer(plain, false, false, false, [true, false, false]),
+        path_tracer(plain, false, false, false, [false, true, false]),
+        path_tracer(displaced, false, true, true, [false, true, false]),
+        path_tracer(every, false, true, true, [true, false, false]),
+        path_tracer(every, false, true, true, [true, true, false]),
+        path_tracer(plain, false, false, false, [false, true, true]),
+        path_tracer(displaced, false, true, true, [false, true, true]),
+        path_tracer(every, false, true, true, [true, true, true]),
         tracer(graded, false, false, false).to_owned(),
         tracer(raised, false, false, false).to_owned(),
-        path_tracer(raised, false, false, [true, true, false]),
-        path_tracer(graded, false, false, [false, false, false]),
-        path_tracer(graded, true, true, [true, true, true]),
+        path_tracer(raised, false, false, false, [true, true, false]),
+        path_tracer(graded, false, false, false, [false, false, false]),
+        path_tracer(graded, false, true, true, [true, true, true]),
+        tracer(graded_only, false, false, false).to_owned(),
+        path_tracer(graded_only, false, false, false, [true, false, false]),
+        tracer(fog, false, false, false).to_owned(),
+        tracer(smoke, true, false, false).to_owned(),
+        tracer(deep, true, true, true).to_owned(),
+        path_tracer(fog, false, false, false, [false, false, false]),
+        path_tracer(smoke, false, false, false, [true, false, false]),
+        path_tracer(smoke, false, false, false, [false, true, false]),
+        path_tracer(smoke, false, true, true, [true, true, false]),
+        path_tracer(deep, false, true, true, [true, true, true]),
+        coarse::filler(plain),
+        coarse::filler(every),
+        coarse::filler(raised),
+        coarse::filler(deep),
         sky::shiny_shader(),
         sky::matte_shader(),
         denoise::toning(),
@@ -86,6 +112,47 @@ fn validate_shader() {
         .validate(&module)
         .unwrap();
     }
+}
+
+#[test]
+fn every_card_is_in_the_tree_once() {
+    let number = |i: u32, k: u32| (i.wrapping_mul(2654435761).rotate_left(k * 7) % 1000) as f32 / 100.0;
+    let cards: Vec<crate::slime::Card> = (0..500)
+        .map(|i| crate::slime::Card {
+            // Some are all in one place.
+            at: [0, 1, 2].map(|k| if i < 20 { 3.0 } else { number(i, k) }),
+            across: [0.1, 0.0, number(i, 3) / 50.0],
+            up: [0.0, if i % 2 == 0 { 0.3 } else { -0.3 }, 0.0],
+            image: i,
+        })
+        .collect();
+    let rows = cards::tree(&cards);
+    let (count, first) = (rows[0][0], rows[0][1]);
+    assert_eq!(rows.len() as u32, first + 3 * cards.len() as u32);
+    let mut found = Vec::new();
+    for i in 0..count {
+        let [low, high] = [rows[1 + 2 * i as usize], rows[2 + 2 * i as usize]];
+        assert!(high[3] > i && high[3] <= count);
+        // All the cards in the boxes up to where the skip goes are in this one.
+        for inner in i..high[3] {
+            let content = rows[1 + 2 * inner as usize][3];
+            for card in (content & 0xffffff)..(content & 0xffffff) + (content >> 24) {
+                let place = (first + 3 * card) as usize;
+                let card = &cards[rows[place][3] as usize];
+                for axis in 0..3 {
+                    let tip = card.at[axis] + card.up[axis];
+                    let side = card.across[axis].abs();
+                    let [low, high] = [low, high].map(|corner| f32::from_bits(corner[axis]));
+                    assert!(low <= card.at[axis].min(tip) - side && high >= card.at[axis].max(tip) + side);
+                }
+                if inner == i {
+                    found.push(card.image);
+                }
+            }
+        }
+    }
+    found.sort();
+    assert_eq!(found, (0..500).collect::<Vec<_>>());
 }
 
 // Exercise the real interpreter without a window. The ray marcher and this
@@ -303,45 +370,45 @@ fn texture_coordinates_follow_the_primitives() {
     let quarter = std::f32::consts::FRAC_PI_2;
     for (body, point, expected) in [
         // Zero at the front, and a quarter of the equator to the right.
-        ("(sphere :r 1)", [0.0, 0.0, -1.0], [0.0, 0.0]),
-        ("(sphere :r 2)", [2.0, 0.0, 0.0], [quarter * 2.0, 0.0]),
-        ("(scale 2 (sphere :r 1))", [2.0, 0.0, 0.0], [quarter * 2.0, 0.0]),
+        ("(sphere :radius 1)", [0.0, 0.0, -1.0], [0.0, 0.0]),
+        ("(sphere :radius 2)", [2.0, 0.0, 0.0], [quarter * 2.0, 0.0]),
+        ("(scale 2 (sphere :radius 1))", [2.0, 0.0, 0.0], [quarter * 2.0, 0.0]),
         // Each face of a box is flat.
         ("(box :size 1.3)", [0.65, 0.1, 0.2], [0.2, 0.1]),
         ("(box :size 1.3)", [0.3, 0.65, 0.2], [0.3, 0.2]),
         ("(translate [1 0 0] (box :size 1.3))", [1.3, 0.1, -0.65], [0.3, 0.1]),
         // The wall of a capsule goes on in v where a sphere would stand still.
-        ("(capsule :r 0.5 :h 3)", [0.0, 0.7, -0.5], [0.0, 0.7]),
-        ("(capsule :r 0.5 :h 3)", [0.5, -0.4, 0.0], [quarter * 0.5, -0.4]),
-        ("(capsule :r 0.5 :h 3)", [0.0, 1.353_553_4, -0.353_553_4], [0.0, 1.0 + quarter * 0.25]),
+        ("(capsule :radius 0.5 :height 3)", [0.0, 0.7, -0.5], [0.0, 0.7]),
+        ("(capsule :radius 0.5 :height 3)", [0.5, -0.4, 0.0], [quarter * 0.5, -0.4]),
+        ("(capsule :radius 0.5 :height 3)", [0.0, 1.353_553_4, -0.353_553_4], [0.0, 1.0 + quarter * 0.25]),
         // And a sphere after one is a plain sphere.
         (
-            "(union (capsule :r 0.5 :h 3) (translate [3 0 0] (sphere :r 1)))",
+            "(union (capsule :radius 0.5 :height 3) (translate [3 0 0] (sphere :radius 1)))",
             [3.0, 0.0, -1.0],
             [0.0, 0.0],
         ),
         // Around a tapered wire the outline is as long as it is there.
-        ("(extrude 2 :taper 0.5 (circle :r 1))", [0.0, 0.75, 0.0], [0.0, quarter * 0.75]),
-        ("(sweep :taper 0.5 (polyline [[0 0 -1] [0 0 1]]) (circle :r 1))", [0.0, 0.75, 0.0], [1.0, quarter * 0.75]),
+        ("(extrude 2 :taper 0.5 (circle :radius 1))", [0.0, 0.75, 0.0], [0.0, quarter * 0.75]),
+        ("(sweep :taper 0.5 (polyline [[0 0 -1] [0 0 1]]) (circle :radius 1))", [0.0, 0.75, 0.0], [1.0, quarter * 0.75]),
         // A wire: u along it, v around it.
-        ("(extrude 2 (circle :r 0.5))", [0.5, 0.0, 0.3], [0.3, 0.0]),
-        ("(extrude 2 (circle :r 0.5))", [0.0, 0.5, -0.7], [-0.7, quarter * 0.5]),
+        ("(extrude 2 (circle :radius 0.5))", [0.5, 0.0, 0.3], [0.3, 0.0]),
+        ("(extrude 2 (circle :radius 0.5))", [0.0, 0.5, -0.7], [-0.7, quarter * 0.5]),
         // Its front cap is the profile's plane.
-        ("(extrude 2 (circle :r 0.5))", [0.2, 0.1, -1.0], [0.2, 0.1]),
+        ("(extrude 2 (circle :radius 0.5))", [0.2, 0.1, -1.0], [0.2, 0.1]),
         // A rectangle's outline is walked from its lower right corner.
         ("(extrude 2 (rectangle :size [2 1]))", [1.0, 0.2, 0.0], [0.0, 0.7]),
         ("(extrude 2 (rectangle :size [2 1]))", [0.4, 0.5, 0.0], [0.0, 1.6]),
         // A polygon's from its last vertex.
         ("(extrude 2 (polygon [[1 -1] [1 1] [-1 1] [-1 -1]]))", [1.0, 0.5, 0.0], [0.0, 3.5]),
         // Along an arc, to its top and then its end.
-        ("(extrude 2 (fill (arc [-1 0] [1 0] :r 1)))", [0.0, 1.0, 0.0], [0.0, 2.0 + quarter]),
-        ("(extrude 2 (stroke :width 0.5 (join (arc [-1 0] [1 0] :r 1) (polyline [[1 0] [1 -2]]))))", [1.25, -1.0, 0.0], [0.0, 2.0 * quarter + 1.0]),
+        ("(extrude 2 (fill (arc [-1 0] [1 0] :radius 1)))", [0.0, 1.0, 0.0], [0.0, 2.0 + quarter]),
+        ("(extrude 2 (stroke :width 0.5 (join (arc [-1 0] [1 0] :radius 1) (polyline [[1 0] [1 -2]]))))", [1.25, -1.0, 0.0], [0.0, 2.0 * quarter + 1.0]),
         // A ring: u around the axis at the tube's middle, v around the tube.
-        ("(revolve (translate [2 0] (circle :r 0.5)))", [2.5, 0.0, 0.0], [quarter * 2.0, 0.0]),
-        ("(revolve (translate [2 0] (circle :r 0.5)))", [0.0, 0.5, -2.0], [0.0, quarter * 0.5]),
+        ("(revolve (translate [2 0] (circle :radius 0.5)))", [2.5, 0.0, 0.0], [quarter * 2.0, 0.0]),
+        ("(revolve (translate [2 0] (circle :radius 0.5)))", [0.0, 0.5, -2.0], [0.0, quarter * 0.5]),
         // The nearer operand of a hard union owns the surface.
-        ("(union (sphere :r 1) (translate [3 0 0] (box :size 1)))", [3.5, 0.1, 0.2], [0.2, 0.1]),
-        ("(difference (box :size 2) (sphere :r 0.5))", [0.0, 0.0, -0.5], [0.0, 0.0]),
+        ("(union (sphere :radius 1) (translate [3 0 0] (box :size 1)))", [3.5, 0.1, 0.2], [0.2, 0.1]),
+        ("(difference (box :size 2) (sphere :radius 0.5))", [0.0, 0.0, -0.5], [0.0, 0.0]),
         // Where both operands of a smooth union are as near, their places
         // count the same.
         (
@@ -366,7 +433,7 @@ fn texture_coordinates_follow_the_primitives() {
 #[test]
 #[ignore = "requires a GPU"]
 fn a_meshed_wire_has_texture_coordinates() {
-    let program = crate::slime::encode("(defn myshape [] (extrude 2 (circle :r 0.5)))").unwrap();
+    let program = crate::slime::encode("(defn myshape [] (extrude 2 (circle :radius 0.5)))").unwrap();
     let mesh = pollster::block_on(mesh_headless(&program, 48)).unwrap();
     assert_eq!(mesh.uvs.len(), mesh.positions.len());
     assert_eq!(mesh.normals.len(), mesh.positions.len());
@@ -417,7 +484,7 @@ fn a_point_keeps_its_four_heaviest_materials() {
             "(union :smooth 1.5 (for [i (range {balls})]
                (paint (material :roughness (/ (+ i 1) 20))
                  (translate [(cos (* i (/ tau {balls}))) (sin (* i (/ tau {balls}))) 0]
-                   (sphere :r 0.6)))))"
+                   (sphere :radius 0.6)))))"
         );
         let found = probe(&ring, &[[0.05, 0.02, 0.3]])[0];
         let weights = &found[8..12];
@@ -621,7 +688,7 @@ fn an_array_measures_as_the_union_of_its_copies() {
     let field = field::Field::new(&device);
     // Off its origin and lopsided, so that the nearest copy is not always
     // the one whose cell the sample is in.
-    let part = "(translate [0.3 0.1 0] (union (box :size [0.9 0.4 0.4]) (translate [0.3 0.3 0] (sphere :r 0.15))))";
+    let part = "(translate [0.3 0.1 0] (union (box :size [0.9 0.4 0.4]) (translate [0.3 0.3 0] (sphere :radius 0.15))))";
     let folded = format!("(array 3 [0 0 1.5] (array 4 [1 0.2 0] {part}))");
     let copies = format!(
         "(union (for [k (range 3) i (range 4)] (translate [i (* 0.2 i) (* 1.5 k)] {part})))"
@@ -699,33 +766,33 @@ fn the_cpu_measures_what_the_shader_does() {
     };
     for body in [
         "(translate [1 0.5 0] (rotate [0.3 0.7 1.1] (scale 1.4 (box :size [1 2 0.5]))))",
-        "(union (sphere) (translate [2 0 0] (cylinder)) (translate [-2 0 0] (cone :top 0.2)) (torus :r 2.5))",
-        "(union :smooth 0.6 (box) (translate [0.8 0.6 0] (sphere :r 0.7)))",
-        "(intersection :smooth 0.6 (box) (translate [0.8 0.6 0] (sphere :r 0.7)))",
-        "(difference :smooth 0.6 (box) (translate [0.8 0.6 0] (sphere :r 0.7)))",
-        "(difference (shell 0.1 (sphere :r 2)) (translate [1 1 0] (offset 0.2 (box))))",
-        "(interpolate [[0 (box :size [1 2 3])] [1 (translate [0.5 0 0] (torus :r 1))]] 0.3)",
+        "(union (sphere) (translate [2 0 0] (cylinder)) (translate [-2 0 0] (cone :top 0.2)) (torus :radius 2.5))",
+        "(union :smooth 0.6 (box) (translate [0.8 0.6 0] (sphere :radius 0.7)))",
+        "(intersection :smooth 0.6 (box) (translate [0.8 0.6 0] (sphere :radius 0.7)))",
+        "(difference :smooth 0.6 (box) (translate [0.8 0.6 0] (sphere :radius 0.7)))",
+        "(difference (shell 0.1 (sphere :radius 2)) (translate [1 1 0] (offset 0.2 (box))))",
+        "(interpolate [[0 (box :size [1 2 3])] [1 (translate [0.5 0 0] (torus :radius 1))]] 0.3)",
         "(sweep :taper 0.2 (polyline [[-2 0 0] [0 1 0]]) (interpolate [[0 (circle)] [1 (rectangle)]] 0.6))",
-        "(intersection (capsule :r 1 :h 4) (elongate [1 0 2] (sphere :r 1)))",
+        "(intersection (capsule :radius 1 :height 4) (elongate [1 0 2] (sphere :radius 1)))",
         "(extrude 2 :taper 0.4 (polygon [[-1 -1] [1 -1] [1.5 0.5] [0 0] [-1 1]]))",
-        "(extrude 1 (fill (join (arc [0 2] [0 -2] :r 2) (arc [0 -2] [0 2] :r -3))))",
-        "(extrude 1 (stroke :width 0.3 (join (arc [-2 0] [0 0] :r 1) (polyline [[0 0] [2 1]]))))",
+        "(extrude 1 (fill (join (arc [0 2] [0 -2] :radius 2) (arc [0 -2] [0 2] :radius -3))))",
+        "(extrude 1 (stroke :width 0.3 (join (arc [-2 0] [0 0] :radius 1) (polyline [[0 0] [2 1]]))))",
         "(revolve (translate [1.5 0] (rectangle :size [0.5 1])))",
         "(sweep (polyline [[-2 0 0] [0 1 0] [1 1 2]]) (rectangle :size [0.6 0.3]))",
-        "(sweep (polyline [[-2 0 -2] [2 0 -2] [0 1 2] [-2 0 -2]]) (circle :r 0.3))",
+        "(sweep (polyline [[-2 0 -2] [2 0 -2] [0 1 2] [-2 0 -2]]) (circle :radius 0.3))",
         "(sweep :taper 0.2 (polyline [[-2 0 0] [0 1 0] [1 1 2]]) (rectangle :size [0.6 0.3]))",
         // The nearest piece is found as if this were a circle, so its distance jumps
         // where two are equally near. No sample may be there: with 0.3 one is.
         "(sweep :taper 2.5 (polyline [[-2 0 0] [0 1 0] [1 1 2]]) (rectangle :size [0.6 0.3]))",
-        "(sweep :taper 2.5 (polyline [[-2 0 0] [0 1 0] [1 1 2]]) (circle :r 0.3))",
-        "(sweep :taper 0.1 (bezier [-2 0 0] [0 3 0] [2 0 2] [0 0 -1]) (circle :r 0.5))",
-        "(wire :r 0.3 (polyline [[-2 0 0] [0 1 0] [1 1 2]]))",
-        "(wire :r 0.4 (arc [-2 0 0] [2 0 0] :through [0 2 1]))",
-        "(wire :r [[0 0.8] [1 0]] (path [[-2 0 0] [0 1 0] [1 1 2] [2 -1 0]]))",
-        "(translate [1 0 0] (rotate [0.4 0.2 1] (scale 1.4 (wire :r [[0 0.2] [0.4 0.5] [1 0.1]] (path [[-1 0 0] [0 1 0] [1 0 1]])))))",
-        "(array :count 4 :axis [1.5 0 0] (translate [-2 0.2 0] (sphere :r 0.6)))",
+        "(sweep :taper 2.5 (polyline [[-2 0 0] [0 1 0] [1 1 2]]) (circle :radius 0.3))",
+        "(sweep :taper 0.1 (bezier [-2 0 0] [0 3 0] [2 0 2] [0 0 -1]) (circle :radius 0.5))",
+        "(wire :radius 0.3 (polyline [[-2 0 0] [0 1 0] [1 1 2]]))",
+        "(wire :radius 0.4 (arc [-2 0 0] [2 0 0] :through [0 2 1]))",
+        "(wire :radius [[0 0.8] [1 0]] (path [[-2 0 0] [0 1 0] [1 1 2] [2 -1 0]]))",
+        "(translate [1 0 0] (rotate [0.4 0.2 1] (scale 1.4 (wire :radius [[0 0.2] [0.4 0.5] [1 0.1]] (path [[-1 0 0] [0 1 0] [1 0 1]])))))",
+        "(array :count 4 :axis [1.5 0 0] (translate [-2 0.2 0] (sphere :radius 0.6)))",
         "(ring 7 (translate [2 0 0.3] (box :size [1 0.4 0.5])))",
-        "(extrude 1 (ring 5 (translate [2 0] (circle :r 0.5))))",
+        "(extrude 1 (ring 5 (translate [2 0] (circle :radius 0.5))))",
         "(mirror [1 0 0] (translate [2 0 0] (rotate [0 0 0.4] (box))))",
         "(union (for [i (range 40)] (translate [(- (* 0.2 i) 4) (sin i) (cos i)] (box :size 0.3))))",
     ] {
@@ -750,31 +817,31 @@ fn the_cpu_measures_what_the_shader_does() {
 fn new_shapes_measure_as_what_they_stand_for() {
     let probe = Probe::new(4.0);
     let blade = "(translate [2 0.3 0.4] (box :size [1.5 0.3 0.6]))";
-    let hook = "(translate [0.9 0.2] (union (rectangle :size [0.5 0.2]) (translate [0.2 0.3] (circle :r 0.2))))";
+    let hook = "(translate [0.9 0.2] (union (rectangle :size [0.5 0.2]) (translate [0.2 0.3] (circle :radius 0.2))))";
     for (new, old) in [
         (
-            "(cylinder :r 0.7 :h 2)",
-            "(rotate [1.5707964 0 0] (extrude 2 (circle :r 0.7)))",
+            "(cylinder :radius 0.7 :height 2)",
+            "(rotate [1.5707964 0 0] (extrude 2 (circle :radius 0.7)))",
         ),
         (
-            "(cone :r 1 :top 0.4 :h 2)",
+            "(cone :radius 1 :top 0.4 :height 2)",
             "(revolve (polygon [[-1 -1] [1 -1] [0.4 1] [-0.4 1]]))",
         ),
         (
-            "(cone :r 1 :h 2)",
+            "(cone :radius 1 :height 2)",
             "(revolve (polygon [[-1 -1] [1 -1] [0 1]]))",
         ),
         (
-            "(torus :r 1.5 :tube 0.3)",
-            "(revolve (translate [1.5 0] (circle :r 0.3)))",
+            "(torus :radius 1.5 :tube 0.3)",
+            "(revolve (translate [1.5 0] (circle :radius 0.3)))",
         ),
         (
             "(extrude 1 (stroke :width 0.6 (polyline [[-1 0] [1 0]])))",
             "(extrude 1 (offset 0.3 (polygon [[-1 0] [1 0] [0 0]])))",
         ),
         (
-            "(cylinder :r 0.5 :from [1 -1 0] :to [1 2 0])",
-            "(translate [1 0.5 0] (cylinder :r 0.5 :h 3))",
+            "(cylinder :radius 0.5 :from [1 -1 0] :to [1 2 0])",
+            "(translate [1 0.5 0] (cylinder :radius 0.5 :height 3))",
         ),
         (
             "(box :size [0.4 1] :from [0 0 -1] :to [0 0 2])",
@@ -787,44 +854,44 @@ fn new_shapes_measure_as_what_they_stand_for() {
         ("(elongate [1 0 2] (box :size 1))", "(box :size [2 1 3])"),
         // Halfway between two balls around one point is the ball between them.
         (
-            "(interpolate [[0 (sphere :r 1)] [1 (sphere :r 2)]] 0.25)",
-            "(sphere :r 1.25)",
+            "(interpolate [[0 (sphere :radius 1)] [1 (sphere :radius 2)]] 0.25)",
+            "(sphere :radius 1.25)",
         ),
         (
-            "(extrude 1 (elongate [1.5 0] (circle :r 0.5)))",
+            "(extrude 1 (elongate [1.5 0] (circle :radius 0.5)))",
             "(extrude 1 (stroke :width 1 (polyline [[-0.75 0] [0.75 0]])))",
         ),
         (
-            "(elongate [0 2 0] (union (sphere :r 0.5) (box :size [2 0.5 0.5]) (translate [1 0 0] (sphere :r 0.6))))",
-            "(union (capsule :r 0.5 :h 3) (box :size [2 2.5 0.5]) (translate [1 0 0] (capsule :r 0.6 :h 3.2)))",
+            "(elongate [0 2 0] (union (sphere :radius 0.5) (box :size [2 0.5 0.5]) (translate [1 0 0] (sphere :radius 0.6))))",
+            "(union (capsule :radius 0.5 :height 3) (box :size [2 2.5 0.5]) (translate [1 0 0] (capsule :radius 0.6 :height 3.2)))",
         ),
         (
-            "(look-at [1 0 0] (translate [0 1 -2] (sphere :r 0.5)))",
-            "(translate [2 1 0] (sphere :r 0.5))",
+            "(look-at [1 0 0] (translate [0 1 -2] (sphere :radius 0.5)))",
+            "(translate [2 1 0] (sphere :radius 0.5))",
         ),
         (
-            "(look-at [1 2 2] (cone :r 0.5 :from [0 0 0] :to [0 0 -3]))",
-            "(cone :r 0.5 :from [0 0 0] :to [1 2 2])",
+            "(look-at [1 2 2] (cone :radius 0.5 :from [0 0 0] :to [0 0 -3]))",
+            "(cone :radius 0.5 :from [0 0 0] :to [1 2 2])",
         ),
         (
-            "(look-at [0 1 0] (translate [1 0 -2] (sphere :r 0.5)))",
-            "(translate [1 2 0] (sphere :r 0.5))",
+            "(look-at [0 1 0] (translate [1 0 -2] (sphere :radius 0.5)))",
+            "(translate [1 2 0] (sphere :radius 0.5))",
         ),
         // x goes along the path and y stays up.
         (
-            "(populate :count 3 (translate [0.5 1 0] (sphere :r 0.3)) (polyline [[-2 0 0] [0 0 0] [0 0 -2]]))",
-            "(union (translate [-1.5 1 0] (sphere :r 0.3)) (translate [0 1 -2.5] (sphere :r 0.3)) \
-             (translate [0.35355339 1 -0.35355339] (sphere :r 0.3)))",
+            "(populate :count 3 (translate [0.5 1 0] (sphere :radius 0.3)) (polyline [[-2 0 0] [0 0 0] [0 0 -2]]))",
+            "(union (translate [-1.5 1 0] (sphere :radius 0.3)) (translate [0 1 -2.5] (sphere :radius 0.3)) \
+             (translate [0.35355339 1 -0.35355339] (sphere :radius 0.3)))",
         ),
         (
-            "(populate :count 4 (translate [0.2 0.7 0] (sphere :r 0.3)) (polyline [[-3 0 0] [3 0 0]]))",
-            "(union (for [x [-3 -1 1 3]] (translate [(+ x 0.2) 0.7 0] (sphere :r 0.3))))",
+            "(populate :count 4 (translate [0.2 0.7 0] (sphere :radius 0.3)) (polyline [[-3 0 0] [3 0 0]]))",
+            "(union (for [x [-3 -1 1 3]] (translate [(+ x 0.2) 0.7 0] (sphere :radius 0.3))))",
         ),
         // In a profile, y points away from a curve that goes around clockwise.
         (
-            "(extrude 1 (populate :count 4 (translate [0 0.5] (circle :r 0.3)) \
-             (join (arc [0 2] [0 -2] :r 2) (arc [0 -2] [0 2] :r 2))))",
-            "(extrude 1 (ring 4 (translate [2.5 0] (circle :r 0.3))))",
+            "(extrude 1 (populate :count 4 (translate [0 0.5] (circle :radius 0.3)) \
+             (join (arc [0 2] [0 -2] :radius 2) (arc [0 -2] [0 2] :radius 2))))",
+            "(extrude 1 (ring 4 (translate [2.5 0] (circle :radius 0.3))))",
         ),
         // A straight sweep is an extrusion.
         (
@@ -858,8 +925,8 @@ fn new_shapes_measure_as_what_they_stand_for() {
              (translate [-0.5 0.5 0] (rotate [0 0 -0.4] (box :size [2 0.5 1]))))",
         ),
         (
-            "(mirror [1 1 0] (translate [2 0 0] (sphere :r 0.5)))",
-            "(union (translate [2 0 0] (sphere :r 0.5)) (translate [0 -2 0] (sphere :r 0.5)))",
+            "(mirror [1 1 0] (translate [2 0 0] (sphere :radius 0.5)))",
+            "(union (translate [2 0 0] (sphere :radius 0.5)) (translate [0 -2 0] (sphere :radius 0.5)))",
         ),
     ] {
         let (a, b) = (probe.measure(new), probe.measure(old));
@@ -869,7 +936,7 @@ fn new_shapes_measure_as_what_they_stand_for() {
     }
     // A capsule is as far as the line inside it.
     let (from, to) = ([-1.0, 0.5, 2.0], [1.5, -1.0, -0.5]);
-    let found = probe.measure("(capsule :r 0.4 :from [-1 0.5 2] :to [1.5 -1 -0.5])");
+    let found = probe.measure("(capsule :radius 0.4 :from [-1 0.5 2] :to [1.5 -1 -0.5])");
     for (d, p) in found.iter().zip(&probe.points) {
         let sum = |f: &dyn Fn(usize) -> f32| f(0) + f(1) + f(2);
         let along =
@@ -892,21 +959,21 @@ fn arcs_measure_as_circles_and_as_many_lines() {
             *p = p.map(|x| (x * 4.0).round() / 4.0);
         }
     }
-    let disc = "(circle :r 1.5)";
-    let half = "(union (stroke :width 0.5 (arc [-1.5 0] [1.5 0] :r 1.5)))";
+    let disc = "(circle :radius 1.5)";
+    let half = "(union (stroke :width 0.5 (arc [-1.5 0] [1.5 0] :radius 1.5)))";
     let pie =
-        "(fill (join (polyline [[0 0] [0 2]]) (arc [0 2] [2 0] :r 2) (polyline [[2 0] [0 0]])))";
+        "(fill (join (polyline [[0 0] [0 2]]) (arc [0 2] [2 0] :radius 2) (polyline [[2 0] [0 0]])))";
     for (arcs, same) in [
-        ("(fill (join (arc [-1.5 0] [1.5 0] :r 1.5) (arc [1.5 0] [-1.5 0] :r 1.5)))", disc),
-        ("(fill (join (arc [0 1.5] [0 -1.5] :r -1.5) (arc [0 -1.5] [0 1.5] :r -1.5)))", disc),
-        ("(fill (join (arc [0.9 1.2] [0.9 -1.2] :through [-1.5 0]) (arc [0.9 -1.2] [0.9 1.2] :r -1.5)))", disc),
+        ("(fill (join (arc [-1.5 0] [1.5 0] :radius 1.5) (arc [1.5 0] [-1.5 0] :radius 1.5)))", disc),
+        ("(fill (join (arc [0 1.5] [0 -1.5] :radius -1.5) (arc [0 -1.5] [0 1.5] :radius -1.5)))", disc),
+        ("(fill (join (arc [0.9 1.2] [0.9 -1.2] :through [-1.5 0]) (arc [0.9 -1.2] [0.9 1.2] :radius -1.5)))", disc),
         // A line of this width with round ends.
-        (half, "(fill (join (arc [-1.75 0] [1.75 0] :r 1.75) (arc [1.75 0] [1.25 0] :r 0.25) (arc [1.25 0] [-1.25 0] :r -1.25) (arc [-1.25 0] [-1.75 0] :r 0.25)))"),
-        (pie, "(polygon (points-of (join :tolerance 1e-5 (polyline [[0 0] [0 2]]) (arc [0 2] [2 0] :r 2))))"),
+        (half, "(fill (join (arc [-1.75 0] [1.75 0] :radius 1.75) (arc [1.75 0] [1.25 0] :radius 0.25) (arc [1.25 0] [-1.25 0] :radius -1.25) (arc [-1.25 0] [-1.75 0] :radius 0.25)))"),
+        (pie, "(polygon (points-of (join :tolerance 1e-5 (polyline [[0 0] [0 2]]) (arc [0 2] [2 0] :radius 2))))"),
         // Cut out of a square, around the other way, and flat.
         (
-            "(fill (join (polyline [[-1 -1] [1 -1]]) (arc [1 -1] [1 1] :r 1) (arc [-1 1] [-1 -1] :r -4)))",
-            "(polygon (points-of (join :tolerance 1e-5 (polyline [[-1 -1] [1 -1]]) (arc [1 -1] [1 1] :r 1) (arc [-1 1] [-1 -1] :r -4))))",
+            "(fill (join (polyline [[-1 -1] [1 -1]]) (arc [1 -1] [1 1] :radius 1) (arc [-1 1] [-1 -1] :radius -4)))",
+            "(polygon (points-of (join :tolerance 1e-5 (polyline [[-1 -1] [1 -1]]) (arc [1 -1] [1 1] :radius 1) (arc [-1 1] [-1 -1] :radius -4))))",
         ),
         (
             "(fill (join :tolerance 1e-4 (bezier [-2 0] [-2 3] [2 3] [2 0]) (bezier [2 0] [1 -3] [-1 2] [-2 0])))",
@@ -956,13 +1023,13 @@ fn a_sweep_meets_itself_in_mitres() {
 fn a_tapered_extrusion_is_safe_to_trace() {
     let mut probe = Probe::new(4.0);
     for (top, axis, cone) in [
-        ("0.4", "[0 1 0]", "(cone :r 1.5 :top 0.6 :h 2)"),
-        ("0", "[0 1 0]", "(cone :r 1.5 :top 0.0015 :h 2)"),
-        ("0.4", "[0 -1 0]", "(cone :r 0.6 :top 1.5 :h 2)"),
-        ("2", "[0 1 0]", "(cone :r 1.5 :top 3 :h 2)"),
+        ("0.4", "[0 1 0]", "(cone :radius 1.5 :top 0.6 :height 2)"),
+        ("0", "[0 1 0]", "(cone :radius 1.5 :top 0.0015 :height 2)"),
+        ("0.4", "[0 -1 0]", "(cone :radius 0.6 :top 1.5 :height 2)"),
+        ("2", "[0 1 0]", "(cone :radius 1.5 :top 3 :height 2)"),
     ] {
         let taper = probe.measure(&format!(
-            "(extrude 2 :axis {axis} :taper {top} (circle :r 1.5))"
+            "(extrude 2 :axis {axis} :taper {top} (circle :radius 1.5))"
         ));
         let cone = probe.measure(cone);
         for ((a, b), p) in taper.iter().zip(&cone).zip(&probe.points) {
@@ -975,10 +1042,10 @@ fn a_tapered_extrusion_is_safe_to_trace() {
     }
     // Away from the middle, and cut: no two samples differ by more than they
     // are apart.
-    let body = "(extrude 3 :taper 0.2 (union :smooth 0.3 (translate [1.5 0.5] (circle :r 0.6)) \
-        (difference (rectangle :size 2) (translate [0.5 1.8] (circle :r 1.2)) (offset 0.1 (rectangle :size 0.5)))))";
-    let cut = "(extrude 3 :taper 0.2 (difference :smooth 0.5 (rectangle :size 2) (translate [0.5 1.2] (circle :r 1))))";
-    let both = "(extrude 3 :taper 0.2 (intersection :smooth 0.5 (rectangle :size 2) (translate [0.5 0.5] (circle :r 1))))";
+    let body = "(extrude 3 :taper 0.2 (union :smooth 0.3 (translate [1.5 0.5] (circle :radius 0.6)) \
+        (difference (rectangle :size 2) (translate [0.5 1.8] (circle :radius 1.2)) (offset 0.1 (rectangle :size 0.5)))))";
+    let cut = "(extrude 3 :taper 0.2 (difference :smooth 0.5 (rectangle :size 2) (translate [0.5 1.2] (circle :radius 1))))";
+    let both = "(extrude 3 :taper 0.2 (intersection :smooth 0.5 (rectangle :size 2) (translate [0.5 0.5] (circle :radius 1))))";
     for body in [body, cut, both] {
         let here = probe.measure(body);
         for step in [[0.02, 0.0, 0.0], [0.0, 0.0, 0.02], [0.01, 0.01, -0.014142]] {
@@ -1004,9 +1071,9 @@ fn a_tapered_sweep_is_whole_and_safe_to_trace() {
     for (taper, top) in [("0.4", "0.6"), ("0", "0.0015"), ("2", "3")] {
         let straight = "[[0 -1 0] [0 -0.3 0] [0 0.2 0] [0 1 0]]";
         let sweep = probe.measure(&format!(
-            "(sweep :taper {taper} (polyline {straight}) (circle :r 1.5))"
+            "(sweep :taper {taper} (polyline {straight}) (circle :radius 1.5))"
         ));
-        let cone = probe.measure(&format!("(cone :r 1.5 :top {top} :h 2)"));
+        let cone = probe.measure(&format!("(cone :radius 1.5 :top {top} :height 2)"));
         for ((a, b), p) in sweep.iter().zip(&cone).zip(&probe.points) {
             let same = (*a < 0.0) == (*b < 0.0) || b.abs() < 1e-3;
             assert!(same, "at {p:?}: {a}, not {b}");
@@ -1032,7 +1099,7 @@ fn a_tapered_sweep_is_whole_and_safe_to_trace() {
         .map(|(p, _)| format!("[{} {} {}]", p[0], p[1], p[2]))
         .collect();
     let body = format!(
-        "(sweep :taper 0.1 (polyline [{}]) (circle :r 0.6))",
+        "(sweep :taper 0.1 (polyline [{}]) (circle :radius 0.6))",
         list.join(" ")
     );
     let spread = probe.points.clone();
@@ -1065,11 +1132,11 @@ fn a_tapered_sweep_is_whole_and_safe_to_trace() {
     // Around sharp corners no two samples differ by more than they are apart.
     for body in [
         "(sweep :taper 0.2 (polyline [[-2 0 -1] [1.5 0 -1] [1.5 0 2]]) (rectangle :size [0.8 0.5]))",
-        "(sweep :taper 3 (polyline [[-2 0 -1] [1.5 0 -1] [1.5 1 2]]) (circle :r 0.3))",
-        "(wire :r [[0 0.15] [0.3 0.6] [0.7 0.18] [1 0.45]] (polyline [[-2 0 -1] [1.5 0 -1] [1.5 1 2]]))",
-        "(wire :r [[0 0.2] [0.3 0.6] [0.6 0.3] [1 0.5]] (path [[-2 0 -1] [0 1 0] [1.5 0 -1] [1 1 2]]))",
-        "(wire :r [[0 0.1] [0.5 0.65] [1 0.1]] (arc [-1 0 0] [1 0 0] :through [0 1 0]))",
-        "(wire :r 0.4 (bezier [-2 0 0] [0 3 0] [2 0 2] [0 0 -1]))",
+        "(sweep :taper 3 (polyline [[-2 0 -1] [1.5 0 -1] [1.5 1 2]]) (circle :radius 0.3))",
+        "(wire :radius [[0 0.15] [0.3 0.6] [0.7 0.18] [1 0.45]] (polyline [[-2 0 -1] [1.5 0 -1] [1.5 1 2]]))",
+        "(wire :radius [[0 0.2] [0.3 0.6] [0.6 0.3] [1 0.5]] (path [[-2 0 -1] [0 1 0] [1.5 0 -1] [1 1 2]]))",
+        "(wire :radius [[0 0.1] [0.5 0.65] [1 0.1]] (arc [-1 0 0] [1 0 0] :through [0 1 0]))",
+        "(wire :radius 0.4 (bezier [-2 0 0] [0 3 0] [2 0 2] [0 0 -1]))",
     ] {
         let here = probe.measure(body);
         for step in [[0.01, 0.0, 0.0], [0.0, 0.0, 0.01], [0.005, 0.005, -0.00707]] {
@@ -1103,8 +1170,8 @@ fn skipping_changes_nothing() {
                 in (- (* 10 (randf [i 3])) 5)]
             (translate [at up in] (rotate [i (* 2 i) 0]
               (if (= (mod i 3) 0)
-                (paint red (union (box :size [2 0.3 0.3]) (sphere :r 0.3) (cylinder :r 0.1 :h 1)))
-                (scale 0.7 (union (torus) (paint blue (capsule :r 0.1)) (ring 5 (translate [0.8 0 0] (cone :r 0.1 :h 0.5))))))))))
+                (paint red (union (box :size [2 0.3 0.3]) (sphere :radius 0.3) (cylinder :radius 0.1 :height 1)))
+                (scale 0.7 (union (torus) (paint blue (capsule :radius 0.1)) (ring 5 (translate [0.8 0 0] (cone :radius 0.1 :height 0.5))))))))))
         (defn myshape []
           (union
             (paint blue (union (for [i (range 40)] (thing i))))
@@ -1118,7 +1185,7 @@ fn skipping_changes_nothing() {
             (intersection :smooth 0.4 (translate [-3 3 0] (box :size 3)) (union (for [i (range 170 190)] (thing i))))
             (union :smooth 0.8 (for [i (range 12)] (translate [(* 0.1 i) -5 0] (box :size [1 0.2 1]))))
             (mirror [1 0 0] (translate [6 0 0] (scale 0.4 (union (for [i (range 110 120)] (thing i))))))
-            (array 3 [0 2 0] (translate [0 -4 0] (sphere :r 0.5)))))";
+            (array 3 [0 2 0] (translate [0 -4 0] (sphere :radius 0.5)))))";
     // A region has boxes to skip as well.
     let region =
         "(union (for [i (range 12)] (translate [(- i 6) 0 0] (rotate [i 0 0] (box :size 0.8)))))";
@@ -1242,7 +1309,7 @@ fn paint_gives_material_slots_their_weights() {
         ),
         // A painted cutter colours the cut it leaves.
         (
-            format!("(difference (box :size 2) (paint {red} (sphere :r 0.5)))"),
+            format!("(difference (box :size 2) (paint {red} (sphere :radius 0.5)))"),
             [0.0, 0.0, -0.5],
             [0.0, 1.0, 0.0, 0.0],
         ),
@@ -1254,7 +1321,7 @@ fn paint_gives_material_slots_their_weights() {
         ),
         // So do those of a smooth cut, where the cutter meets the surface.
         (
-            format!("(difference :smooth 0.5 (paint (material) (box :size 2)) (paint {red} (translate [1.5 0 0] (sphere :r 0.5))))"),
+            format!("(difference :smooth 0.5 (paint (material) (box :size 2)) (paint {red} (translate [1.5 0 0] (sphere :radius 0.5))))"),
             [1.0, 0.0, 0.0],
             [0.5, 0.5, 0.0, 0.0],
         ),
@@ -1476,7 +1543,7 @@ fn a_displaced_distance_is_safe_and_ends_on_the_surface() {
     // distances of a blend come about in another way.
     let ground = "(displace \"map.png\" :height 3 :scale 10 \
                   (translate [0 -2 0] (box :size [60 4 60])))";
-    let blend = format!("(union :smooth 0.1 {ground} (translate [0 -2 0] (sphere :r 0.5)))");
+    let blend = format!("(union :smooth 0.1 {ground} (translate [0 -2 0] (sphere :radius 0.5)))");
     let programs = [ground, &blend].map(|body| {
         let source = format!("(defn myshape [] {body})");
         crate::slime::encode_with(&source, "myshape", &[], &folder)
@@ -1578,4 +1645,119 @@ fn a_new_model_fits_the_view() {
         }
         assert!((most - 0.85).abs() < 0.01, "{most}");
     }
+}
+
+/// The render mode goes as far as the coarse grids say, so a surface may never be nearer.
+#[test]
+#[ignore = "requires a GPU"]
+fn a_coarse_grid_never_says_too_much() {
+    let probe = Probe::new(1.0);
+    let (device, queue) = (&probe.device, &probe.queue);
+    let source = "(def pane (material :transmission 1)) (def jelly (material :transmission 1 :ior 1.33)) (def smoke (volume :density 3))
+        (defn f [] (union
+          (translate [2 0 0] (rotate [0.4 0.3 0] (box :size [1 0.02 1])))
+          (union :smooth 0.3 (sphere :radius 0.5) (translate [0.6 0.3 0] (box :size 0.4)))
+          (difference (translate [-2 0 0] (sphere)) (translate [-2 0.5 0] (box :size 0.9)))
+          (array 5 [0.3 0 0] (translate [-0.6 -1.5 0] (cylinder :radius 0.05 :height 0.4)))
+          (ring 7 (translate [0 0 2.5] (torus :radius 0.2 :tube 0.03)))
+          (paint pane (translate [0 1.5 0] (rotate [0.7 0 0.5] (box :size [2 0.1 2]))))
+          (paint jelly (translate [0.5 -2 0.5] (sphere :radius 0.6)))
+          (paint smoke (translate [0 0 -2] (sphere :radius 0.7)))))";
+    let folder = std::path::Path::new("");
+    let mut program = crate::slime::encode_with(source, "f", &[], folder).unwrap();
+    program.light().unwrap();
+    let (glass, volumes) = (program.glass.clone().unwrap(), program.volumes.clone().unwrap());
+    let code = Records::parted(device, &program, &glass);
+    let extras = Extras::of(&program);
+    let fill = || coarse::pipeline(device, extras);
+    let grids = coarse::Coarse::new(device, queue, fill, &program, &code, None);
+    // For each grid the exact distance beside what the grid says, at places all over it.
+    let compare = r#"
+        @group(0) @binding(9) var<uniform> parts: array<vec4u, 4>;
+        @group(0) @binding(10) var<storage, read_write> found: array<vec4f>;
+        @compute @workgroup_size(64)
+        fn compare(@builtin(global_invocation_id) id: vec3u) {
+            for (var which = 0u; which < 3u; which++) {
+                let grid = coarse[which];
+                let part = fract(f32(id.x) * vec3f(0.8191725, 0.6710436, 0.5497005));
+                let p = grid.low.xyz + part * grid.counts.xyz * grid.low.w;
+                records = parts[which].xy;
+                var exact = distance_at(p);
+                // There are two kinds of glass.
+                if which == 1u { records = parts[3].xy; exact = min(exact, distance_at(p)); }
+                found[3u * id.x + which] = vec4f(exact, about(p, which), grid.low.w);
+            }
+        }
+    "#;
+    let shader = format!("{}\n{}\n{compare}", shader(extras), coarse::COARSE);
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: None,
+        source: wgpu::ShaderSource::Wgsl(shader.into()),
+    });
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        module: &module,
+        entry_point: Some("compare"),
+        label: None,
+        layout: None,
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let (first, solids) = (glass.first as u32, glass.ops.len() as u32);
+    let last = solids + volumes.ops.len() as u32;
+    let [one, other] = [0, 1].map(|i| glass.pieces[i].0.clone()).map(|r| [r.start as u32, r.end as u32, 0, 0]);
+    let parts = [[0, first, 0, 0], one, [solids, last, 0, 0], other];
+    let parts = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: None,
+        contents: bytemuck::cast_slice(&parts),
+        usage: wgpu::BufferUsages::UNIFORM,
+    });
+    const PLACES: u32 = 1 << 16;
+    let size = PLACES as u64 * 48;
+    let buffer = |usage| {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size,
+            usage,
+            mapped_at_creation: false,
+        })
+    };
+    let found = buffer(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
+    let read = buffer(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ);
+    let entries = [(0, &code.code), (9, &parts), (10, &found)].map(|(binding, buffer)| {
+        wgpu::BindGroupEntry {
+            binding,
+            resource: buffer.as_entire_binding(),
+        }
+    });
+    let bind = |group, entries: &[wgpu::BindGroupEntry]| {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.get_bind_group_layout(group),
+            entries,
+        })
+    };
+    // This shader does not look at how dense the volumes are.
+    let mut near = grids.entries();
+    near.retain(|entry| entry.binding != 10);
+    let groups = [bind(0, &entries), bind(1, &near)];
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &groups[0], &[]);
+        pass.set_bind_group(1, &groups[1], &[]);
+        pass.dispatch_workgroups(PLACES / 64, 1, 1);
+    }
+    encoder.copy_buffer_to_buffer(&found, 0, &read, 0, size);
+    queue.submit([encoder.finish()]);
+    read.slice(..).map_async(wgpu::MapMode::Read, |result| result.unwrap());
+    device.poll(wgpu::Maintain::Wait);
+    let view = read.slice(..).get_mapped_range();
+    let mut far = [0; 3];
+    for (i, [exact, least, most, cell]) in bytemuck::cast_slice::<u8, [f32; 4]>(&view).iter().enumerate() {
+        assert!(least <= exact && exact <= most, "grid {}: {least} {exact} {most}", i % 3);
+        assert!(most - least < 2.0 * cell, "grid {} is there: {least} {most}", i % 3);
+        far[i % 3] += (*least > *cell) as u32;
+    }
+    assert!(far.iter().all(|far| *far > PLACES / 20), "it helps: {far:?}");
 }

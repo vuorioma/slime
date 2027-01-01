@@ -6,7 +6,7 @@
 (def felt (material :color [0.75 0.9 0.12] :roughness 0.95))
 (def white (material :color [0.95 0.95 0.92] :roughness 0.9))
 
-(defn oval [] (elongate [0 0.3] (circle :r 0.62)))
+(defn oval [] (elongate [0 0.3] (circle :radius 0.62)))
 
 (defn bars [n step wide]
   (translate (* step (/ (- n 1) -2)) (array :count n :axis step (rectangle :size wide))))
@@ -30,18 +30,18 @@
     (paint grip
       (union
         (extrude :from [0 -0.55 0] :to [0 -1.45 0] (offset 0.02 (ring 4 (rectangle :size [0.13 0.1]))))
-        (translate [0 -1.46 0] (cylinder :r 0.095 :h 0.05))))))
+        (translate [0 -1.46 0] (cylinder :radius 0.095 :height 0.05))))))
 
 (defn ball []
   (union
-    (paint felt (sphere :r 0.2))
+    (paint felt (sphere :radius 0.2))
     ; the seam waves around the ball
     (paint white
       (sweep
         (polyline (for [i (range 49)]
           (let [a (* i (/ tau 48)) y (* 0.5 (sin (* 2 a)))]
             (* 0.2 (normalize [(* (sqrt (- 1 (* y y))) (cos a)) y (* (sqrt (- 1 (* y y))) (sin a))])))))
-        (circle :r 0.01)))))
+        (circle :radius 0.01)))))
 
 (defn tennis [[strings :default 16]]
   (union

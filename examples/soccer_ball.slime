@@ -13,7 +13,7 @@
 
 ; Along the ball from one corner to the next.
 (defn seam [a b]
-  (sweep (arc a b :through (normalize (+ a b))) (circle :r 0.018)))
+  (sweep (arc a b :through (normalize (+ a b))) (circle :radius 0.018)))
 
 (defn cap []
   (let [high 0.447214]
@@ -30,9 +30,9 @@
   (rotate [0.4 0.3 0.2]
     (scale size
       (union
-        (paint white (sphere :r 1))
+        (paint white (sphere :radius 1))
         (paint black
           (intersection
-            (sphere :r 1.004)
+            (sphere :radius 1.004)
             ; the lower half is the upper one turned over
             (union (cap) (rotate [pi 0 0] (cap)))))))))

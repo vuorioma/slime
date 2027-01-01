@@ -17,13 +17,13 @@
     (paint gold
       (union
         (sweep (polyline (for [i (range 25)] (+ (high (/ i 23)) [0 0.09 0]))) (offset 0.03 (rectangle :size [0.08 0.12])))
-        (cylinder :r 0.07 :from [-1 -1.55 0] :to [-0.92 1.55 0])
-        (for [y [-1.45 1.4]] (translate [(+ -0.96 (* 0.025 y)) y 0] (cylinder :r 0.12 :h 0.12)))
-        (translate [-0.92 1.68 0] (sphere :r 0.14))))
+        (cylinder :radius 0.07 :from [-1 -1.55 0] :to [-0.92 1.55 0])
+        (for [y [-1.45 1.4]] (translate [(+ -0.96 (* 0.025 y)) y 0] (cylinder :radius 0.12 :height 0.12)))
+        (translate [-0.92 1.68 0] (sphere :radius 0.14))))
     ; every C string is red, so that the player finds it
     (for [i (range strings)]
       (let [t (/ (+ i 0.7) strings)]
         (paint (if (= (mod i 7) 0) red gold)
           (union
-            (cylinder :r (- 0.009 (* 0.005 t)) :from (low t) :to (high t))
-            (translate (+ (high t) [0 0.05 -0.07]) (sphere :r 0.02))))))))
+            (cylinder :radius (- 0.009 (* 0.005 t)) :from (low t) :to (high t))
+            (translate (+ (high t) [0 0.05 -0.07]) (sphere :radius 0.02))))))))

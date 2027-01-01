@@ -23,9 +23,9 @@
 (defn ball []
   (paint purple
     (difference
-      (sphere :r 0.55)
+      (sphere :radius 0.55)
       (for [[x z] [[-0.1 0.08] [0.1 0.08] [0 -0.18]]]
-        (cylinder :r 0.06 :from [x 0.25 z] :to [(* 1.6 x) 1 (* 1.6 z)])))))
+        (cylinder :radius 0.06 :from [x 0.25 z] :to [(* 1.6 x) 1 (* 1.6 z)])))))
 
 (defn bowling [[rows :default 4]]
   (translate [0 -0.8 0.6]

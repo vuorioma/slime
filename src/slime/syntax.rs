@@ -70,6 +70,16 @@ impl Form {
             Expr::Call(items) | Expr::Vector(items) => items.iter().for_each(|x| x.words(found)),
         }
     }
+    /// The form at this address, if it is this one or in it.
+    pub fn at(&self, address: usize) -> Option<&Form> {
+        if std::ptr::from_ref(self) as usize == address {
+            return Some(self);
+        }
+        match &self.expr {
+            Expr::Call(items) | Expr::Vector(items) => items.iter().find_map(|x| x.at(address)),
+            _ => None,
+        }
+    }
     /// What a definition is called, and what it is the name of: the value of
     /// a def or the body of a defn.
     pub fn definition(&self) -> Option<(&str, &Form)> {

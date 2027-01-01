@@ -33,14 +33,14 @@
       (translate [0 (/ h 2)] (rectangle :size [w h]))
       (translate [0 h]
         (intersection
-          (translate [(/ w -2) 0] (circle :r w))
-          (translate [(/ w 2) 0] (circle :r w))
+          (translate [(/ w -2) 0] (circle :radius w))
+          (translate [(/ w 2) 0] (circle :radius w))
           (translate [0 (/ (- w c) 2)] (rectangle :size [w (+ w c)])))))))
 ; Arch moulding, solid: opening w by h, band t wide, d deep, centred on z = 0. Unpainted.
 (defn k-frame [w h t d]
   (extrude d (difference (k-arch (+ w t t) h) (translate [0 -0.05] (k-arch w (+ h 0.05))))))
 (defn k-quatrefoil [r]
-  (union (circle :r (* 0.42 r)) (ring 4 (translate [(* 0.5 r) 0] (circle :r (* 0.45 r))))))
+  (union (circle :radius (* 0.42 r)) (ring 4 (translate [(* 0.5 r) 0] (circle :radius (* 0.45 r))))))
 ; Two-light tracery window with a quatrefoil, glass and moulding. Front face about z = -0.25.
 (defn k-window [w h glass]
   (union
@@ -58,17 +58,17 @@
 ; Rose window of radius r, n petals, centred on the origin, facing -z.
 (defn k-rose [r n]
   (union
-    (paint m-glass-blue (translate [0 0 0.32] (extrude 0.5 (circle :r r))))
-    (paint m-glass-red (translate [0 0 0.28] (extrude 0.5 (circle :r (* 0.64 r)))))
-    (paint m-glass-gold (translate [0 0 0.24] (extrude 0.5 (circle :r (* 0.24 r)))))
+    (paint m-glass-blue (translate [0 0 0.32] (extrude 0.5 (circle :radius r))))
+    (paint m-glass-red (translate [0 0 0.28] (extrude 0.5 (circle :radius (* 0.64 r)))))
+    (paint m-glass-gold (translate [0 0 0.24] (extrude 0.5 (circle :radius (* 0.24 r)))))
     (paint m-trim (extrude 0.3
-      (difference (circle :r r)
-        (ring n (translate [(* 0.83 r) 0] (circle :r (min (* 0.13 r) (* 0.83 r (/ 2.7 n))))))
+      (difference (circle :radius r)
+        (ring n (translate [(* 0.83 r) 0] (circle :radius (min (* 0.13 r) (* 0.83 r (/ 2.7 n))))))
         (ring n (rotate (/ pi -2) (translate [0 (* 0.3 r)] (k-arch (* r (/ 1.45 n)) (* 0.24 r)))))
-        (ring 8 (translate [(* 0.13 r) 0] (circle :r (* 0.045 r))))
-        (circle :r (* 0.07 r)))))
-    (paint m-trim (rotate [(/ pi 2) 0 0] (torus :r (* 1.03 r) :tube (* 0.05 r))))
-    (paint m-trim (rotate [(/ pi 2) 0 0] (translate [0 -0.12 0] (torus :r (* 0.25 r) :tube (* 0.025 r)))))))
+        (ring 8 (translate [(* 0.13 r) 0] (circle :radius (* 0.045 r))))
+        (circle :radius (* 0.07 r)))))
+    (paint m-trim (rotate [(/ pi 2) 0 0] (torus :radius (* 1.03 r) :tube (* 0.05 r))))
+    (paint m-trim (rotate [(/ pi 2) 0 0] (translate [0 -0.12 0] (torus :radius (* 0.25 r) :tube (* 0.025 r)))))))
 ; Crockets: n leaf knobs of size s up each of e edges of a pyramid; rc = corner radius at the base.
 (defn k-crockets [e turn rc h n s]
   (rotate [0 turn 0] (ring e
@@ -77,9 +77,9 @@
         (rotate [0 0 0.5] (box :size [(* 1.6 s) (* 0.8 s) (* 0.7 s)])))))))
 ; Fleuron finial, about 3 s tall. Unpainted.
 (defn k-finial [s]
-  (union (cylinder :r (* 0.2 s) :from [0 (* -0.5 s) 0] :to [0 (* 2.4 s) 0])
-    (translate [0 (* 0.9 s) 0] (ring 4 (translate [(* 0.5 s) 0 0] (sphere :r (* 0.36 s)))))
-    (translate [0 (* 2.5 s) 0] (sphere :r (* 0.4 s)))))
+  (union (cylinder :radius (* 0.2 s) :from [0 (* -0.5 s) 0] :to [0 (* 2.4 s) 0])
+    (translate [0 (* 0.9 s) 0] (ring 4 (translate [(* 0.5 s) 0 0] (sphere :radius (* 0.36 s)))))
+    (translate [0 (* 2.5 s) 0] (sphere :radius (* 0.4 s)))))
 ; Gable PROFILE, base w, height h.
 (defn k-gable [w h] (polygon [[(/ w -2) 0] [(/ w 2) 0] [0 h]]))
 ; Pierced parapet along x, centred: about len long, 1.1 high, with n arches. Painted.
@@ -131,27 +131,27 @@
 (defn figures-core []
   (union
     (translate [0 0.025 0] (box :size [0.28 0.05 0.25]))
-    (translate [0 0.33 0.01] (cone :r 0.108 :top 0.056 :h 0.62))
-    (cone :r 0.026 :top 0.012 :from [0 0.04 -0.092] :to [0 0.58 -0.05])
-    (union :smooth 0.04 (translate [0 0.66 0] (cylinder :r 0.052 :h 0.2)) (capsule :r 0.042 :from [-0.06 0.75 0] :to [0.06 0.75 0]))
-    (translate [0 0.892 -0.012] (sphere :r 0.047))
-    (cone :r 0.013 :top 0.005 :from [0 0.876 -0.06] :to [0 0.912 -0.052])
-    (translate [0 0.908 0.01] (sphere :r 0.056))))
+    (translate [0 0.33 0.01] (cone :radius 0.108 :top 0.056 :height 0.62))
+    (cone :radius 0.026 :top 0.012 :from [0 0.04 -0.092] :to [0 0.58 -0.05])
+    (union :smooth 0.04 (translate [0 0.66 0] (cylinder :radius 0.052 :height 0.2)) (capsule :radius 0.042 :from [-0.06 0.75 0] :to [0.06 0.75 0]))
+    (translate [0 0.892 -0.012] (sphere :radius 0.047))
+    (cone :radius 0.013 :top 0.005 :from [0 0.876 -0.06] :to [0 0.912 -0.052])
+    (translate [0 0.908 0.01] (sphere :radius 0.056))))
 ; The +x half of the drapery, to be mirrored: two folds, the mantle's edge and a lock of hair.
 (defn figures-folds []
   (union
-    (cone :r 0.024 :top 0.011 :from [0.047 0.04 -0.086] :to [0.034 0.58 -0.046])
-    (cone :r 0.024 :top 0.012 :from [0.086 0.04 -0.056] :to [0.04 0.58 -0.03])
-    (cone :r 0.032 :top 0.02 :from [0.115 0.05 -0.01] :to [0.082 0.75 -0.018])
-    (cone :r 0.024 :top 0.018 :from [0.05 0.785 0] :to [0.05 0.92 0])))
+    (cone :radius 0.024 :top 0.011 :from [0.047 0.04 -0.086] :to [0.034 0.58 -0.046])
+    (cone :radius 0.024 :top 0.012 :from [0.086 0.04 -0.056] :to [0.04 0.58 -0.03])
+    (cone :radius 0.032 :top 0.02 :from [0.115 0.05 -0.01] :to [0.082 0.75 -0.018])
+    (cone :radius 0.024 :top 0.018 :from [0.05 0.785 0] :to [0.05 0.92 0])))
 ; An arm in a wide hanging sleeve on side s (1 or -1), with its hand at p.
 (defn figures-arm [s p]
-  (union (capsule :r 0.035 :from [(* s 0.092) 0.745 0] :to [(* s 0.12) 0.61 -0.02])
-    (cone :r 0.036 :top 0.021 :from [(* s 0.122) 0.6 -0.02] :to p)
-    (cone :r 0.034 :top 0.01 :from [(* s 0.114) 0.6 -0.045] :to [(* s 0.1) 0.44 -0.065])))
-(defn figures-beard [] (cone :r 0.036 :top 0.008 :from [0 0.866 -0.03] :to [0 0.785 -0.06]))
+  (union (capsule :radius 0.035 :from [(* s 0.092) 0.745 0] :to [(* s 0.12) 0.61 -0.02])
+    (cone :radius 0.036 :top 0.021 :from [(* s 0.122) 0.6 -0.02] :to p)
+    (cone :radius 0.034 :top 0.01 :from [(* s 0.114) 0.6 -0.045] :to [(* s 0.1) 0.44 -0.065])))
+(defn figures-beard [] (cone :radius 0.036 :top 0.008 :from [0 0.866 -0.03] :to [0 0.785 -0.06]))
 ; A swag of the mantle, falling across from the +x hip.
-(defn figures-swag [y] (capsule :r 0.014 :from [0.09 (+ y 0.1) -0.045] :to [0.026 y -0.083]))
+(defn figures-swag [y] (capsule :radius 0.014 :from [0.09 (+ y 0.1) -0.045] :to [0.026 y -0.083]))
 ; Apostle or saint, bearded, holding a book in both hands.
 (defn figures-saint [h]
   (paint m-trim (scale h (union
@@ -164,48 +164,48 @@
     (figures-core) (figures-beard)
     (mirror [1 0 0] (union (figures-folds) (figures-swag 0.4) (figures-swag 0.33)))
     (figures-arm 1 [0.1 0.63 -0.11]) (figures-arm -1 [-0.03 0.61 -0.105])
-    (translate [0 0.945 0] (cylinder :r 0.058 :h 0.03))
-    (for [a [-1.2 0 1.2]] (rotate [0 a 0] (cone :r 0.02 :from [0 0.955 -0.048] :to [0 1.005 -0.056])))
-    (cylinder :r 0.0105 :from [0.09 0.46 -0.112] :to [0.115 0.87 -0.108])
-    (translate [0.115 0.885 -0.108] (sphere :r 0.024))
-    (translate [-0.03 0.65 -0.112] (sphere :r 0.029))))))
+    (translate [0 0.945 0] (cylinder :radius 0.058 :height 0.03))
+    (for [a [-1.2 0 1.2]] (rotate [0 a 0] (cone :radius 0.02 :from [0 0.955 -0.048] :to [0 1.005 -0.056])))
+    (cylinder :radius 0.0105 :from [0.09 0.46 -0.112] :to [0.115 0.87 -0.108])
+    (translate [0.115 0.885 -0.108] (sphere :radius 0.024))
+    (translate [-0.03 0.65 -0.112] (sphere :radius 0.029))))))
 ; Bishop with mitre, stole and crozier, one hand raised in blessing.
 (defn figures-bishop [h]
   (paint m-trim (scale (* 0.93 h) (union
     (figures-core)
-    (capsule :r 0.032 :from [0 0.775 0] :to [0 0.862 -0.02])
+    (capsule :radius 0.032 :from [0 0.775 0] :to [0 0.862 -0.02])
     (mirror [1 0 0] (union (figures-folds) (figures-swag 0.4)))
     (extrude 0.09 (polygon [[-0.054 0.92] [0.054 0.92] [0.062 0.98] [0 1.072] [-0.062 0.98]]))
-    (translate [0 0.935 0] (cylinder :r 0.062 :h 0.024))
+    (translate [0 0.935 0] (cylinder :radius 0.062 :height 0.024))
     (figures-arm 1 [0.115 0.63 -0.1]) (figures-arm -1 [-0.05 0.67 -0.105])
-    (capsule :r 0.017 :from [-0.05 0.66 -0.105] :to [-0.055 0.76 -0.115])
-    (translate [0.125 0.5 -0.1] (cylinder :r 0.0115 :h 0.9))
-    (translate [0.125 0.99 -0.1] (rotate [(/ pi 2) 0 0] (torus :r 0.036 :tube 0.011)))
-    (translate [0.125 0.985 -0.1] (sphere :r 0.014))))))
+    (capsule :radius 0.017 :from [-0.05 0.66 -0.105] :to [-0.055 0.76 -0.115])
+    (translate [0.125 0.5 -0.1] (cylinder :radius 0.0115 :height 0.9))
+    (translate [0.125 0.99 -0.1] (rotate [(/ pi 2) 0 0] (torus :radius 0.036 :tube 0.011)))
+    (translate [0.125 0.985 -0.1] (sphere :radius 0.014))))))
 ; Angel, wings half spread, hands joined in prayer, with a halo.
 (defn figures-angel [h]
   (paint m-trim (scale h (union
     (figures-core)
-    (capsule :r 0.032 :from [0 0.775 0] :to [0 0.862 -0.02])
-    (translate [0 0.912 0.02] (rotate [(/ pi 2) 0 0] (torus :r 0.078 :tube 0.008)))
+    (capsule :radius 0.032 :from [0 0.775 0] :to [0 0.862 -0.02])
+    (translate [0 0.912 0.02] (rotate [(/ pi 2) 0 0] (torus :radius 0.078 :tube 0.008)))
     (mirror [1 0 0] (union (figures-folds) (figures-arm 1 [0.038 0.665 -0.1])
-      (capsule :r 0.0155 :from [0.019 0.665 -0.11] :to [0.019 0.75 -0.11])
+      (capsule :radius 0.0155 :from [0.019 0.665 -0.11] :to [0.019 0.75 -0.11])
       (translate [0 0 0.075] (union
         (extrude 0.022 (polygon [[0.02 0.7] [0.17 0.93] [0.24 0.95] [0.29 0.86] [0.295 0.68] [0.25 0.25] [0.22 0.36] [0.195 0.27] [0.165 0.4] [0.14 0.32] [0.06 0.52]]))
         (extrude 0.05 (polygon [[0.03 0.72] [0.17 0.93] [0.24 0.95] [0.28 0.86] [0.28 0.7] [0.24 0.6] [0.205 0.66] [0.165 0.57] [0.08 0.6]]))
-        (capsule :r 0.02 :from [0.04 0.73 -0.02] :to [0.19 0.925 -0.02])))))))))
+        (capsule :radius 0.02 :from [0.04 0.73 -0.02] :to [0.19 0.925 -0.02])))))))))
 ; Gargoyle: a winged beast leaning out along +x from a wall at x = 0, about 1.8 long. Painted.
 (defn figures-gargoyle []
   (paint m-stone-dark (union
     (union :smooth 0.12
-      (cone :r 0.27 :top 0.17 :from [-0.3 0 0] :to [0.8 0.14 0])
-      (capsule :r 0.13 :from [0.8 0.14 0] :to [1.36 0.42 0]))
-    (cone :r 0.14 :top 0.07 :from [1.38 0.46 0] :to [1.8 0.42 0])
-    (cone :r 0.08 :top 0.04 :from [1.33 0.32 0] :to [1.7 0.2 0])
+      (cone :radius 0.27 :top 0.17 :from [-0.3 0 0] :to [0.8 0.14 0])
+      (capsule :radius 0.13 :from [0.8 0.14 0] :to [1.36 0.42 0]))
+    (cone :radius 0.14 :top 0.07 :from [1.38 0.46 0] :to [1.8 0.42 0])
+    (cone :radius 0.08 :top 0.04 :from [1.33 0.32 0] :to [1.7 0.2 0])
     (mirror [0 0 1] (union
-      (cone :r 0.06 :from [1.36 0.52 0.09] :to [1.1 0.84 0.2])
-      (translate [1.49 0.53 0.09] (sphere :r 0.05))
-      (cone :r 0.12 :top 0.05 :from [0.55 0 0.18] :to [0.98 -0.3 0.24])
+      (cone :radius 0.06 :from [1.36 0.52 0.09] :to [1.1 0.84 0.2])
+      (translate [1.49 0.53 0.09] (sphere :radius 0.05))
+      (cone :radius 0.12 :top 0.05 :from [0.55 0 0.18] :to [0.98 -0.3 0.24])
       (translate [0.3 0.25 0.22] (rotate [0.5 0 0] (extrude 0.06 (polygon [[-0.35 -0.15] [0.5 -0.1] [0.28 0.2] [0.2 0.62] [0 0.36] [-0.22 0.66] [-0.3 0.3]])))))))))
 ; All of them side by side, to look at with --shape figures-sampler.
 (defn figures-sampler []
@@ -218,10 +218,10 @@
 (defn piers-panels [y h]
   (paint m-trim (union
     (mirror [1 0 0] (union
-      (mirror [0 0 1] (cylinder :r 0.1 :from [1.48 y -0.96] :to [1.48 (+ y h 0.5) -0.96]))
+      (mirror [0 0 1] (cylinder :radius 0.1 :from [1.48 y -0.96] :to [1.48 (+ y h 0.5) -0.96]))
       (translate [1.48 (+ y h 0.55) 0] (box :size [0.26 0.2 2.18]))
       (translate [1.48 (+ y 0.1) 0] (box :size [0.26 0.3 2.18]))))
-    (mirror [0 0 1] (cylinder :r 0.1 :from [0 y -0.96] :to [0 (+ y h 0.5) -0.96]))
+    (mirror [0 0 1] (cylinder :radius 0.1 :from [0 y -0.96] :to [0 (+ y h 0.5) -0.96]))
     (translate [0 (+ y h 0.55) 0] (box :size [0.26 0.2 2.18])))))
 ; Pier: a dark core inside a skin with pointed openings, plinth, string courses, a set-off with a gablet on the outer face.
 (defn piers-pier []
@@ -239,22 +239,22 @@
     (paint m-stone (extrude 1.4 (polygon [[19.9 0] [20.3 0] [20.3 10.6] [19.9 11.8]])))
     (paint m-trim (translate [20.2 9.6 0] (extrude 0.36 :axis [1 0 0] (k-gable 1.7 2.1))))))
 ; Quatrefoil of radius r set diagonally: one lobe, mirrored twice. PROFILE.
-(defn piers-foil [r] (union (circle :r (* 0.45 r)) (mirror [1 0] (mirror [0 1] (translate [(* 0.37 r) (* 0.37 r)] (circle :r (* 0.45 r)))))))
+(defn piers-foil [r] (union (circle :radius (* 0.45 r)) (mirror [1 0] (mirror [0 1] (translate [(* 0.37 r) (* 0.37 r)] (circle :radius (* 0.45 r)))))))
 ; Openwork flyer: arch ring, a row of pierced quatrefoils that swell to both ends, coping and crockets.
 (defn piers-arch []
   (union
     (paint m-stone (extrude 0.7 (difference (polygon [[6.8 27.5] [17.6 22] [17.6 14] [6.8 14]])
-      (translate [7 15] (circle :r 10))
+      (translate [7 15] (circle :radius 10))
       (for [q [[7.7 25.99 0.63] [8.86 25.64 0.42] [14.24 22.95 0.38] [15.31 22.16 0.59]]]
         (translate [(dot q [1 0 0]) (dot q [0 1 0])] (piers-foil (dot q [0 0 1]))))
       (for [q [[9.75 25.32 0.29] [10.5 25.02 0.21] [11.1 24.75 0.18] [11.7 24.46 0.17] [12.33 24.13 0.18] [13.1 23.69 0.24]]]
-        (translate [(dot q [1 0 0]) (dot q [0 1 0])] (circle :r (dot q [0 0 1])))))))
+        (translate [(dot q [1 0 0]) (dot q [0 1 0])] (circle :radius (dot q [0 0 1])))))))
     (paint m-trim (extrude 1.1 (intersection (polygon [[6.8 27] [17.4 22] [17.4 15] [6.8 15]])
-      (translate [7 15] (difference (circle :r 10.3) (circle :r 9.95))))))
+      (translate [7 15] (difference (circle :radius 10.3) (circle :radius 9.95))))))
     (paint m-trim (union
       (extrude 1.2 (polygon [[6.8 27.3] [17.6 21.8] [17.6 22.3] [6.8 27.8]]))
       (translate [7.9 27.4 0] (array :count 8 :axis [1.1 -0.56 0] (union
-        (rotate [0 0 0.03] (box :size [0.2 0.6 0.24])) (translate [-0.05 0.33 0] (sphere :r 0.17)))))))))
+        (rotate [0 0 0.03] (box :size [0.2 0.6 0.24])) (translate [-0.05 0.33 0] (sphere :radius 0.17)))))))))
 ; Tabernacle: four gabled niches round a core, corner shafts, crocketed spirelet, two small companions.
 ; Opposite niches are cut right through the block, and so are their gables.
 (defn piers-tabernacle []
@@ -263,17 +263,17 @@
     (paint m-stone-dark (translate [0 1.7 0] (box :size [0.8 3.2 0.8])))
     (paint m-trim (difference (translate [0 1.75 0] (box :size [1.64 3.3 1.64]))
       (for [a [0 (/ pi 2)]] (rotate [0 a 0] (translate [0 0.25 0] (extrude 2 (k-arch 1 1.75)))))))
-    (paint m-trim (for [a [0 (/ pi 2)]] (rotate [0 a 0] (translate [0 2.5 0] (extrude 1.9 (difference (k-gable 1.6 1.9) (translate [0 0.68] (circle :r 0.26))))))))
+    (paint m-trim (for [a [0 (/ pi 2)]] (rotate [0 a 0] (translate [0 2.5 0] (extrude 1.9 (difference (k-gable 1.6 1.9) (translate [0 0.68] (circle :radius 0.26))))))))
     (paint m-trim (union
-      (mirror [1 0 0] (mirror [0 0 1] (cone :r 0.15 :top 0.12 :from [0.84 0.1 0.84] :to [0.84 3.5 0.84])))
-      (mirror [1 0 0] (mirror [0 0 1] (cone :r 0.2 :from [0.84 3.5 0.84] :to [0.84 4.7 0.84])))
+      (mirror [1 0 0] (mirror [0 0 1] (cone :radius 0.15 :top 0.12 :from [0.84 0.1 0.84] :to [0.84 3.5 0.84])))
+      (mirror [1 0 0] (mirror [0 0 1] (cone :radius 0.2 :from [0.84 3.5 0.84] :to [0.84 4.7 0.84])))
       (for [a [0 (/ pi 2)]] (rotate [0 a 0] (mirror [0 0 1] (union
-        (cone :r 0.17 :top 0.1 :from [0 0.2 -0.62] :to [0 1.6 -0.62]) (translate [0 1.72 -0.62] (sphere :r 0.13))))))))
+        (cone :radius 0.17 :top 0.1 :from [0 0.2 -0.62] :to [0 1.6 -0.62]) (translate [0 1.72 -0.62] (sphere :radius 0.13))))))))
     (translate [0 3.4 0] (union (paint m-trim (k-spire 0.72 7.8)) (paint m-trim (mirror [1 0 0] (mirror [0 0 1] (for [d [[0.7 0.29] [0.29 0.7]]]
         (translate (* [0.93 1 0.93] [(dot d [1 0]) 0.55 (dot d [0 1])]) (array :count 7 :axis (* [-0.128 1.05 -0.128] [(dot d [1 0]) 1 (dot d [0 1])]) (box :size 0.17)))))))
-      (paint m-gold (translate [0 7.75 0] (union (cylinder :r 0.05 :h 0.7) (sphere :r 0.14))))))
+      (paint m-gold (translate [0 7.75 0] (union (cylinder :radius 0.05 :height 0.7) (sphere :radius 0.14))))))
     (paint m-trim (mirror [1 0 0] (union
-      (translate [1.3 0.6 0] (box :size [0.5 1.2 0.9])) (cone :r 0.26 :from [1.3 1.2 0] :to [1.3 3 0])))))))
+      (translate [1.3 0.6 0] (box :size [0.5 1.2 0.9])) (cone :radius 0.26 :from [1.3 1.2 0] :to [1.3 3 0])))))))
 (defn piers-flyer [] (union (piers-pier) (piers-arch) (piers-tabernacle)))
 
 ; west
@@ -285,7 +285,7 @@
       (let [k (/ (+ i 0.5) n)]
         (translate [(+ (* x (- 1 k)) (/ (* s h) len 2)) (+ (* h k) (/ (* s x) len 2)) 0]
           (union (translate [(* -0.15 s) (* -0.1 s) 0] (rotate [0 0 0.5] (box :size [(* 1.1 s) (* 0.5 s) (* 0.6 s)])))
-            (translate [(* 0.38 s) (* 0.3 s) 0] (sphere :r (* 0.3 s))))))))))
+            (translate [(* 0.38 s) (* 0.3 s) 0] (sphere :radius (* 0.3 s))))))))))
 ; Sloping coping band of a gable. PROFILE.
 (defn west-coping [x h t]
   (difference (polygon [[(- x) 0] [x 0] [0 h]])
@@ -293,11 +293,11 @@
 ; A little seated figure for the arches, about 1 m from its corbel to its head; the odd ones are winged.
 (defn west-seated [winged]
   (union
-    (cone :r 0.19 :top 0.17 :from [0 -0.45 -0.08] :to [0 -0.08 -0.02])
+    (cone :radius 0.19 :top 0.17 :from [0 -0.45 -0.08] :to [0 -0.08 -0.02])
     (translate [0 -0.1 -0.14] (box :size [0.32 0.14 0.26]))
-    (cone :r 0.16 :top 0.1 :from [0 -0.08 0.02] :to [0 0.26 0.02])
-    (capsule :r 0.045 :from [-0.15 0.18 0] :to [-0.03 0.04 -0.2]) (capsule :r 0.045 :from [0.15 0.18 0] :to [0.03 0.04 -0.2])
-    (translate [0 0.38 -0.02] (sphere :r 0.095))
+    (cone :radius 0.16 :top 0.1 :from [0 -0.08 0.02] :to [0 0.26 0.02])
+    (capsule :radius 0.045 :from [-0.15 0.18 0] :to [-0.03 0.04 -0.2]) (capsule :radius 0.045 :from [0.15 0.18 0] :to [0.03 0.04 -0.2])
+    (translate [0 0.38 -0.02] (sphere :radius 0.095))
     (translate [0 -0.5 0] (box :size [0.5 0.09 0.42]))
     (if winged (for [s [-1 1]] (translate [(* s 0.2) 0.22 0.02] (rotate [0 0 (* s -0.35)] (scale 0.32 (extrude 0.16 (polygon [[-0.3 0.9] [0 1.05] [0.3 0.8] [0.2 -0.3] [0 -1] [-0.25 -0.2]]))))))
       (translate [0 0.06 -0.22] (box :size [0.16 0.2 0.05])))))
@@ -322,7 +322,7 @@
       (paint m-stone-dark (translate [0 0.5 0] (box :size [0.62 1 0.7])))
       (paint m-trim (union
         (translate [0 1.05 0] (box :size [0.7 0.14 0.78]))
-        (cylinder :r 0.17 :from [0 1.1 0] :to [0 2.1 0])
+        (cylinder :radius 0.17 :from [0 1.1 0] :to [0 2.1 0])
         (translate [0 2.15 0] (box :size [0.56 0.16 0.62]))
         (translate [0 5.25 0] (box :size [0.6 0.35 0.66]))
         (translate [0 5.4 0] (k-spire 0.24 0.9))
@@ -337,8 +337,8 @@
       (translate [2.18 2.84 -35.9] (array :count 4 :axis [0 0 0.29] (box :size [0.08 5.3 0.23])))))
     (paint m-iron (union
       (for [y [1 2.9 4.8]] (union (k-block 2.11 2.2 (- y 0.07) (+ y 0.07) -36 -34.9) (k-block 2.5 2.85 (- y 0.09) (+ y 0.09) -35.1 -34.95)
-        (cylinder :r 0.08 :from [2.36 (- y 0.2) -36.12] :to [2.36 (+ y 0.2) -36.12])))
-      (translate [2.1 2.4 -35.75] (rotate [0 0 (/ pi 2)] (torus :r 0.15 :tube 0.04))))))))
+        (cylinder :radius 0.08 :from [2.36 (- y 0.2) -36.12] :to [2.36 (+ y 0.2) -36.12])))
+      (translate [2.1 2.4 -35.75] (rotate [0 0 (/ pi 2)] (torus :radius 0.15 :tube 0.04))))))))
 ; Threshold, lintel and the carved tympanum over the open doors.
 (defn west-doors []
   (union (west-leaves)
@@ -349,8 +349,8 @@
     (paint m-stone-dark (translate [-2.45 5.8 -35.15] (array :count 8 :axis [0.7 0 0] (extrude 0.12 (k-arch 0.44 0.32)))))
     (paint m-stone-dark (translate [0 6.5 -34.75] (extrude 0.26 (k-arch 5.62 0.1))))
     (paint m-gold (translate [0 8.75 -34.9] (extrude 0.12 (difference
-      (intersection (translate [-0.7 0] (circle :r 1.75)) (translate [0.7 0] (circle :r 1.75)))
-      (intersection (translate [-0.7 0] (circle :r 1.6)) (translate [0.7 0] (circle :r 1.6)))))))
+      (intersection (translate [-0.7 0] (circle :radius 1.75)) (translate [0.7 0] (circle :radius 1.75)))
+      (intersection (translate [-0.7 0] (circle :radius 1.6)) (translate [0.7 0] (circle :radius 1.6)))))))
     (translate [0 6.95 -35.15] (figures-king 2.8))
     (mirror [1 0 0] (union
       (translate [1.35 6.85 -35.05] (figures-angel 1.9))
@@ -374,22 +374,22 @@
       (translate [0 21.65 -36.3] (box :size [14.4 0.3 1.1]))
       (translate [0 17.9 -36.55] (extrude 0.35 (difference (translate [0 1.8] (rectangle :size [13.5 3.6]))
         (translate [-6 0] (array :count 9 :axis [1.5 0] (k-arch 1.14 2.3))))))
-      (translate [-6.75 17.9 -36.75] (array :count 10 :axis [1.5 0 0] (cylinder :r 0.1 :from [0 0 0] :to [0 2.4 0])))))
+      (translate [-6.75 17.9 -36.75] (array :count 10 :axis [1.5 0 0] (cylinder :radius 0.1 :from [0 0 0] :to [0 2.4 0])))))
     (translate [-6 17.92 -36.35] (array :count 9 :axis [1.5 0 0] (figures-king 2.75)))))
 ; Wheel tracery of radius r: 16 tapered petals, a rim of roundels and a hub.
 (defn west-wheel [r]
   (union
-    (paint m-glass-blue (translate [0 0 0.32] (extrude 0.5 (circle :r r))))
-    (paint m-glass-red (translate [0 0 0.28] (extrude 0.5 (circle :r (* 0.56 r)))))
-    (paint m-glass-gold (translate [0 0 0.24] (extrude 0.5 (circle :r (* 0.25 r)))))
-    (paint m-trim (extrude 0.36 (difference (circle :r r)
-      (ring 16 (union (translate [(* 0.72 r) 0] (circle :r (* 0.108 r)))
+    (paint m-glass-blue (translate [0 0 0.32] (extrude 0.5 (circle :radius r))))
+    (paint m-glass-red (translate [0 0 0.28] (extrude 0.5 (circle :radius (* 0.56 r)))))
+    (paint m-glass-gold (translate [0 0 0.24] (extrude 0.5 (circle :radius (* 0.25 r)))))
+    (paint m-trim (extrude 0.36 (difference (circle :radius r)
+      (ring 16 (union (translate [(* 0.72 r) 0] (circle :radius (* 0.108 r)))
         (polygon [[(* 0.3 r) (* -0.03 r)] [(* 0.73 r) (* -0.107 r)] [(* 0.73 r) (* 0.107 r)] [(* 0.3 r) (* 0.03 r)]])))
-      (rotate (/ pi 16) (ring 16 (translate [(* 0.9 r) 0] (circle :r (* 0.07 r)))))
-      (ring 8 (translate [(* 0.15 r) 0] (circle :r (* 0.048 r))))
-      (circle :r (* 0.07 r)))))
-    (paint m-trim (rotate [(/ pi 2) 0 0] (union (torus :r (* 1.02 r) :tube 0.2)
-      (translate [0 -0.18 0] (union (torus :r (* 0.57 r) :tube 0.06) (torus :r (* 0.26 r) :tube 0.1))))))))
+      (rotate (/ pi 16) (ring 16 (translate [(* 0.9 r) 0] (circle :radius (* 0.07 r)))))
+      (ring 8 (translate [(* 0.15 r) 0] (circle :radius (* 0.048 r))))
+      (circle :radius (* 0.07 r)))))
+    (paint m-trim (rotate [(/ pi 2) 0 0] (union (torus :radius (* 1.02 r) :tube 0.2)
+      (translate [0 -0.18 0] (union (torus :radius (* 0.57 r) :tube 0.06) (torus :radius (* 0.26 r) :tube 0.1))))))))
 ; The rose in its deep pointed recess.
 (defn west-rose []
   (union
@@ -399,15 +399,15 @@
       (translate [0 21.9 -35.3] (k-frame 9 3 0.2 0.3))))
     (for [p [[-3.75 22.95] [3.75 22.95] [0 31.95]]]
       (translate [(dot p [1 0]) (dot p [0 1]) -34.8] (union
-        (paint m-glass-gold (translate [0 0 0.2] (extrude 0.5 (circle :r 0.6))))
-        (paint m-trim (extrude 0.3 (difference (circle :r 0.68) (k-quatrefoil 0.55)))))))))
+        (paint m-glass-gold (translate [0 0 0.2] (extrude 0.5 (circle :radius 0.6))))
+        (paint m-trim (extrude 0.3 (difference (circle :radius 0.68) (k-quatrefoil 0.55)))))))))
 ; The main gable with graduated blind lancets, a small rosette, coping and finial.
 (defn west-gable []
   (translate [0 34 -35.4] (union
     (paint m-stone (difference (extrude 1.2 (polygon [[-7.2 0] [7.2 0] [0 13]]))
       (translate [0 0 -0.6] (union
         (for [x [-2 -1 0 1 2]] (translate [(* 1.55 x) 1.3 0] (extrude 0.8 (k-arch 1.15 (- 3.6 (* 1.1 (abs x)))))))
-        (translate [0 7.9 0] (extrude 0.8 (circle :r 1.35)))))))
+        (translate [0 7.9 0] (extrude 0.8 (circle :radius 1.35)))))))
     (paint m-trim (for [x [-2 -1 0 1 2]] (translate [(* 1.55 x) 1.3 -0.6] (k-frame 1.15 (- 3.6 (* 1.1 (abs x))) 0.13 0.3))))
     (translate [0 7.9 -0.45] (k-rose 1.3 8))
     (paint m-trim (extrude 1.6 (west-coping 7.2 13 0.9)))
@@ -448,9 +448,9 @@
 ; A gargoyle leaning out towards -z.
 (defn towers-gargoyle []
   (paint m-trim (union
-    (capsule :r 0.17 :from [0 0 0.3] :to [0 0.12 -0.85])
+    (capsule :radius 0.17 :from [0 0 0.3] :to [0 0.12 -0.85])
     (translate [0 0.22 -1] (box :size [0.3 0.3 0.42]))
-    (mirror [1 0 0] (cone :r 0.1 :from [0.13 0.3 -0.85] :to [0.24 0.62 -0.7])))))
+    (mirror [1 0 0] (cone :radius 0.1 :from [0.13 0.3 -0.85] :to [0.24 0.62 -0.7])))))
 ; Lower mass, y 0 to 46, with the window recesses cut out.
 (defn towers-mass []
   (paint m-stone (difference (k-block -6 6 0 46 -6 6)
@@ -477,7 +477,7 @@
     (paint m-trim (translate [0 0 -6.25] (extrude 0.5
       (difference (polygon [[-3.8 7.2] [3.8 7.2] [0 14.4]]) (translate [0 -0.1] (k-arch 5.2 5.3))
         (translate [0 11.2] (k-quatrefoil 0.75))))))
-    (paint m-stone-dark (translate [0 11.2 -6.05] (extrude 0.2 (circle :r 0.85))))
+    (paint m-stone-dark (translate [0 11.2 -6.05] (extrude 0.2 (circle :radius 0.85))))
     (paint m-trim (mirror [1 0 0] (for [i (range 6)]
       (translate [(- 3.5 (* 0.6 i)) (+ 7.95 (* 1.137 i)) -6.3] (rotate [0 0 0.5] (box :size [0.42 0.22 0.4]))))))
     (paint m-gold (translate [0 14.3 -6.25] (k-finial 0.36)))))
@@ -495,10 +495,10 @@
 ; Slender round shaft in the angle between two buttresses, one at each corner.
 (defn towers-shafts []
   (ring 4 (translate [6 0 6] (union
-    (paint m-stone (cylinder :r 0.62 :from [0 0 0] :to [0 45 0]))
-    (paint m-stone-dark (cylinder :r 0.85 :from [0 0 0] :to [0 1.2 0]))
-    (paint m-trim (for [y [12 30]] (cylinder :r 0.82 :from [0 (- y 0.2) 0] :to [0 (+ y 0.2) 0])))
-    (paint m-trim (cone :r 0.85 :from [0 45 0] :to [0 48.5 0]))))))
+    (paint m-stone (cylinder :radius 0.62 :from [0 0 0] :to [0 45 0]))
+    (paint m-stone-dark (cylinder :radius 0.85 :from [0 0 0] :to [0 1.2 0]))
+    (paint m-trim (for [y [12 30]] (cylinder :radius 0.82 :from [0 (- y 0.2) 0] :to [0 (+ y 0.2) 0])))
+    (paint m-trim (cone :radius 0.85 :from [0 45 0] :to [0 48.5 0]))))))
 ; Belfry, y 46 to 64: a hollow lantern open on all four sides.
 (defn towers-belfry []
   (union
@@ -559,7 +559,7 @@
   (nave-face x y z (union
     (translate [0 0 0.5] (k-window w h glass))
     (paint gem (translate [0 0 0.55] (extrude 0.12 (union
-      (translate [0 (+ h (* 0.31 w))] (circle :r (* 0.2 w)))
+      (translate [0 (+ h (* 0.31 w))] (circle :radius (* 0.2 w)))
       (for [s [-1 1]] (translate [(* s 0.245 w) (* 0.32 w)]
         (array :count (floor (/ (- h (* 0.3 w)) (* 0.25 w))) :axis [0 (* 0.25 w)]
           (polygon (for [p [[0 -1] [0.8 0] [0 1] [-0.8 0]]] (* p 0.1 w))))))))))
@@ -601,16 +601,16 @@
     (union
       (paint m-lead (translate [0 43 (/ (+ z0 z1) 2)] (box :size [0.5 0.4 len])))
       (paint m-gold (translate [0 43.1 (+ z0 0.5)] (array :count len :axis [0 0 1] (union
-        (cone :r 0.12 :from [0 0 0] :to [0 1.3 0]) (translate [0 0.65 0] (box :size [0.12 0.12 0.6])))))))))
+        (cone :radius 0.12 :from [0 0 0] :to [0 1.3 0]) (translate [0 0.65 0] (box :size [0.12 0.12 0.6])))))))))
 ; At a bay line: the flyer, its tie to the aisle, the shaft it lands on, and a gargoyle.
 (defn nave-pier []
   (union (k-flyer)
     (paint m-stone (k-block 14.5 17 0 12.5 -0.7 0.7))
     (paint m-trim (translate [0 0 0] (extrude 1.6 (polygon [[14.8 12.4] [17 12.4] [17 13] [14.8 14.2]]))))
     (paint m-stone (k-block 6.5 7.6 16 28.4 -0.6 0.6))
-    (paint m-trim (union (cylinder :r 0.22 :from [7.7 16 0] :to [7.7 25 0])
+    (paint m-trim (union (cylinder :radius 0.22 :from [7.7 16 0] :to [7.7 25 0])
       (extrude 1.4 (polygon [[6.5 28.2] [7.8 28.2] [6.5 29.6]]))))
-    (paint m-stone-dark (union (cone :r 0.26 :top 0.16 :from [7.6 29.2 0] :to [9.3 29.6 0]) (translate [9.4 29.7 0] (sphere :r 0.26))))))
+    (paint m-stone-dark (union (cone :radius 0.26 :top 0.16 :from [7.6 29.2 0] :to [9.3 29.6 0]) (translate [9.4 29.7 0] (sphere :radius 0.26))))))
 ; Small gabled dormer on the main roof.
 (defn nave-dormer []
   (union
@@ -662,19 +662,19 @@
 ; Rose of fine tracery: twelve lancet petals, roundels between their heads, a gold hub.
 (defn crossing-wheel [r]
   (union
-    (paint m-glass-blue (translate [0 0 0.32] (extrude 0.5 (circle :r r))))
-    (paint m-glass-red (translate [0 0 0.28] (extrude 0.5 (circle :r (* 0.6 r)))))
-    (paint m-glass-gold (translate [0 0 0.24] (extrude 0.5 (circle :r (* 0.24 r)))))
-    (paint m-trim (extrude 0.36 (difference (circle :r r)
+    (paint m-glass-blue (translate [0 0 0.32] (extrude 0.5 (circle :radius r))))
+    (paint m-glass-red (translate [0 0 0.28] (extrude 0.5 (circle :radius (* 0.6 r)))))
+    (paint m-glass-gold (translate [0 0 0.24] (extrude 0.5 (circle :radius (* 0.24 r)))))
+    (paint m-trim (extrude 0.36 (difference (circle :radius r)
       (ring 12 (union
         (rotate (/ pi -2) (translate [0 (* 0.29 r)] (k-arch (* 0.12 r) (* 0.2 r))))
-        (translate [(* 0.72 r) 0] (circle :r (* 0.135 r)))
-        (translate [(* 0.93 r) 0] (circle :r (* 0.045 r)))))
-      (rotate (/ pi 12) (ring 12 (translate [(* 0.86 r) 0] (circle :r (* 0.1 r)))))
-      (rotate (/ pi 12) (ring 12 (translate [(* 0.52 r) 0] (circle :r (* 0.055 r)))))
+        (translate [(* 0.72 r) 0] (circle :radius (* 0.135 r)))
+        (translate [(* 0.93 r) 0] (circle :radius (* 0.045 r)))))
+      (rotate (/ pi 12) (ring 12 (translate [(* 0.86 r) 0] (circle :radius (* 0.1 r)))))
+      (rotate (/ pi 12) (ring 12 (translate [(* 0.52 r) 0] (circle :radius (* 0.055 r)))))
       (k-quatrefoil (* 0.2 r)))))
-    (paint m-trim (rotate [(/ pi 2) 0 0] (union (torus :r (* 1.02 r) :tube 0.2)
-      (translate [0 -0.18 0] (union (torus :r (* 0.6 r) :tube 0.06) (torus :r (* 0.25 r) :tube 0.1))))))))
+    (paint m-trim (rotate [(/ pi 2) 0 0] (union (torus :radius (* 1.02 r) :tube 0.2)
+      (translate [0 -0.18 0] (union (torus :radius (* 0.6 r) :tube 0.06) (torus :radius (* 0.25 r) :tube 0.1))))))))
 ; Canopy over a statue, its back against a wall at z = 0.5, its underside at y = 0. Painted.
 (defn crossing-canopy []
   (union
@@ -682,7 +682,7 @@
       (box :size [1.1 0.24 1])
       (translate [0 0.1 -0.42] (extrude 0.2 (difference (k-gable 1.14 1.35) (translate [0 0.36] (k-quatrefoil 0.24)))))
       (mirror [1 0 0] (translate [0.47 0.1 0] (extrude 0.2 :axis [1 0 0] (k-gable 1 1.25))))
-      (mirror [1 0 0] (translate [0.5 0 -0.45] (union (translate [0 -0.35 0] (cone :r 0.02 :top 0.1 :h 0.3)) (k-spire 0.1 1.1))))
+      (mirror [1 0 0] (translate [0.5 0 -0.45] (union (translate [0 -0.35 0] (cone :radius 0.02 :top 0.1 :height 0.3)) (k-spire 0.1 1.1))))
       (k-spire 0.36 2.7)))
     (paint m-gold (translate [0 2.6 0] (k-finial 0.12)))))
 ; The end front, modelled facing -z with its wall face at z = -28.
@@ -694,7 +694,7 @@
     (paint m-trim (for [k (range 4)] (translate [0 0 (+ -29.8 (* 0.6 k))]
       (k-frame (- 7.1 (* 0.9 k)) 5.4 0.2 0.35))))
     (translate [0 9 -29.95] (crossing-gable 11 8.5 0.5 0.5 8 0.32))
-    (paint m-trim (translate [0 12.9 -29.95] (extrude 0.3 (difference (circle :r 1) (k-quatrefoil 0.85)))))
+    (paint m-trim (translate [0 12.9 -29.95] (extrude 0.3 (difference (circle :radius 1) (k-quatrefoil 0.85)))))
     (paint m-trim (mirror [1 0 0] (k-block 3.7 5.4 0 1.2 -30.1 -28)))
     (mirror [1 0 0] (translate [4.55 1.4 -30.4] (union (figures-bishop 3)
       (paint m-trim (translate [0 -0.2 0.1] (box :size [1.1 0.4 1])))
@@ -705,7 +705,7 @@
     (paint m-trim (k-block -0.14 0.14 0 5.4 -27.1 -26.5))
     (paint m-trim (k-block -2.4 2.4 5.3 5.65 -27.2 -26.5))
     (paint m-stone (translate [0 0 -26.7] (extrude 0.3 (k-arch 4.6 5.4))))
-    (paint m-trim (translate [0 7 -26.86] (rotate [(/ pi 2) 0 0] (torus :r 0.95 :tube 0.1))))
+    (paint m-trim (translate [0 7 -26.86] (rotate [(/ pi 2) 0 0] (torus :radius 0.95 :tube 0.1))))
     (translate [0 6.1 -26.95] (k-statue 1.7))))
 (defn crossing-front []
   (union
@@ -713,7 +713,7 @@
       (union (k-block -8 8 0 30 -28 -25) (translate [0 30 -26.5] (extrude 3 (k-gable 16 16))))
       (translate [0 0 -28] (extrude 4 (k-arch 4.6 5.4)))
       (paint m-stone-dark (union
-        (translate [0 23.4 -28] (rotate [(/ pi 2) 0 0] (cylinder :r 5 :h 2)))
+        (translate [0 23.4 -28] (rotate [(/ pi 2) 0 0] (cylinder :radius 5 :height 2)))
         (for [x [-4.9 4.9] y [18.7 28.1]] (translate [x y -28] (extrude 0.8 (k-quatrefoil 1))))
         (for [x [-5.65 -4.3 4.3 5.65]] (translate [x 13 -28] (extrude 1.2 (k-arch 1.05 2.7))))
         (for [i (range 5)] (translate [(* 1.9 (- i 2)) 31.2 -28] (extrude 0.8 (k-arch 1.2 (- 5.2 (* 1.7 (abs (- i 2))))))))
@@ -723,9 +723,9 @@
       (translate [0 0.02 -0.1] (figures-king 2.7))
       (paint m-trim (union (k-frame 1.05 2.7 0.13 0.34)
         (translate [0 -0.12 -0.2] (box :size [1.3 0.24 0.8]))
-        (translate [0 -0.5 -0.1] (cone :r 0.08 :top 0.45 :h 0.6)))))))
+        (translate [0 -0.5 -0.1] (cone :radius 0.08 :top 0.45 :height 0.6)))))))
     (translate [0 23.4 -27.45] (crossing-wheel 4.85))
-    (paint m-trim (translate [0 23.4 -28] (rotate [(/ pi 2) 0 0] (torus :r 5.15 :tube 0.22))))
+    (paint m-trim (translate [0 23.4 -28] (rotate [(/ pi 2) 0 0] (torus :radius 5.15 :tube 0.22))))
     (paint m-glass-gold (for [x [-4.9 4.9] y [18.7 28.1]] (translate [x y -27.65] (box :size [1.9 1.9 0.1]))))
     (paint m-trim (for [i (range 5)] (translate [(* 1.9 (- i 2)) 31.2 -28] (k-frame 1.2 (- 5.2 (* 1.7 (abs (- i 2)))) 0.16 0.3))))
     (translate [0 30.2 -28] (crossing-gable 16.4 16.6 0.6 0.7 13 0.42))
@@ -764,7 +764,7 @@
     (paint m-roof (translate [0 0 20] (rotate [0 (/ pi 2) 0] (k-roof 7.7 30.1 43 -26 26))))
     (paint m-lead (k-block -26 26 42.75 43.15 19.8 20.2))
     (mirror [1 0 0] (paint m-gold (translate [8 43.1 20] (array :count 18 :axis [1 0 0]
-      (union (cylinder :r 0.06 :from [0 0 0] :to [0 1.1 0]) (translate [0 0.65 0] (box :size [0.5 0.12 0.1])) (translate [0 1.15 0] (sphere :r 0.14)))))))
+      (union (cylinder :radius 0.06 :from [0 0 0] :to [0 1.1 0]) (translate [0 0.65 0] (box :size [0.5 0.12 0.1])) (translate [0 1.15 0] (sphere :radius 0.14)))))))
     (mirror [1 0 0] (translate [0 0 20] (mirror [0 0 1] (translate [16.5 33.5 -6] (union
       (paint m-trim (difference (k-block -0.9 0.9 -0.5 2.2 -0.6 3) (translate [0 0.2 -0.6] (extrude 0.5 (k-arch 1 1)))))
       (paint m-lead (translate [0 2.1 1.4] (extrude 4.4 (k-gable 2.4 2.2))))
@@ -795,7 +795,7 @@
         (for [s [-1 1]] (translate [(* s 0.95) 0] (k-arch 1.55 9)))
         (translate [0 11.6] (k-quatrefoil 0.85))))
       (translate [0 0 -0.4] (k-frame 3.8 10.4 0.25 0.4))
-      (translate [0 0.55 0] (extrude 0.5 (difference (rectangle :size [3.8 1.1]) (translate [0 0.05] (for [i (range 4)] (translate [(* 0.9 (- i 1.5)) 0] (circle :r 0.32))))))))))))
+      (translate [0 0.55 0] (extrude 0.5 (difference (rectangle :size [3.8 1.1]) (translate [0 0.05] (for [i (range 4)] (translate [(* 0.9 (- i 1.5)) 0] (circle :radius 0.32))))))))))))
     ; gablets over the openings, rising through the parapet
     (ring 4 (for [x [-2.7 2.7]] (translate [x 58.4 -6.75] (crossing-gable 4.9 8 0.35 0.4 7 0.26))))
     (paint m-trim (translate [0 64 0] (k-string 6.4 6.4)))
@@ -806,7 +806,7 @@
     ; small flyers from the pinnacles to the spire
     (ring 4 (rotate [0 (/ pi 4) 0] (union
       (paint m-stone (extrude 0.6 (difference (polygon [[8.9 66.2] [8.9 69] [4.6 74] [4.6 66.2]])
-        (translate [4.9 66] (circle :r 3.4)) (translate [4.4 65] (rectangle :size [7 3])))))
+        (translate [4.9 66] (circle :radius 3.4)) (translate [4.4 65] (rectangle :size [7 3])))))
       (paint m-trim (extrude 0.85 (polygon [[8.9 68.9] [8.9 69.3] [4.6 74.3] [4.6 73.9]]))))))))
 ; gabled lucarne, w wide, its face at z = 0, running back d
 (defn crossing-lucarne [w d]
@@ -817,11 +817,11 @@
     (paint m-trim (k-frame (* 0.6 w) (* 1.25 w) (* 0.09 w) (* 0.16 w)))
     (paint m-trim (union
       (box :from [0 0 (* 0.06 w)] :to [0 (* 1.6 w) (* 0.06 w)] :size (* 0.07 w))
-      (translate [0 (* 1.42 w) (* 0.06 w)] (rotate [(/ pi 2) 0 0] (torus :r (* 0.13 w) :tube (* 0.035 w))))
-      (translate [0 (* 2.35 w) (* -0.02 w)] (extrude (* 0.1 w) (difference (circle :r (* 0.22 w)) (k-quatrefoil (* 0.18 w)))))
+      (translate [0 (* 1.42 w) (* 0.06 w)] (rotate [(/ pi 2) 0 0] (torus :radius (* 0.13 w) :tube (* 0.035 w))))
+      (translate [0 (* 2.35 w) (* -0.02 w)] (extrude (* 0.1 w) (difference (circle :radius (* 0.22 w)) (k-quatrefoil (* 0.18 w)))))
       (translate [0 (* -0.06 w) (* 0.3 w)] (box :size [(* 1.4 w) (* 0.14 w) (* 0.8 w)]))
       (mirror [1 0 0] (translate [(* 0.58 w) 0 (* 0.05 w)] (union
-        (cylinder :r (* 0.07 w) :from [0 0 0] :to [0 (* 1.9 w) 0])
+        (cylinder :radius (* 0.07 w) :from [0 0 0] :to [0 (* 1.9 w) 0])
         (translate [0 (* 1.9 w) 0] (k-spire (* 0.1 w) (* 0.8 w))))))))
     (translate [0 (* 1.85 w) 0] (crossing-gable (* 1.25 w) (* 2 w) (* 0.13 w) (* 0.22 w) 5 (* 0.1 w)))))
 (defn crossing-band [y t]
@@ -848,7 +848,7 @@
       (crossing-lay 29.6 (k-frame 1.8 6 0.12 0.22))
       (crossing-lay 47 (k-frame 0.5 4.6 0.1 0.18)))))
     ; rolls along the edges
-    (paint m-trim (rotate [0 (/ pi 8) 0] (ring 8 (cone :r 0.24 :top 0.1 :from [6.28 64 0] :to [0.3 130.6 0]))))
+    (paint m-trim (rotate [0 (/ pi 8) 0] (ring 8 (cone :radius 0.24 :top 0.1 :from [6.28 64 0] :to [0.3 130.6 0]))))
     (paint m-stone (for [y [83 84.4 103 104.4 118]] (crossing-band y 0.16)))
     (crossing-leaves 2.5 2.7 16 1) (crossing-leaves 45.2 2 10 0.72)
     (ring 4 (translate [0 65 -6.1] (crossing-lucarne 2.6 3.6)))
@@ -857,10 +857,10 @@
     ; great finial and cross
     (paint m-gold (translate [0 131.6 0] (union
       (k-finial 0.95)
-      (cylinder :r 0.34 :from [0 -0.2 0] :to [0 6 0])
+      (cylinder :radius 0.34 :from [0 -0.2 0] :to [0 6 0])
       (box :from [-1.4 4.5 0] :to [1.4 4.5 0] :size 0.62)
-      (translate [0 4.5 0] (rotate [(/ pi 2) 0 0] (torus :r 0.85 :tube 0.2)))
-      (for [p [[-1.5 4.5 0] [1.5 4.5 0] [0 5.95 0]]] (translate p (sphere :r 0.42))))))))
+      (translate [0 4.5 0] (rotate [(/ pi 2) 0 0] (torus :radius 0.85 :tube 0.2)))
+      (for [p [[-1.5 4.5 0] [1.5 4.5 0] [0 5.95 0]]] (translate p (sphere :radius 0.42))))))))
 (defn crossing-tower [] (translate [0 0 20] (union (crossing-lantern) (crossing-spire))))
 (defn crossing [] (union (crossing-transept) (crossing-tower)))
 
@@ -879,14 +879,14 @@
   (union (translate [0 (- y 0.17) 0] (apse-half (+ r 0.3) 0.35)) (translate [0 (- y 0.4) 0] (apse-half (+ r 0.14) 0.3))))
 ; lead rolls down the hips of an eight-sided roof
 (defn apse-hips [r h t]
-  (paint m-lead (rotate [0 (/ pi 8) 0] (ring 8 (cylinder :r t :from [(* 1.082 r) 0 0] :to [0 h 0])))))
+  (paint m-lead (rotate [0 (/ pi 8) 0] (ring 8 (cylinder :radius t :from [(* 1.082 r) 0 0] :to [0 h 0])))))
 (defn apse-gargoyle []
-  (paint m-stone-dark (union (capsule :r 0.2 :from [-0.3 0 0] :to [1.1 0.15 0])
+  (paint m-stone-dark (union (capsule :radius 0.2 :from [-0.3 0 0] :to [1.1 0.15 0])
     (translate [1.3 0.28 0] (box :size [0.5 0.36 0.36])))))
 (defn apse-cross [s]
-  (paint m-gold (scale s (union (cylinder :r 0.09 :from [0 -0.6 0] :to [0 2.6 0]) (cylinder :r 0.09 :from [-0.75 1.75 0] :to [0.75 1.75 0])
-    (sphere :r 0.26) (translate [0 1.75 0] (rotate [(/ pi 2) 0 0] (torus :r 0.42 :tube 0.06)))
-    (for [p [[0 2.65 0] [0.8 1.75 0] [-0.8 1.75 0]]] (translate p (sphere :r 0.16)))))))
+  (paint m-gold (scale s (union (cylinder :radius 0.09 :from [0 -0.6 0] :to [0 2.6 0]) (cylinder :radius 0.09 :from [-0.75 1.75 0] :to [0.75 1.75 0])
+    (sphere :radius 0.26) (translate [0 1.75 0] (rotate [(/ pi 2) 0 0] (torus :radius 0.42 :tube 0.06)))
+    (for [p [[0 2.65 0] [0.8 1.75 0] [-0.8 1.75 0]]] (translate p (sphere :radius 0.16)))))))
 
 ; diamonds of glass up a light h high, and one stretch of the triforium arcade, both facing -z
 (defn apse-gems [w h] (extrude 0.12 (translate [0 (* 1.3 w)] (array :count (floor (/ h (* 1.5 w))) :axis [0 (* 1.5 w)]
@@ -903,13 +903,13 @@
       (for [s [-1 1]] (translate [(* s 7) 19 1.4] (extrude 1.2 :axis [1 0 0] (k-arch 1.6 5.8))))))
     (apse-faces (union
       (translate [0 19 -6.45] (union (k-window 3.6 5.4 m-glass-blue)
-        (paint m-glass-gold (translate [0 0 0.05] (union (extrude 0.12 (translate [0 6.516] (circle :r 0.72)))
+        (paint m-glass-gold (translate [0 0 0.05] (union (extrude 0.12 (translate [0 6.516] (circle :radius 0.72)))
           (translate [-0.88 0 0] (apse-gems 0.6 4)) (translate [0.88 0 0] (apse-gems 0.6 4)))))))
       (translate [0 16 -7.05] (apse-triforium 5.85 6))))
     (mirror [1 0 0] (translate [7.05 16 1.45] (rotate [0 (/ pi -2) 0] (apse-triforium 2.9 3))))
     (mirror [1 0 0] (translate [6.65 19 1.4] (rotate [0 (/ pi -2) 0] (k-lancet 1.2 5.8 m-glass-red))))
     (paint m-trim (union (apse-string 7 18.6) (apse-string 7 30)
-      (apse-corners (cylinder :r 0.28 :from [7.5 16 0] :to [7.5 29.8 0]))))
+      (apse-corners (cylinder :radius 0.28 :from [7.5 16 0] :to [7.5 29.8 0]))))
     (apse-faces (translate [0 30.15 -7.3] (k-parapet 6.05 5)))
     (mirror [1 0 0] (translate [7.3 30.15 1.51] (rotate [0 (/ pi 2) 0] (k-parapet 3.02 3))))
     (apse-corners (translate [7.8 29.4 0] (k-pinnacle 0.38 2.4 3.6)))
@@ -920,7 +920,7 @@
 ; canopied saint on the outer face of a buttress pier, which stands at x = 19.9
 (defn apse-saint []
   (translate [20 14.6 0] (rotate [0 (/ pi -2) 0] (union
-    (paint m-trim (translate [0 -0.35 -0.25] (cone :r 0.15 :top 0.65 :h 0.7)))
+    (paint m-trim (translate [0 -0.35 -0.25] (cone :radius 0.15 :top 0.65 :height 0.7)))
     (translate [0 0 -0.35] (k-statue 3.2))
     (paint m-trim (translate [0 0 -0.1] (k-frame 1.15 3 0.16 0.7)))
     (paint m-trim (translate [0 4 -0.25] (extrude 0.7 (difference (k-gable 1.7 2) (translate [0 0.6] (k-quatrefoil 0.32))))))
@@ -987,10 +987,10 @@
     (paint m-stone-dark (k-block -1.85 1.85 0 1.2 -1.85 1.85))
     (paint m-trim (for [y [5.2 11.4]] (k-block -1.8 1.8 y (+ y 0.3) -1.8 1.8)))
     (paint m-trim (translate [0 5.5 -1.6] (k-frame 1.7 3.4 0.22 0.5)))
-    (paint m-trim (cone :r 0.1 :top 0.75 :from [0 4.3 -1.95] :to [0 5.6 -1.95]))
+    (paint m-trim (cone :radius 0.1 :top 0.75 :from [0 4.3 -1.95] :to [0 5.6 -1.95]))
     (translate [0 5.6 -2.05] (k-statue 3))
     (paint m-trim (translate [0 9.2 -2.05] (union (k-spire 0.65 2) (box :size [1.5 0.3 1.3])
-      (translate [0 -0.35 0] (box :size [1.2 0.4 1.1])) (translate [0 2.1 0] (sphere :r 0.16)))))))
+      (translate [0 -0.35 0] (box :size [1.2 0.4 1.1])) (translate [0 2.1 0] (sphere :radius 0.16)))))))
 ; An archway of three stepped orders cut from both faces of a wall 3 thick. PROFILE widths w, w + 1.2, w + 2.4.
 (defn forecourt-orders [w h]
   (translate [0 -0.3 0] (union (extrude 4 (k-arch w (+ h 0.3)))
@@ -1011,19 +1011,19 @@
       (translate [0 0 -0.75] (k-frame (- w 0.3) h 0.2 0.36))))
     (for [x [-1 1] d [0.35 0.95] z [-1 1]]
       (translate [(* x (+ (/ w 2) d)) 0 (* z (if (> d 0.5) 1.35 1.02))]
-        (union (cylinder :r 0.17 :from [0 0 0] :to [0 h 0]) (cylinder :r 0.27 :from [0 0 0] :to [0 0.7 0])
-          (cone :r 0.17 :top 0.3 :from [0 (- h 0.6) 0] :to [0 h 0])))))))
+        (union (cylinder :radius 0.17 :from [0 0 0] :to [0 h 0]) (cylinder :radius 0.27 :from [0 0 0] :to [0 0.7 0])
+          (cone :radius 0.17 :top 0.3 :from [0 (- h 0.6) 0] :to [0 h 0])))))))
 (defn forecourt-triple []
   (translate [0 0 -84] (union
     (paint m-stone (difference
       (extrude 3 (union (translate [0 7] (rectangle :size [40 14])) (polygon [[-8 14] [8 14] [0 25]])))
       (forecourt-orders 8 8)
       (for [s [-1 1]] (translate [(* s 13.8) 0 0] (forecourt-orders 5 6)))
-      (translate [0 19.9 0] (extrude 4 (circle :r 1.35)))))
+      (translate [0 19.9 0] (extrude 4 (circle :radius 1.35)))))
     (forecourt-mouldings 8 8)
     (mirror [1 0 0] (translate [13.8 0 0] (forecourt-mouldings 5 6)))
-    (paint m-trim (translate [0 19.9 0] (extrude 2.9 (difference (circle :r 1.5) (k-quatrefoil 1.35)))))
-    (paint m-trim (translate [0 19.9 0] (extrude 3.3 (difference (circle :r 1.65) (circle :r 1.35)))))
+    (paint m-trim (translate [0 19.9 0] (extrude 2.9 (difference (circle :radius 1.5) (k-quatrefoil 1.35)))))
+    (paint m-trim (translate [0 19.9 0] (extrude 3.3 (difference (circle :radius 1.65) (circle :radius 1.35)))))
     (mirror [1 0 0] (union
       (paint m-trim (extrude 3.5 (polygon [[6.05 17.09] [0 25.4] [0 24.6] [6.05 16.27]])))
       (paint m-trim (translate [5.8 17.68 0] (array :count 8 :axis [-0.7 0.96 0] (rotate [0 0 0.95] (box :size [0.55 0.35 0.6])))))
@@ -1037,9 +1037,9 @@
     (paint m-trim (mirror [1 0 0] (mirror [0 0 1] (translate [13.8 0 -1.62] (forecourt-leaves 6.6 6 9 0.28)))))
     ; blind tracery in the gable
     (paint m-trim (mirror [1 0 0] (mirror [0 0 1] (union
-      (translate [3.1 17.4 -1.5] (extrude 0.36 (difference (circle :r 0.95) (k-quatrefoil 0.86))))
-      (translate [5.1 15.5 -1.5] (extrude 0.36 (difference (circle :r 0.6) (k-quatrefoil 0.52))))))))
-    (paint m-trim (mirror [0 0 1] (translate [0 22.5 -1.5] (extrude 0.36 (difference (circle :r 0.66) (k-quatrefoil 0.58))))))
+      (translate [3.1 17.4 -1.5] (extrude 0.36 (difference (circle :radius 0.95) (k-quatrefoil 0.86))))
+      (translate [5.1 15.5 -1.5] (extrude 0.36 (difference (circle :radius 0.6) (k-quatrefoil 0.52))))))))
+    (paint m-trim (mirror [0 0 1] (translate [0 22.5 -1.5] (extrude 0.36 (difference (circle :radius 0.66) (k-quatrefoil 0.58))))))
     ; angels on the shoulders of the gable and over the side arches
     (mirror [1 0 0] (union
       (paint m-trim (union (k-block 3.5 4.9 18 20.3 -0.8 0.8) (k-block 3.35 5.05 20.2 20.5 -0.95 0.95)))
@@ -1050,9 +1050,9 @@
 
 ; THE CLOISTER WALKS, x 23 to 31, z -81 to -41, eight bays of 5.
 (defn forecourt-column []
-  (paint m-trim (union (cylinder :r 0.24 :from [0 0.3 0] :to [0 5 0]) (box :size [1 1.1 1])
-    (cylinder :r 0.4 :from [0 0.5 0] :to [0 0.75 0])
-    (cone :r 0.24 :top 0.5 :from [0 4.4 0] :to [0 4.95 0]) (translate [0 5 0] (box :size [1.05 0.2 1.05])))))
+  (paint m-trim (union (cylinder :radius 0.24 :from [0 0.3 0] :to [0 5 0]) (box :size [1 1.1 1])
+    (cylinder :radius 0.4 :from [0 0.5 0] :to [0 0.75 0])
+    (cone :radius 0.24 :top 0.5 :from [0 4.4 0] :to [0 4.95 0]) (translate [0 5 0] (box :size [1.05 0.2 1.05])))))
 (defn forecourt-row []
   (union
     (paint m-stone (difference (k-block -0.45 0.45 5 10 -81 -41)
@@ -1067,9 +1067,9 @@
 (defn forecourt-end []
   (union
     (paint m-stone (extrude 1 (difference (polygon [[-4.5 0] [4.5 0] [4.5 10] [0 15.2] [-4.5 10]])
-      (k-arch 4.6 5) (translate [0 11.7] (circle :r 0.9)))))
+      (k-arch 4.6 5) (translate [0 11.7] (circle :radius 0.9)))))
     (paint m-trim (k-frame 4.6 5 0.3 1.3))
-    (paint m-trim (translate [0 11.7 0] (extrude 0.5 (difference (circle :r 1) (k-quatrefoil 0.9)))))
+    (paint m-trim (translate [0 11.7 0] (extrude 0.5 (difference (circle :radius 1) (k-quatrefoil 0.9)))))
     (paint m-trim (mirror [1 0 0] (extrude 1.4 (polygon [[4.8 10] [0 15.6] [0 15] [4.3 10]]))))
     (paint m-gold (translate [0 15.4 0] (k-finial 0.4)))))
 ; Beamed ceiling: a stone arch across the walk at each column, joists above, and a hanging lantern in every bay.
@@ -1081,7 +1081,7 @@
       (translate [24.6 9.85 -61] (array :count 5 :axis [1.2 0 0] (box :size [0.24 0.4 39])))
       (translate [27 9.72 -78.5] (array :count 8 :axis [0 0 5] (box :size [6.4 0.5 0.34])))))
     (translate [27 0 -78.5] (array :count 8 :axis [0 0 5] (union
-      (paint m-iron (union (cylinder :r 0.03 :from [0 7 0] :to [0 9.7 0]) (translate [0 7 0] (cone :r 0.34 :h 0.3))))
+      (paint m-iron (union (cylinder :radius 0.03 :from [0 7 0] :to [0 9.7 0]) (translate [0 7 0] (cone :radius 0.34 :height 0.3))))
       (paint m-glow (translate [0 6.65 0] (box :size [0.34 0.5 0.34])))
       (paint m-iron (translate [0 6.36 0] (box :size [0.46 0.1 0.46]))))))))
 ; The short wall between gate and cloister: a statue niche in front, a blind arch behind, a parapet on top.
@@ -1090,7 +1090,7 @@
     (paint m-stone-dark (k-block 21 23.3 0 1.2 -84.8 -80.6))
     (paint m-trim (union
       (translate [22.45 1.9 -84.6] (k-frame 1.1 4.4 0.18 0.5))
-      (translate [22.45 7.75 -84.6] (extrude 0.4 (difference (circle :r 0.62) (k-quatrefoil 0.54))))
+      (translate [22.45 7.75 -84.6] (extrude 0.4 (difference (circle :radius 0.62) (k-quatrefoil 0.54))))
       (translate [22.45 2.3 -84.75] (box :size [1.2 0.3 0.7]))
       (translate [21.95 1.5 -80.7] (k-frame 1.1 4.8 0.16 0.4))
       (k-block 20.9 23.4 9 9.35 -84.9 -80.5)))
@@ -1109,7 +1109,7 @@
     (forecourt-ceiling)))
 
 ; THE COURT: inlaid paving and the fountain.
-(defn forecourt-disc [r y0 y1] (cylinder :r r :from [0 y0 0] :to [0 y1 0]))
+(defn forecourt-disc [r y0 y1] (cylinder :radius r :from [0 y0 0] :to [0 y1 0]))
 ; A flat quatrefoil pool, so low that the view from the gate to the altar stays open.
 (defn forecourt-plan [h p] (extrude h :axis [0 1 0] p))
 (defn forecourt-pool []
@@ -1117,17 +1117,17 @@
     (paint m-trim (translate [0 0.2 0] (forecourt-plan 0.5 (difference (k-quatrefoil 6) (k-quatrefoil 5.3)))))
     (paint m-water (translate [0 0.1 0] (forecourt-plan 0.4 (k-quatrefoil 5.5))))
     (paint forecourt-m-leaf-light (for [p [[2.6 0.8] [3.3 -0.4] [-2.9 -0.7] [-0.6 3] [0.7 -3.2] [-3.2 0.6]]]
-      (translate [(dot p [1 0]) 0.31 (dot p [0 1])] (cylinder :r 0.34 :h 0.05))))
+      (translate [(dot p [1 0]) 0.31 (dot p [0 1])] (cylinder :radius 0.34 :height 0.05))))
     (paint forecourt-m-lily (for [p [[2.6 0.8] [-2.9 -0.7] [0.7 -3.2]]]
-      (translate [(dot p [1 0]) 0.36 (dot p [0 1])] (cone :r 0.08 :top 0.2 :h 0.16)))))))
+      (translate [(dot p [1 0]) 0.36 (dot p [0 1])] (cone :radius 0.08 :top 0.2 :height 0.16)))))))
 ; A drift of flowers: nx by nz blooms, 0.3 apart, centred. Painted by the caller.
 (defn forecourt-blooms [nx nz]
   (translate [(* -0.15 (- nx 1)) 0.36 (* -0.15 (- nz 1))]
-    (array :count nz :axis [0 0 0.3] (array :count nx :axis [0.3 0 0] (sphere :r 0.14)))))
+    (array :count nz :axis [0 0 0.3] (array :count nx :axis [0.3 0 0] (sphere :radius 0.14)))))
 ; Clipped yew: a cone with a ball on top, h high.
 (defn forecourt-yew [h]
-  (paint forecourt-m-leaf (union (cone :r (* 0.28 h) :top (* 0.05 h) :from [0 0 0] :to [0 (* 0.8 h) 0])
-    (translate [0 (* 0.88 h) 0] (sphere :r (* 0.12 h))))))
+  (paint forecourt-m-leaf (union (cone :radius (* 0.28 h) :top (* 0.05 h) :from [0 0 0] :to [0 (* 0.8 h) 0])
+    (translate [0 (* 0.88 h) 0] (sphere :radius (* 0.12 h))))))
 ; One garden bed, 12.8 by 12, centred: box hedges, diagonal walks of flowers and an urn in the middle.
 (defn forecourt-parterre []
   (union
@@ -1149,8 +1149,8 @@
 (defn forecourt-urn []
   (union
     (paint m-trim (union (translate [0 0.35 0] (box :size [0.9 0.7 0.9])) (translate [0 0.75 0] (box :size [1.1 0.14 1.1]))
-      (cone :r 0.2 :top 0.62 :from [0 0.8 0] :to [0 1.6 0]) (translate [0 1.6 0] (torus :r 0.6 :tube 0.09))))
-    (paint forecourt-m-leaf (translate [0 2.05 0] (sphere :r 0.68)))))
+      (cone :radius 0.2 :top 0.62 :from [0 0.8 0] :to [0 1.6 0]) (translate [0 1.6 0] (torus :radius 0.6 :tube 0.09))))
+    (paint forecourt-m-leaf (translate [0 2.05 0] (sphere :radius 0.68)))))
 (defn forecourt-court []
   (translate [0 0 -62] (mirror [1 0 0] (mirror [0 0 1] (translate [13.6 0 12] (forecourt-parterre))))))
 (defn forecourt-paving []
@@ -1190,10 +1190,10 @@
 ; A round tree h high, trunk at the origin.
 (defn forecourt-tree [h m]
   (scale (/ h 6) (union
-    (paint m-wood (cone :r 0.24 :top 0.13 :from [0 -0.2 0] :to [0 3.6 0]))
-    (paint m (union (translate [0 4.3 0] (sphere :r 1.5)) (translate [0.9 3.7 0.4] (sphere :r 1)) (translate [-0.8 3.8 -0.5] (sphere :r 1.05))
-      (translate [-0.3 3.6 0.9] (sphere :r 0.95)) (translate [0.3 5.2 -0.2] (sphere :r 0.95))
-      (translate [0.2 3.6 -1] (sphere :r 0.9)) (translate [1.1 4.6 -0.4] (sphere :r 0.75)) (translate [-1 4.7 0.5] (sphere :r 0.8)) (translate [0.4 4.7 1] (sphere :r 0.75)))))))
+    (paint m-wood (cone :radius 0.24 :top 0.13 :from [0 -0.2 0] :to [0 3.6 0]))
+    (paint m (union (translate [0 4.3 0] (sphere :radius 1.5)) (translate [0.9 3.7 0.4] (sphere :radius 1)) (translate [-0.8 3.8 -0.5] (sphere :radius 1.05))
+      (translate [-0.3 3.6 0.9] (sphere :radius 0.95)) (translate [0.3 5.2 -0.2] (sphere :radius 0.95))
+      (translate [0.2 3.6 -1] (sphere :radius 0.9)) (translate [1.1 4.6 -0.4] (sphere :radius 0.75)) (translate [-1 4.7 0.5] (sphere :radius 0.8)) (translate [0.4 4.7 1] (sphere :radius 0.75)))))))
 ; Chest tomb with a lying figure, head towards -z.
 (defn forecourt-tomb []
   (union
@@ -1213,18 +1213,18 @@
     (paint m-stone (difference (forecourt-disc 1.3 0 1.1) (forecourt-disc 0.95 0.5 2)))
     (paint m-trim (difference (forecourt-disc 1.42 1 1.25) (forecourt-disc 0.92 0.5 2)))
     (paint m-water (forecourt-disc 1 0.3 0.65))
-    (paint m-wood (union (mirror [1 0 0] (k-block 1.05 1.25 0 3.2 -0.12 0.12)) (cylinder :r 0.12 :from [-1.2 2.6 0] :to [1.2 2.6 0])
-      (translate [0.2 1.75 0] (cone :r 0.2 :top 0.26 :h 0.4))))
-    (paint m-iron (cylinder :r 0.03 :from [0.2 1.9 0] :to [0.2 2.6 0]))
+    (paint m-wood (union (mirror [1 0 0] (k-block 1.05 1.25 0 3.2 -0.12 0.12)) (cylinder :radius 0.12 :from [-1.2 2.6 0] :to [1.2 2.6 0])
+      (translate [0.2 1.75 0] (cone :radius 0.2 :top 0.26 :height 0.4))))
+    (paint m-iron (cylinder :radius 0.03 :from [0.2 1.9 0] :to [0.2 2.6 0]))
     (paint m-roof (translate [0 3.1 0] (k-spire 1.6 1.7)))
     (paint m-gold (translate [0 4.75 0] (k-finial 0.16)))))
 ; Tall wayside cross on steps.
 (defn forecourt-cross []
   (union
     (paint m-stone (for [i (range 3)] (forecourt-disc (- 2.2 (* 0.55 i)) -0.1 (* 0.3 (+ i 1)))))
-    (paint m-trim (union (cone :r 0.32 :top 0.2 :from [0 0.8 0] :to [0 5.6 0]) (k-block -0.45 0.45 0.8 1.7 -0.45 0.45)
+    (paint m-trim (union (cone :radius 0.32 :top 0.2 :from [0 0.8 0] :to [0 5.6 0]) (k-block -0.45 0.45 0.8 1.7 -0.45 0.45)
       (translate [0 5.6 0] (box :size [0.75 0.3 0.75])) (k-block -0.16 0.16 5.6 8 -0.14 0.14) (k-block -0.8 0.8 6.9 7.2 -0.14 0.14)
-      (translate [0 7.05 0] (rotate [(/ pi 2) 0 0] (torus :r 0.55 :tube 0.08)))))))
+      (translate [0 7.05 0] (rotate [(/ pi 2) 0 0] (torus :radius 0.55 :tube 0.08)))))))
 (defn forecourt-garden []
   (union
     (mirror [1 0 0] (union
@@ -1251,9 +1251,9 @@
 ; THE GREAT STAIR: two flights and a landing between walls, from y = 0 at z = -88 down to y = -6 at z = -103.
 (defn forecourt-lamp []
   (union
-    (paint m-iron (union (cylinder :r 0.09 :from [0 0 0] :to [0 3.4 0]) (cone :r 0.35 :top 0.09 :from [0 0 0] :to [0 0.7 0])
+    (paint m-iron (union (cylinder :radius 0.09 :from [0 0 0] :to [0 3.4 0]) (cone :radius 0.35 :top 0.09 :from [0 0 0] :to [0 0.7 0])
       (k-block -0.7 0.7 2.9 3 -0.05 0.05)
-      (for [x [-0.7 0 0.7]] (translate [x (if (= x 0) 4 3.6) 0] (cone :r 0.32 :h 0.35)))))
+      (for [x [-0.7 0 0.7]] (translate [x (if (= x 0) 4 3.6) 0] (cone :radius 0.32 :height 0.35)))))
     (paint m-glass-gold (for [x [-0.7 0 0.7]] (translate [x (if (= x 0) 3.6 3.2) 0] (box :size [0.36 0.5 0.36]))))))
 (defn forecourt-stair []
   (union
@@ -1281,7 +1281,7 @@
 
 ; THE GROUND: lawn, approach and cypresses.
 (defn forecourt-cypress []
-  (union (paint m-wood (cylinder :r 0.25 :from [0 -0.2 0] :to [0 1.5 0]))
+  (union (paint m-wood (cylinder :radius 0.25 :from [0 -0.2 0] :to [0 1.5 0]))
     (paint m-ground (revolve (polygon (for [i (range 25)] (let [t (/ i 24)]
       [(- (* 1.6 (sin (* pi (sqrt t)))) 0.03) (+ 0.8 (* 11.6 t))])))))))
 ; A round lawn bed with a ring of flowers and a tree, for the front lawns.
@@ -1289,8 +1289,8 @@
   (union
     (paint m-paving (difference (forecourt-disc 6.4 -0.2 0.07) (forecourt-disc 5.2 -1 1)))
     (paint forecourt-m-leaf (difference (forecourt-disc 5.1 0 0.6) (forecourt-disc 4.7 -1 1)))
-    (paint forecourt-m-lily (translate [0 0.2 0] (ring 24 (translate [4.1 0 0] (sphere :r 0.32)))))
-    (paint forecourt-m-violet (translate [0 0.2 0] (ring 18 (translate [3.2 0 0] (sphere :r 0.32)))))
+    (paint forecourt-m-lily (translate [0 0.2 0] (ring 24 (translate [4.1 0 0] (sphere :radius 0.32)))))
+    (paint forecourt-m-violet (translate [0 0.2 0] (ring 18 (translate [3.2 0 0] (sphere :radius 0.32)))))
     (forecourt-tree 9 m-ground)))
 (defn forecourt-ground []
   (union
@@ -1342,7 +1342,7 @@
       (for [s [-1 1]] (union (interior-head (* s 10.9) 5.6 5.5 -25 14.5) (interior-head (* s 10.9) 5.6 5.5 25.5 43)))))
     (paint m-stone (union
       (k-block -5.8 5.8 -0.5 17 -27.5 44) (k-block -24 24 -0.5 17 14.2 25.8)
-      (translate [0 8.35 44] (cylinder :r 5.8 :h 17.7))
+      (translate [0 8.35 44] (cylinder :radius 5.8 :height 17.7))
       (k-block -5.8 5.8 10 30 14.2 25.8)
       (interior-tunnel 0 5.2 5.4 -34.6 -27)
       (for [s [-1 1]] (union (k-block (- (* s 10.9) 2.8) (+ (* s 10.9) 2.8) -0.5 5.5 -25 14.5) (k-block (- (* s 10.9) 2.8) (+ (* s 10.9) 2.8) -0.5 5.5 25.5 43)
@@ -1353,15 +1353,15 @@
 (defn interior-diagonal [a h l t]
   (sweep (polyline (for [i (range 17)] (let [s (sin (* (- i 8) (/ pi 16.2)))]
       [(* a s) (+ h (sqrt (max 0 (- (* 4 a a) (* a a (+ 1 (abs s)) (+ 1 (abs s))))))) (* l s)])))
-    (circle :r t)))
+    (circle :radius t)))
 (defn interior-diagonals [a h l t] (union (interior-diagonal a h l t) (interior-diagonal a h (- l) t)))
-(defn interior-boss [y r] (paint m-gold (translate [0 y 0] (union (sphere :r r) (ring 8 (translate [(* 1.05 r) 0 0] (sphere :r (* 0.42 r))))))))
+(defn interior-boss [y r] (paint m-gold (translate [0 y 0] (union (sphere :radius r) (ring 8 (translate [(* 1.05 r) 0 0] (sphere :radius (* 0.42 r))))))))
 ; Gold stars scattered on the webs of a high bay.
 (defn interior-stars []
   (paint m-gold (for [x [-3.6 -1.7 1.7 3.6] z [-1 1]]
     (let [zz (* z (- 2.9 (* 0.42 (abs x)))) y (+ 17 (sqrt (- 134.56 (* (+ 5.8 (abs x)) (+ 5.8 (abs x))))))
           c (+ 17.2 2.3 (sqrt (max 0 (- 51.84 (* (+ 3.6 (abs zz)) (+ 3.6 (abs zz)))))))]
-      (translate [x (max y c) zz] (sphere :r 0.11))))))
+      (translate [x (max y c) zz] (sphere :radius 0.11))))))
 ; One high bay, centred on z = 0: ribs, boss, ridge and stars.
 (defn interior-high [l]
   (union
@@ -1378,9 +1378,9 @@
 
 ; PIERS. Shaft with a base and a capital, standing at the origin.
 (defn interior-shaft [r h]
-  (paint m-trim (union (cylinder :r r :from [0 0 0] :to [0 h 0])
-    (cone :r (* 1.9 r) :top (* 1.2 r) :from [0 0.9 0] :to [0 1.3 0])
-    (cone :r (* 1.05 r) :top (* 1.9 r) :from [0 (- h 0.6) 0] :to [0 (- h 0.12) 0])
+  (paint m-trim (union (cylinder :radius r :from [0 0 0] :to [0 h 0])
+    (cone :radius (* 1.9 r) :top (* 1.2 r) :from [0 0.9 0] :to [0 1.3 0])
+    (cone :radius (* 1.05 r) :top (* 1.9 r) :from [0 (- h 0.6) 0] :to [0 (- h 0.12) 0])
     (translate [0 (- h 0.05) 0] (box :size [(* 4 r) 0.2 (* 4 r)])))))
 ; Clustered pier at a bay line, on the +x side.
 (defn interior-pier []
@@ -1391,7 +1391,7 @@
     (translate [8.15 0 0] (interior-shaft 0.24 5.5))
     (for [z [-0.9 0.9] x [6.3 7 7.7]] (translate [x 0 z] (interior-shaft 0.19 6)))
     (paint m-trim (k-block 5.6 8.3 5.55 5.9 -0.98 0.98))
-    (paint m-gold (translate [5.65 16.3 0] (torus :r 0.4 :tube 0.06)))))
+    (paint m-gold (translate [5.65 16.3 0] (torus :radius 0.4 :tube 0.06)))))
 
 ; Half pier that carries the last arch of a run, against the wall.
 (defn interior-respond []
@@ -1402,7 +1402,7 @@
 ; WALLS. Window seen from inside, on the +x wall at x, facing -x, with jewels in the lights.
 (defn interior-window [x y w h glass gem]
   (translate [x y 0] (interior-turn (union (k-window w h glass)
-    (paint gem (union (translate [0 (+ h (* 0.31 w)) 0.0] (extrude 0.14 (circle :r (* 0.2 w))))
+    (paint gem (union (translate [0 (+ h (* 0.31 w)) 0.0] (extrude 0.14 (circle :radius (* 0.2 w))))
       (for [s [-1 1]] (translate [(* s 0.245 w) (* 0.35 w) 0] (array :count (max 1 (floor (/ (- h (* 0.6 w)) (* 0.3 w)))) :axis [0 (* 0.3 w) 0]
         (extrude 0.14 (rotate (/ pi 4) (rectangle :size (* 0.15 w)))))))))))))
 ; Triforium: a dark gallery behind small arches, n of them in a length, facing -x.
@@ -1414,7 +1414,7 @@
         (translate [(* p (- 0.5 (/ n 2))) 0.25] (array :count n :axis [p 0] (k-arch (* 0.74 p) 1.7))))))
       (translate [0 12.45 -0.1] (box :size [len 0.3 0.55]))
       (translate [0 15.85 -0.1] (box :size [len 0.35 0.6]))
-      (translate [(* p (/ n -2)) 12.6 -0.3] (array :count (+ n 1) :axis [p 0 0] (cylinder :r 0.08 :from [0 0 0] :to [0 2.1 0]))))))))))
+      (translate [(* p (/ n -2)) 12.6 -0.3] (array :count (+ n 1) :axis [p 0 0] (cylinder :radius 0.08 :from [0 0 0] :to [0 2.1 0]))))))))))
 ; Wall of one bay on the +x side, centred on z = 0: moulded arch, triforium and lunette.
 (defn interior-bay []
   (union
@@ -1424,7 +1424,7 @@
       (translate [7 6 0] (interior-turn (k-frame 5.7 0.05 0.35 0.5)))
       (translate [8.15 6 0] (interior-turn (k-frame 6 0.05 0.2 0.35)))))
     ; roundels in the spandrels
-    (paint m-trim (for [z [-3.05 3.05]] (translate [5.78 10.3 z] (interior-turn (extrude 0.3 (difference (circle :r 0.62) (k-quatrefoil 0.55)))))))
+    (paint m-trim (for [z [-3.05 3.05]] (translate [5.78 10.3 z] (interior-turn (extrude 0.3 (difference (circle :radius 0.62) (k-quatrefoil 0.55)))))))
     (interior-triforium 6.6 7)
     (paint m-stone (translate [5.95 17.2 0] (extrude 0.12 :axis [1 0 0] (k-arch 7.15 2.3))))
     (paint m-trim (translate [5.75 17.1 0] (box :size [0.4 0.5 7.2])))))
@@ -1448,7 +1448,7 @@
 ; Rose of radius r facing -z, with a moulded square of tracery round it.
 (defn interior-rose [r]
   (union (k-rose r 16)
-    (paint m-trim (rotate [(/ pi 2) 0 0] (torus :r (* 1.12 r) :tube 0.12)))))
+    (paint m-trim (rotate [(/ pi 2) 0 0] (torus :radius (* 1.12 r) :tube 0.12)))))
 ; End wall of a transept arm, facing -z: door, lancets and rose.
 (defn interior-end []
   (union
@@ -1487,14 +1487,14 @@
       (paint m-trim (translate [0 28.1 5.7] (box :size [11.6 0.4 0.7])))
       (for [s [-1 1]] (translate [(* s 2.5) 29.1 5.72] (k-window 2.7 3.4 m-glass-blue)))
       (paint m-trim (translate [0 30 5.7] (extrude 0.4 (difference (k-arch 11.6 0.1) (translate [0 -0.1] (k-arch 11 0.15))))))
-      (paint m-gold (translate [0 35.6 5.75] (extrude 0.2 (difference (circle :r 1) (k-quatrefoil 0.9))))))))
+      (paint m-gold (translate [0 35.6 5.75] (extrude 0.2 (difference (circle :radius 1) (k-quatrefoil 0.9))))))))
     (paint m-trim (union (interior-diagonals 5.75 30 5.75 0.2)
       (translate [0 39.95 0] (union (box :size [11.4 0.3 0.3]) (box :size [0.3 0.3 11.4])))
       ; liernes: an eight-pointed star round the crown
-      (translate [0 39.5 0] (union (rotate [(/ pi 2) 0 0] (extrude 0.3 (difference (circle :r 1.7) (circle :r 1.45))))))))
+      (translate [0 39.5 0] (union (rotate [(/ pi 2) 0 0] (extrude 0.3 (difference (circle :radius 1.7) (circle :radius 1.45))))))))
     (paint m-gold (mirror [1 0 0] (mirror [0 0 1] (for [p [[1.6 3.4] [3.4 1.6] [2.4 4.8] [4.8 2.4] [1 5] [5 1]]]
-      (let [a (+ 5.8 (min (dot p [1 0]) (dot p [0 1])))] (translate [(dot p [1 0]) (+ 30 (sqrt (- 134.56 (* a a)))) (dot p [0 1])] (sphere :r 0.15)))))))
-    (translate [0 39.6 0] (paint m-gold (union (sphere :r 0.7) (ring 8 (translate [1.05 0 0] (sphere :r 0.3)))))))))
+      (let [a (+ 5.8 (min (dot p [1 0]) (dot p [0 1])))] (translate [(dot p [1 0]) (+ 30 (sqrt (- 134.56 (* a a)))) (dot p [0 1])] (sphere :radius 0.15)))))))
+    (translate [0 39.6 0] (paint m-gold (union (sphere :radius 0.7) (ring 8 (translate [1.05 0 0] (sphere :radius 0.3)))))))))
 
 ; The apse, about z = 44: four ribs, three tall windows, blind arcade below.
 (defn interior-apse []
@@ -1502,12 +1502,12 @@
     (for [a [-67.5 -22.5 22.5 67.5]] (rotate [0 (* a (/ pi 180)) 0] (union
       (translate [0 0 5.65] (interior-shaft 0.26 17))
       (paint m-trim (sweep (polyline (for [i (range 9)] (let [s (sin (* i (/ pi 16.2)))]
-        [0 (+ 17 (sqrt (max 0 (- 134.56 (* 33.64 (+ 1 s) (+ 1 s)))))) (* 5.75 s)]))) (circle :r 0.17))))))
+        [0 (+ 17 (sqrt (max 0 (- 134.56 (* 33.64 (+ 1 s) (+ 1 s)))))) (* 5.75 s)]))) (circle :radius 0.17))))))
     (for [a [-45 0 45]] (rotate [0 (* a (/ pi 180)) 0] (translate [0 8.2 5.5] (union
       (k-window 3 8.6 (if (= a 0) m-glass-red m-glass-blue))
-      (paint m-glass-gold (union (translate [0 9.53 0] (extrude 0.14 (circle :r 0.6)))
+      (paint m-glass-gold (union (translate [0 9.53 0] (extrude 0.14 (circle :radius 0.6)))
         (for [s [-1 1]] (translate [(* s 0.735) 1.2 0] (array :count 7 :axis [0 0.95 0] (extrude 0.14 (rotate (/ pi 4) (rectangle :size 0.45))))))))))))
-    (paint m-trim (intersection (k-block -7 7 0 20 0.2 7) (for [y [7.6 17]] (translate [0 y 0] (torus :r 5.75 :tube 0.2)))))
+    (paint m-trim (intersection (k-block -7 7 0 20 0.2 7) (for [y [7.6 17]] (translate [0 y 0] (torus :radius 5.75 :tube 0.2)))))
     (interior-boss 26.9 0.6))))
 
 ; The west wall, the passage to the doors, and its rose.
@@ -1522,17 +1522,17 @@
 (defn interior-floor []
   (union
     (paint m-paving (union (k-block -5.9 5.9 -0.2 0.1 -27.5 44) (k-block -24 24 -0.2 0.1 14 26)
-      (translate [0 -0.05 44] (cylinder :r 5.85 :h 0.3)) (k-block -2.6 2.6 -0.2 0.1 -34.6 -27)
+      (translate [0 -0.05 44] (cylinder :radius 5.85 :height 0.3)) (k-block -2.6 2.6 -0.2 0.1 -34.6 -27)
       (for [s [-1 1]] (k-block (- (* s 9.8) 4) (+ (* s 9.8) 4) -0.2 0.1 -25 43))))
     (paint m-stone-dark (mirror [1 0 0] (union (k-block 1.75 1.95 0 0.11 -27.5 13) (k-block 4.75 5 0 0.11 -27.5 13) (k-block 10.75 11.05 0 0.11 -25 14))))
     (paint m-marble (translate [0 0.02 -26] (array :count 20 :axis [0 0 2] (interior-tile 1.15))))
     (paint m-marble (mirror [1 0 0] (translate [3.35 0.02 -26] (array :count 20 :axis [0 0 2] (interior-tile 0.9)))))
     ; the great star in the crossing
     (translate [0 0 20] (union
-      (paint m-stone-dark (cylinder :r 5 :from [0 0 0] :to [0 0.11 0]))
-      (paint m-marble (cylinder :r 4.7 :from [0 0 0] :to [0 0.12 0]))
+      (paint m-stone-dark (cylinder :radius 5 :from [0 0 0] :to [0 0.11 0]))
+      (paint m-marble (cylinder :radius 4.7 :from [0 0 0] :to [0 0.12 0]))
       (paint m-stone-dark (ring 8 (extrude 0.26 :axis [0 1 0] (polygon [[0.9 -0.75] [4.5 0] [0.9 0.75]]))))
-      (paint m-gold (cylinder :r 0.9 :from [0 0 0] :to [0 0.14 0]))))))
+      (paint m-gold (cylinder :radius 0.9 :from [0 0 0] :to [0 0.14 0]))))))
 
 ; ASSEMBLY of the inside. Bay lines at z -28, -20 .. 12 and 28, 36, 44.
 (defn interior-side []
@@ -1599,10 +1599,10 @@
     (paint m-gold (union (k-block -0.8 0.8 9 9.5 -0.25 0.45) (translate [0 9.4 0.1] (sanctuary-spirelet 0.55 3))))))
 ; Candle and its stick: foot at the origin, stick h high.
 (defn sanctuary-candle [h]
-  (union (paint m-gold (union (cone :r 0.17 :top 0.05 :from [0 0 0] :to [0 0.16 0]) (cylinder :r 0.04 :from [0 0 0] :to [0 h 0])
-      (translate [0 (* 0.5 h) 0] (sphere :r 0.085)) (cone :r 0.04 :top 0.13 :from [0 (- h 0.1) 0] :to [0 h 0])))
-    (paint m-marble (cylinder :r 0.045 :from [0 h 0] :to [0 (+ h 0.45) 0]))
-    (paint m-glow (cone :r 0.05 :from [0 (+ h 0.44) 0] :to [0 (+ h 0.66) 0]))))
+  (union (paint m-gold (union (cone :radius 0.17 :top 0.05 :from [0 0 0] :to [0 0.16 0]) (cylinder :radius 0.04 :from [0 0 0] :to [0 h 0])
+      (translate [0 (* 0.5 h) 0] (sphere :radius 0.085)) (cone :radius 0.04 :top 0.13 :from [0 (- h 0.1) 0] :to [0 h 0])))
+    (paint m-marble (cylinder :radius 0.045 :from [0 h 0] :to [0 (+ h 0.45) 0]))
+    (paint m-glow (cone :radius 0.05 :from [0 (+ h 0.44) 0] :to [0 (+ h 0.66) 0]))))
 ; Three marble steps, the altar with its cross and candles, the reredos behind it and the candle stands.
 (defn sanctuary-altar []
   (union
@@ -1612,17 +1612,17 @@
       (paint m-marble (union (k-block -1.9 1.9 0 1.1 -0.5 0.5) (k-block -2.1 2.1 1.05 1.2 -0.65 0.6) (k-block -2.05 2.05 0 0.15 -0.6 0.6)))
       (paint m-gold (translate [-1.5 0.2 -0.52] (array :count 6 :axis [0.6 0 0] (k-frame 0.4 0.4 0.05 0.1))))
       (paint m-cloth (union (k-block -0.6 0.6 0.5 1.23 -0.68 0.6)))
-      (paint m-gold (union (cone :r 0.25 :top 0.06 :from [0 1.2 0] :to [0 1.5 0]) (cylinder :r 0.05 :from [0 1.2 0] :to [0 2.7 0]) (cylinder :r 0.05 :from [-0.4 2.3 0] :to [0.4 2.3 0])))
+      (paint m-gold (union (cone :radius 0.25 :top 0.06 :from [0 1.2 0] :to [0 1.5 0]) (cylinder :radius 0.05 :from [0 1.2 0] :to [0 2.7 0]) (cylinder :radius 0.05 :from [-0.4 2.3 0] :to [0.4 2.3 0])))
       (mirror [1 0 0] (for [x [0.75 1.2 1.65]] (translate [x 1.2 0.1] (sanctuary-candle 0.7))))))
     (translate [0 0.65 45.4] (sanctuary-reredos))
     (mirror [1 0 0] (for [p [[3.4 0.7 42.2] [4.1 0.5 41.05]]] (translate p (sanctuary-candle 2.1))))))
 ; Choir stalls: six seats a side under gabled canopies. Modelled facing -z along x.
 (defn sanctuary-stall []
   (union
-    (paint m-wood (union (k-block -0.55 0.55 0.2 0.75 -0.55 0.1) (k-block -0.64 -0.54 0 1.35 -0.65 0.2) (translate [-0.59 1.38 -0.55] (scale 0.5 (capsule :r 0.1 :h 0.4)))
+    (paint m-wood (union (k-block -0.55 0.55 0.2 0.75 -0.55 0.1) (k-block -0.64 -0.54 0 1.35 -0.65 0.2) (translate [-0.59 1.38 -0.55] (scale 0.5 (capsule :radius 0.1 :height 0.4)))
       (translate [0 1.5 0.03] (k-frame 0.8 1.1 0.08 0.14))
       (translate [0 3.05 -0.55] (extrude 0.12 (difference (union (translate [0 0.45] (rectangle :size [1.28 0.9])) (translate [0 0.8] (k-gable 1.28 1.1))) (k-arch 0.95 0.05) (translate [0 1.15] (k-quatrefoil 0.2)))))))
-    (paint m-gold (union (translate [0 4.9 -0.55] (k-finial 0.1)) (translate [-0.56 3.9 -0.55] (cone :r 0.07 :from [0 0 0] :to [0 0.8 0]))))))
+    (paint m-gold (union (translate [0 4.9 -0.55] (k-finial 0.1)) (translate [-0.56 3.9 -0.55] (cone :radius 0.07 :from [0 0 0] :to [0 0.8 0]))))))
 (defn sanctuary-stalls []
   (sanctuary-inward 4.7 34.5 (union
     (paint m-wood (union (k-block -4 4 0 3.3 0.1 0.35) (k-block -4 4 3.2 3.95 -0.5 0.35) (k-block -4 4 0 0.22 -0.9 0.1)
@@ -1639,45 +1639,45 @@
         (translate [2.79 4.75] (array :count 3 :axis [0.88 0] (k-quatrefoil 0.27))))))))
     (paint m-gold (union (k-frame 3.3 2.3 0.1 0.42) (k-block -5.7 5.7 5.4 5.6 -0.25 0.25) (k-block -5.7 -1.8 1.1 1.22 -0.22 0.22) (k-block 1.8 5.7 1.1 1.22 -0.22 0.22)
       (translate [-5.25 5.6 0] (array :count 15 :axis [0.75 0 0] (k-finial 0.13)))
-      (cylinder :r 0.08 :from [0 5.5 0] :to [0 8.4 0]) (cylinder :r 0.08 :from [-0.75 7.6 0] :to [0.75 7.6 0])
-      (mirror [1 0 0] (union (translate [2.35 0.15 -0.15] (array :count 4 :axis [0.88 0 0] (k-frame 0.55 0.35 0.05 0.12))) (translate [0.8 7.6 0] (sphere :r 0.14)))) (translate [0 8.45 0] (sphere :r 0.14))))
+      (cylinder :radius 0.08 :from [0 5.5 0] :to [0 8.4 0]) (cylinder :radius 0.08 :from [-0.75 7.6 0] :to [0.75 7.6 0])
+      (mirror [1 0 0] (union (translate [2.35 0.15 -0.15] (array :count 4 :axis [0.88 0 0] (k-frame 0.55 0.35 0.05 0.12))) (translate [0.8 7.6 0] (sphere :radius 0.14)))) (translate [0 8.45 0] (sphere :radius 0.14))))
     (mirror [1 0 0] (translate [1.3 5.6 0] (figures-angel 1.6))))))
 ; Pews: 23 rows on each side of the aisle, facing the altar.
 (defn sanctuary-pews []
   (translate [3.15 0.1 -19.5] (array :count 23 :axis [0 0 1.2] (paint m-wood (union
     (k-block -1.7 1.7 0.42 0.5 -0.2 0.3) (k-block -1.7 1.7 0.3 1 -0.28 -0.2) (k-block -1.7 1.7 0.98 1.05 -0.33 -0.15)
     (for [x [-1.7 1.7]] (union (translate [x 0 0] (extrude 0.12 :axis [1 0 0] (polygon [[-0.35 0] [0.38 0] [0.38 0.6] [0 0.72] [-0.12 1.15] [-0.35 1.15]])))
-      (translate [x 1.18 -0.23] (sphere :r 0.12)))))))))
+      (translate [x 1.18 -0.23] (sphere :radius 0.12)))))))))
 ; Pulpit at the last pier of the nave: octagonal drum on a stem, sounding board above, stair behind.
 (defn sanctuary-oct [r y0 y1] (translate [0 (/ (+ y0 y1) 2) 0] (intersection (for [i (range 4)] (rotate [0 (* i (/ pi 4)) 0] (box :size [(* 2 r) (- y1 y0) (* 2.2 r)]))))))
 (defn sanctuary-pulpit []
   (translate [4.2 0.1 11.2] (union
-    (paint m-marble (union (sanctuary-oct 0.75 0 0.25) (cylinder :r 0.28 :from [0 0.2 0] :to [0 1.6 0]) (cone :r 0.3 :top 0.9 :from [0 1.2 0] :to [0 1.95 0])))
+    (paint m-marble (union (sanctuary-oct 0.75 0 0.25) (cylinder :radius 0.28 :from [0 0.2 0] :to [0 1.6 0]) (cone :radius 0.3 :top 0.9 :from [0 1.2 0] :to [0 1.95 0])))
     (paint m-wood (union (difference (sanctuary-oct 0.92 1.9 3.05) (sanctuary-oct 0.78 2.1 3.2))
       (k-block 0.75 0.95 1.9 5.3 -0.5 0.5) (sanctuary-oct 1.1 5.1 5.4) (translate [0 5.4 0] (k-spire 0.85 2.4))
       (for [i (range 8)] (k-block 0.1 0.95 0 (- 2 (* 0.25 i)) (+ 0.8 (* 0.28 i)) (+ 1.1 (* 0.28 i))))))
     (paint m-gold (union (sanctuary-oct 1 3 3.1) (sanctuary-oct 0.98 1.88 1.98) (sanctuary-oct 1.16 5.05 5.15) (translate [0 7.7 0] (k-finial 0.18))
-      (ring 8 (translate [0 2.05 -0.94] (k-frame 0.42 0.45 0.05 0.08))) (ring 8 (rotate [0 (/ pi 8) 0] (translate [1.16 5.35 0] (cone :r 0.09 :from [0 0 0] :to [0 0.6 0])))))))))
+      (ring 8 (translate [0 2.05 -0.94] (k-frame 0.42 0.45 0.05 0.08))) (ring 8 (rotate [0 (/ pi 8) 0] (translate [1.16 5.35 0] (cone :radius 0.09 :from [0 0 0] :to [0 0.6 0])))))))))
 ; Hanging light: rings of candles at y = 0, radius r, on a chain that reaches up to y = top.
 (defn sanctuary-corona [r n top]
   (union
-    (paint m-iron (union (torus :r r :tube 0.07) (translate [0 0.16 0] (torus :r r :tube 0.04)) (cylinder :r 0.05 :from [0 (* 1.1 r) 0] :to [0 top 0])
-      (ring 6 (cylinder :r 0.03 :from [r 0 0] :to [0.05 (* 1.3 r) 0]))
-      (translate [0 (* 0.75 r) 0] (torus :r (* 0.55 r) :tube 0.05))))
-    (paint m-gold (union (ring n (translate [r 0.1 0] (union (cone :r 0.04 :top 0.14 :h 0.2) (translate [0 -0.2 0] (sphere :r 0.08))))) (translate [0 (* 1.3 r) 0] (sphere :r 0.22))
-      (ring 8 (translate [(* 0.55 r) (* 0.75 r) 0] (cone :r 0.04 :top 0.12 :h 0.2)))))
-    (paint m-marble (union (ring n (cylinder :r 0.05 :from [r 0.18 0] :to [r 0.5 0])) (ring 8 (translate [(* 0.55 r) (* 0.75 r) 0] (cylinder :r 0.05 :from [0 0.08 0] :to [0 0.4 0])))))
-    (paint m-glow (union (ring n (translate [r 0.62 0] (cone :r 0.065 :h 0.26))) (ring 8 (translate [(* 0.55 r) (+ (* 0.75 r) 0.52) 0] (cone :r 0.065 :h 0.26)))))))
+    (paint m-iron (union (torus :radius r :tube 0.07) (translate [0 0.16 0] (torus :radius r :tube 0.04)) (cylinder :radius 0.05 :from [0 (* 1.1 r) 0] :to [0 top 0])
+      (ring 6 (cylinder :radius 0.03 :from [r 0 0] :to [0.05 (* 1.3 r) 0]))
+      (translate [0 (* 0.75 r) 0] (torus :radius (* 0.55 r) :tube 0.05))))
+    (paint m-gold (union (ring n (translate [r 0.1 0] (union (cone :radius 0.04 :top 0.14 :height 0.2) (translate [0 -0.2 0] (sphere :radius 0.08))))) (translate [0 (* 1.3 r) 0] (sphere :radius 0.22))
+      (ring 8 (translate [(* 0.55 r) (* 0.75 r) 0] (cone :radius 0.04 :top 0.12 :height 0.2)))))
+    (paint m-marble (union (ring n (cylinder :radius 0.05 :from [r 0.18 0] :to [r 0.5 0])) (ring 8 (translate [(* 0.55 r) (* 0.75 r) 0] (cylinder :radius 0.05 :from [0 0.08 0] :to [0 0.4 0])))))
+    (paint m-glow (union (ring n (translate [r 0.62 0] (cone :radius 0.065 :height 0.26))) (ring 8 (translate [(* 0.55 r) (+ (* 0.75 r) 0.52) 0] (cone :radius 0.065 :height 0.26)))))))
 (defn sanctuary-lights []
   (union
     (translate [0 12.5 -20] (array :count 4 :axis [0 0 8] (sanctuary-corona 1.35 12 15)))
     (translate [0 14 20] (sanctuary-corona 3.2 24 26.6))))
 ; Organ on its gallery against the west wall. Modelled facing -z, then turned to face the altar.
 (defn sanctuary-pipe [x z r y0 h]
-  (union (cone :r 0.05 :top r :from [x y0 z] :to [x (+ y0 0.4) z]) (cylinder :r r :from [x (+ y0 0.4) z] :to [x (+ y0 h) z])))
+  (union (cone :radius 0.05 :top r :from [x y0 z] :to [x (+ y0 0.4) z]) (cylinder :radius r :from [x (+ y0 0.4) z] :to [x (+ y0 h) z])))
 (defn sanctuary-tower [r h]
   (union
-    (paint m-wood (union (cone :r 0.25 :top (* 1.15 r) :from [0 7.4 0] :to [0 8.5 0]) (cylinder :r (* 1.15 r) :from [0 8.4 0] :to [0 8.7 0]) (translate [0 (+ 8.7 h) 0] (cylinder :r (* 1.2 r) :h 0.35))
+    (paint m-wood (union (cone :radius 0.25 :top (* 1.15 r) :from [0 7.4 0] :to [0 8.5 0]) (cylinder :radius (* 1.15 r) :from [0 8.4 0] :to [0 8.7 0]) (translate [0 (+ 8.7 h) 0] (cylinder :radius (* 1.2 r) :height 0.35))
       (k-block (* -0.8 r) (* 0.8 r) 8 (+ 8.6 h) 0 0.9)))
     (paint m-gold (union (for [i (range 7)] (let [a (* (- i 3) 0.5)] (sanctuary-pipe (* 0.85 r (sin a)) (* -0.85 r (cos a)) (* 0.19 r) 8.7 (- h 0.15))))
       (translate [0 (+ 8.85 h) 0] (sanctuary-spirelet (* 0.6 r) 1.5))))))

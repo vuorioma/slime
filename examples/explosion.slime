@@ -1,0 +1,67 @@
+; A blast in the desert, made of volumes. One slider, age, takes it from a flash to a cold cloud.
+(def rock (material :color [0.12 0.1 0.09] :roughness 0.95))
+(def spark (material :color [0 0 0] :emission [30 12 3]))
+
+; The colours of fire by its heat: soot, dull red, orange, and nearly white.
+(defn fire [heat]
+  (interpolate [[0.3 [0 0 0]] [0.6 [0.9 0.12 0.005]] [1 [2.6 0.8 0.05]] [1.5 [6 3.4 0.7]] [2.2 [20 15 8]]] heat))
+
+; Another noise moves each point of this one, so that its lumps curl and fold.
+(defn swirled [at size much]
+  (+ at (* much (- (for [i (range 3)] (noise size :detail 2 :at (+ at (* 7.3 (+ i 1))))) 0.5))))
+
+; Noise eats into the cloud from its outside. Folded at its middle it has creases, which
+; makes the billows round. It is hot deep inside and in the creases, and cools with age.
+(defn blast [age]
+  (let [[x y z] position
+        at (swirled [x (- y (* 1.8 age)) z] 0.7 0.9)
+        billows (abs (- (* 2 (noise 0.7 :detail 4 :at at)) 1))
+        inside (- depth (* 0.55 (- 0.75 billows)))
+        heat (- (+ (* 1.2 depth) (* 1.5 (noise 0.5 :detail 2 :at at))) (+ -0.15 (* 2.4 age) (* 0.4 billows)))]
+    (volume :density (* 18 (interpolate [[-0.05 0] [0.1 1]] inside :ease "smooth"))
+            :color [0.5 0.46 0.42]
+            :emission (fire heat))))
+
+; Only the rough form: a head of lumps on a stem.
+(defn cloud [age]
+  (let [grown (+ 0.4 (* 1.1 (sqrt age)))
+        high (+ 0.4 (* 1.8 age))]
+    (union :smooth 0.25
+      (cone :radius (* 0.75 grown) :top (* 0.45 grown) :from [0 0 0] :to [0 high 0])
+      (for [i (range 24)]
+        (let [turn (* tau (randf [i 1]))
+              far (* grown (sqrt (randf [i 2])))]
+          (translate [(* far (cos turn)) (+ high (* 0.9 grown (randf [i 3]))) (* far (sin turn))]
+            (sphere :radius (* grown (+ 0.3 (* 0.3 (randf [i 4])))))))))))
+
+; Dust that the blast drives over the ground.
+(defn dust [age]
+  (let [wide (+ 0.8 (* 1.6 (sqrt age)))]
+    (paint (volume :density (* 5 (interpolate [[0 0] [0.15 1]] (- depth (* 0.3 (noise 0.5 :detail 4))) :ease "smooth"))
+                   :color [0.75 0.62 0.45])
+      (translate [0 0.05 0] (torus :radius wide :tube 0.35)))))
+
+; Thrown out from the middle, and pulled back down.
+(defn thrown [n age seed piece]
+  (for [i (range n)]
+    (let [turn (* tau (randf [seed i 1]))
+          out (* age (+ 1.5 (* 4 (randf [seed i 2]))))
+          up (- (* age (+ 3 (* 6 (randf [seed i 3])))) (* 4 age age))]
+      (translate [(* out (cos turn)) (max 0.03 up) (* out (sin turn))]
+        (rotate [(* tau (randf [seed i 5])) turn 0]
+          (scale (+ 0.4 (randf [seed i 4])) piece))))))
+
+(defn ground []
+  (let [[x _ z] position
+        scorched (+ (length [x z]) (* 1.5 (noise 0.7 :detail 5)))]
+    (paint (material :roughness 0.95 :bump (* 0.03 (noise 0.15 :detail 4))
+             :color (interpolate [[1.6 [0.03 0.025 0.02]] [3.2 [0.42 0.32 0.21]]] scorched))
+      (translate [0 -0.2 0] (box :size [30 0.4 30])))))
+
+(defn explosion [[age :default 0.35 :range [0.02 1]]]
+  (union
+    (ground)
+    (paint (blast age) (cloud age))
+    (dust age)
+    (paint rock (thrown 40 age 1 (box :size [0.12 0.08 0.1])))
+    (paint spark (thrown 70 age 2 (sphere :radius 0.014)))))

@@ -39,7 +39,7 @@ struct Material {
     // Red, green and blue, and -1. For a textured material, the point of the
     // image that it starts at, and in w the layer of the image in `images`.
     colour: vec4f,
-    // Roughness and metalness, each from 0 to 1, how many units wide and
+    // Roughness, or the density of a volume, and metalness, each from 0 to 1, how many units wide and
     // high the image is on the surface, and 1 for a triplanar image.
     finish: vec4f,
     // The red, green and blue light that the surface gives off by itself, and how
@@ -723,7 +723,8 @@ fn run_fields(sums: ptr<function, Material>, whole: Material, weight: f32, at: v
         switch number { // fields
             case 0u: { made = step.y; } // fields
             case 1u: { // fields
-                var places = array<f32, 8>(q.x, q.y, q.z, normal.x, normal.y, normal.z, at.x, -at.y); // fields
+                var places = array<f32, 9>(q.x, q.y, q.z, normal.x, normal.y, normal.z, at.x, -at.y, 0.0); // fields
+                places[8] = deep; // fields volume
                 made = places[u32(step.y)]; // fields
             } // fields
             case 2u: { made = x + y; } // fields
@@ -750,13 +751,16 @@ fn run_fields(sums: ptr<function, Material>, whole: Material, weight: f32, at: v
                 kept[to + 2u] = picture.colour.b; // fields
                 made = picture.colour.r; // fields
             } // fields
-            case 17u, 18u: { made = nearby(p, normal, step.y, number == 18u); } // fields
+            case 17u, 18u: { made = nearby(p, normal, step.y, number == 18u); } // fields probed
             case 19u: { leaf = materials[first_leaf + u32(step.y)]; } // fields
             case 20u: { leaf.colour = vec4f(clamp(vec3f(kept[to], x, y), vec3f(0.0), vec3f(1.0)), -1.0); } // fields
             case 21u: { leaf.finish.x = clamp(x, 0.0, 1.0); } // fields
             case 22u: { leaf.finish.y = clamp(x, 0.0, 1.0); } // fields
             case 23u: { if x > 0.0 { lay(sums, leaf, weight * x, at, p, normal); } } // fields
             case 24u: { q = p + beside * a; } // fields
+            case 26u: { made = noise(step.y * vec3f(x, y, kept[u32(step.w)]), i32(step.z)); } // fields
+            case 27u: { leaf.finish.x = max(x, 0.0); } // fields
+            case 28u: { leaf.emission = vec4f(max(vec3f(kept[to], x, y), vec3f(0.0)), leaf.emission.w); } // fields
             default: { // fields
                 if round < 2 { // fields
                     heights_beside[round] = x; // fields
@@ -768,7 +772,7 @@ fn run_fields(sums: ptr<function, Material>, whole: Material, weight: f32, at: v
                 } // fields
             } // fields
         } // fields
-        if number < 19u { kept[to] = made; } // fields
+        if number < 19u || number == 26u { kept[to] = made; } // fields
     } // fields
 } // fields
 
@@ -942,6 +946,8 @@ fn fs(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
     let up = vec3f(0.0, 1.0, 0.0);
     let eye = frame.look_at.xyz + orbit(vec3f(0.0, 0.0, -frame.camera.z));
     let ray = orbit(normalize(2.45 * forward + uv.x * right - uv.y * up));
+    records = vec2u(0u, the_volumes().records.x); // volume
+    var behind = frame.rays.w; // volume
 
     // March only the part of the ray inside the model's bounding box.
     // The interpreter never runs for a ray that misses it.
@@ -965,6 +971,7 @@ fn fs(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
     // What is behind a card is hidden, so the ray ends there.
     let card = textureLoad(card_layer, vec2i(pixel.xy), 0); // cards
     if card.w > 0.0 { end = min(end, card.w); color = card.rgb; } // cards
+    if card.w > 0.0 { behind = card.w; } // cards volume
     // The surface is nearer than this to the next sample. The interpreter
     // passes over every part of the model that is farther away.
     var within = FAR;
@@ -979,6 +986,7 @@ fn fs(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
         let enough = max(0.5 * grain(p), select(0.00015, 0.002, last) * t);
         if d < enough { // plain
         if d * held_back < enough { // displace
+            behind = t; // volume
             let light = frame.light.xyz;
             let spread = max(grain(p), 0.0003 * t);
             var normal = normal_at(p, d, spread);
@@ -1004,5 +1012,6 @@ fn fs(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
         // This limit must not pass for a hit when d was held back.
         within = max(within, max(grain(p), 0.0003 * t)); // displace
     }
+    if frame.view.z < 0.5 { color = seen_through(eye, ray, behind, color, pixel.xy); } // volume
     return vec4f(color, 1.0);
 }

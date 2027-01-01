@@ -5,7 +5,7 @@
 
 (defn beads [n]
   (array :count n :axis [0.2 0 0]
-    (difference (elongate [0 0.03 0] (sphere :r 0.095)) (cylinder :r 0.03 :h 1))))
+    (difference (elongate [0 0.03 0] (sphere :radius 0.095)) (cylinder :radius 0.03 :height 1))))
 
 ; The beads of a row that were slid to the left, and the rest at the right.
 (defn row [slid]
@@ -29,6 +29,6 @@
       (for [r (range rods)]
         (translate [0 (* 0.25 (- r (/ (- rods 1) 2))) 0]
           (union
-            (paint steel (cylinder :r 0.025 :from [-1.5 0 0] :to [1.5 0 0]))
+            (paint steel (cylinder :radius 0.025 :from [-1.5 0 0] :to [1.5 0 0]))
             (paint (material :color (nth colours (mod r 5)) :roughness 0.35)
               (row (randn 1 9 [seed r])))))))))

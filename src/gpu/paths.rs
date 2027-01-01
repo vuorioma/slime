@@ -10,10 +10,6 @@ pub(super) struct Paths {
     pub layer: wgpu::BindGroup,
     /// The sums of the light, the colours and the normals of the samples.
     sums: [wgpu::Buffer; 3],
-    /// The light on places of the model, which outlives a picture: it is as right
-    /// from everywhere. And what it was found under.
-    places: wgpu::Buffer,
-    lit: Option<[[f32; 4]; LIGHTING.end - LIGHTING.start]>,
     /// How many samples each pixel has.
     pub taken: u32,
     /// The next one, while its tiles are traced.
@@ -24,13 +20,6 @@ pub(super) struct Paths {
     pub spent: Duration,
     pub slowest: Duration,
 }
-
-/// How many places of the model have their light kept, and what one takes, in bytes:
-/// `Place` in path.wgsl.
-const PLACES: u64 = 1 << 19;
-const PLACE_SIZE: u64 = 20;
-/// The part of a frame that changes the light: the sun, the look and the limits of rays.
-const LIGHTING: std::ops::Range<usize> = 6..11;
 
 /// What each of the sums of the samples takes for a picture of this size, in bytes.
 fn space([width, height]: [u32; 2]) -> u64 {
@@ -54,7 +43,7 @@ impl Paths {
     /// `Program::light` has been called on.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
-        device: &wgpu::Device,
+        (device, queue): (&wgpu::Device, &wgpu::Queue),
         tracers: &mut Tracers,
         program: &Program,
         frame: &wgpu::Buffer,
@@ -65,9 +54,11 @@ impl Paths {
     ) -> Self {
         let pipeline = tracers.path(device, program);
         let parted = program.glass.as_ref();
-        let parted = parted.map(|glass| Records::parted(device, glass));
+        let parted = parted.map(|glass| Records::parted(device, program, glass));
         let code = parted.as_ref().unwrap_or(code);
-        let bindings = bind(device, &pipeline, frame, code, materials, sky, true);
+        // A blurred sky is only of use for the cards, which no rays go on from.
+        let unused: &[u32] = if program.cards.is_empty() { &[8, 14] } else { &[8] };
+        let bindings = bind(device, &pipeline, frame, code, materials, sky, unused);
         let sums = [(); 3].map(|()| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Sums of the samples"),
@@ -86,7 +77,8 @@ impl Paths {
         };
         let mut buffers = Vec::new();
         if !program.lamps.is_empty() {
-            let lamps = bytemuck::cast_slice(&program.lamps);
+            let lamps = near_lamps::listed(program);
+            let lamps = bytemuck::cast_slice(&lamps);
             buffers.push((1, filled("Lamps", lamps, wgpu::BufferUsages::STORAGE)));
         }
         if let Some(glass) = &program.glass {
@@ -102,15 +94,11 @@ impl Paths {
             let numbers = bytemuck::cast_slice(&numbers);
             buffers.push((2, filled("Glass", numbers, wgpu::BufferUsages::UNIFORM)));
         }
-        // A new buffer is full of zeros.
-        let places = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Light on places"),
-            size: PLACES * PLACE_SIZE,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
         let [light, colours, normals] = &sums;
-        let entries: Vec<_> = [(0, light), (3, colours), (4, normals), (5, &places)]
+        let heights = materials.heights.as_ref();
+        let filler = || tracers.filler(device, program);
+        let coarse = coarse::Coarse::new(device, queue, filler, program, code, heights);
+        let mut entries: Vec<_> = [(0, light), (3, colours), (4, normals)]
             .into_iter()
             .chain(buffers.iter().map(|(binding, buffer)| (*binding, buffer)))
             .map(|(binding, buffer)| wgpu::BindGroupEntry {
@@ -118,6 +106,9 @@ impl Paths {
                 resource: buffer.as_entire_binding(),
             })
             .collect();
+        entries.extend(coarse.entries());
+        let cards = cards::Traced::new(device, queue, program);
+        entries.extend(cards.iter().flat_map(cards::Traced::entries));
         let layer = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Sums of the samples"),
             layout: &pipeline.get_bind_group_layout(1),
@@ -128,26 +119,11 @@ impl Paths {
             bindings,
             layer,
             sums,
-            places,
-            lit: None,
             taken: 0,
             refining: None,
             each: None,
             spent: Duration::ZERO,
             slowest: Duration::ZERO,
-        }
-    }
-
-    /// Forgets the light on the model if this frame has another one than the last.
-    pub fn light(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &Frame) {
-        let mut lit = [[0.0; 4]; LIGHTING.end - LIGHTING.start];
-        lit.copy_from_slice(&frame[LIGHTING]);
-        // Whether the sky shows behind the model lights nothing.
-        lit[7 - LIGHTING.start][3] = 0.0;
-        if self.lit.replace(lit).is_some_and(|before| before != lit) {
-            let mut encoder = device.create_command_encoder(&Default::default());
-            encoder.clear_buffer(&self.places, 0, None);
-            queue.submit([encoder.finish()]);
         }
     }
 

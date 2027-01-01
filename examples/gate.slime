@@ -18,8 +18,8 @@
         (for [i (range 7)]
           (let [x (+ 0.14 (* 0.14 i))]
             (union
-              (cylinder :r 0.014 :from [x -0.95 0] :to [x (rise x) 0])
-              (cone :r 0.034 :from [x (rise x) 0] :to [x (+ (rise x) 0.14) 0]))))
+              (cylinder :radius 0.014 :from [x -0.95 0] :to [x (rise x) 0])
+              (cone :radius 0.034 :from [x (rise x) 0] :to [x (+ (rise x) 0.14) 0]))))
         (for [x [0.03 1.1]] (box :size 0.045 :from [x -1 0] :to [x (rise x) 0]))
         (for [y [-0.95 -0.45]] (box :size 0.035 :from [0.03 y 0] :to [1.1 y 0]))
         (extrude 0.04 (stroke :width 0.04 (polyline (for [i (range 12)] [(* 0.1 i) (- (rise (* 0.1 i)) 0.12)]))))
@@ -27,13 +27,13 @@
           (for [x [0.3 0.58 0.86]]
             (translate [x -0.68] (scale 0.95 (scroll)))))))
     (paint brass
-      (for [i (range 7)] (translate [(+ 0.14 (* 0.14 i)) 0.1 0] (sphere :r 0.032))))))
+      (for [i (range 7)] (translate [(+ 0.14 (* 0.14 i)) 0.1 0] (sphere :radius 0.032))))))
 
 (defn post []
   (union
     (translate [1.4 -0.1 0] (offset 0.02 (box :size [0.36 1.8 0.36])))
     (translate [1.4 0.86 0] (offset 0.015 (box :size [0.5 0.08 0.5])))
-    (translate [1.4 1.12 0] (sphere :r 0.2))))
+    (translate [1.4 1.12 0] (sphere :radius 0.2))))
 
 (defn gate [[open :default 0.35]]
   (mirror [1 0 0]

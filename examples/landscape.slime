@@ -11,15 +11,15 @@
 ; Boughs in tiers, each a cone with snow on its upper half.
 (defn pine [tall]
   (union
-    (paint bark (cylinder :r (* 0.03 tall) :from [0 0 0] :to [0 (* 0.3 tall) 0]))
+    (paint bark (cylinder :radius (* 0.03 tall) :from [0 0 0] :to [0 (* 0.3 tall) 0]))
     (for [i (range 4)]
       (let [y (* tall (+ 0.15 (* 0.2 i)))
             r (* tall (- 0.24 (* 0.045 i)))
             h (* tall 0.3)]
         (translate [0 y 0]
           (union
-            (paint needles (cone :r r :from [0 0 0] :to [0 h 0]))
-            (paint snow (cone :r (* 0.62 r) :from [0 (* 0.42 h) 0] :to [0 (* 1.05 h) 0]))))))))
+            (paint needles (cone :radius r :from [0 0 0] :to [0 h 0]))
+            (paint snow (cone :radius (* 0.62 r) :from [0 (* 0.42 h) 0] :to [0 (* 1.05 h) 0]))))))))
 
 (defn landscape [[height :default 1.3] [lake :default 0.42] [trees :default 70] [tilt :default 0.6]]
   (rotate [(- tilt) 0 0] (scale 0.85

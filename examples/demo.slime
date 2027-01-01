@@ -16,28 +16,28 @@
   (for [i (range panels)]
     (paint (if (= (mod i 2) 0) red cream)
       (rotate [0 (* i (/ tau panels)) 0]
-        (cone :r 0.42 :top 0.05 :from [1.05 1.75 0] :to [0 2.5 0])))))
+        (cone :radius 0.42 :top 0.05 :from [1.05 1.75 0] :to [0 2.5 0])))))
 
 ; ring: one post, or one ball, repeated around y.
 (defn carousel [posts]
   (union
-    (paint cream (translate [0 0.3 0] (cylinder :r 1.5 :h 0.2)))
-    (paint gold (translate [0 0.4 0] (torus :r 1.5 :tube 0.06)))
-    (paint chrome (cylinder :r 0.18 :from [0 0.3 0] :to [0 2.3 0]))
-    (paint gold (ring posts (cylinder :r 0.05 :from [1.2 0.4 0] :to [1.2 1.8 0])))
-    (paint copper (ring posts (translate [1.2 1 0] (sphere :r 0.2))))
+    (paint cream (translate [0 0.3 0] (cylinder :radius 1.5 :height 0.2)))
+    (paint gold (translate [0 0.4 0] (torus :radius 1.5 :tube 0.06)))
+    (paint chrome (cylinder :radius 0.18 :from [0 0.3 0] :to [0 2.3 0]))
+    (paint gold (ring posts (cylinder :radius 0.05 :from [1.2 0.4 0] :to [1.2 1.8 0])))
+    (paint copper (ring posts (translate [1.2 1 0] (sphere :radius 0.2))))
     (roof 12)
-    (paint gold (translate [0 2.65 0] (sphere :r 0.18)))))
+    (paint gold (translate [0 2.65 0] (sphere :radius 0.18)))))
 
 ; A function can call itself, as long as an if ends it.
 (defn tree [n]
   (if (> n 0)
     (union
-      (paint wood (cone :r 0.12 :top 0.08 :from [0 0 0] :to [0 0.8 0]))
+      (paint wood (cone :radius 0.12 :top 0.08 :from [0 0 0] :to [0 0.8 0]))
       (for [side [-1 1]]
         (translate [0 0.78 0]
           (rotate [(* side 0.5) (* n 1.3) 0] (scale 0.75 (tree (- n 1)))))))
-    (paint leaf (sphere :r 0.5))))
+    (paint leaf (sphere :radius 0.5))))
 
 ; sweep: a rectangle along a path, with mitred corners.
 (defn arch []
@@ -57,13 +57,13 @@
 ; things around it.
 (defn looking-glass []
   (union
-    (paint wood (cylinder :r 0.4 :h 0.12))
-    (paint gold (cylinder :r 0.06 :from [0 0 0] :to [0 0.4 0]))
+    (paint wood (cylinder :radius 0.4 :height 0.12))
+    (paint gold (cylinder :radius 0.06 :from [0 0 0] :to [0 0.4 0]))
     (translate [0 0.95 0]
       (rotate [0.35 0 0]
         (union
-          (paint glass (extrude 0.08 (circle :r 0.55)))
-          (paint gold (rotate [(/ pi 2) 0 0] (torus :r 0.56 :tube 0.07))))))))
+          (paint glass (extrude 0.08 (circle :radius 0.55)))
+          (paint gold (rotate [(/ pi 2) 0 0] (torus :radius 0.56 :tube 0.07))))))))
 
 ; randf and randn: the same seed always gives the same pebble.
 (defn pebbles [n]
@@ -72,12 +72,12 @@
       (let [turn (* tau (randf [i 1]))
             far (+ 1.9 (* 1.1 (randf [i 2])))]
         (translate [(* far (cos turn)) 0.2 (* far (sin turn))]
-          (sphere :r (* 0.035 (randn 1 3 i))))))))
+          (sphere :radius (* 0.035 (randn 1 3 i))))))))
 
 (defn demo [[posts :default 8] [branches :default 4]]
   (translate [0 -1 0]
     (union
-      (paint stone (cylinder :r 3.2 :h 0.4))
+      (paint stone (cylinder :radius 3.2 :height 0.4))
       (carousel posts)
       (translate [0 0.2 -2.4] (arch))
       (mirror [1 0 0] (translate [2.45 0.2 0.6] (tree branches)))

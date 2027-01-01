@@ -23,7 +23,7 @@
     (union
       (paint walnut
         (union
-          (mirror [0 1 0] (translate [0 1.36 0] (offset 0.03 (cylinder :r 0.95 :h 0.12))))
+          (mirror [0 1 0] (translate [0 1.36 0] (offset 0.03 (cylinder :radius 0.95 :height 0.12))))
           (ring 4 (rotate [0 (/ pi 4) 0] (post)))))
       (paint glass
         (difference
@@ -36,7 +36,7 @@
           (difference
             (intersection inside (translate [0 (- 0.55 (* 0.5 run)) 0] (box :size [2 1.1 2])))
             (translate [0 -1 0] (box :size [2 2 2]))
-            (cone :r 0 :top 0.7 :from [0 (- 0.75 (* 0.6 run)) 0] :to [0 (- 1.15 (* 0.5 run)) 0]))
+            (cone :radius 0 :top 0.7 :from [0 (- 0.75 (* 0.6 run)) 0] :to [0 (- 1.15 (* 0.5 run)) 0]))
           (intersection inside
-            (cone :r 1.3 :from [0 (- (* 0.6 run) 1.55) 0] :to [0 (- (* 1.1 run) 1) 0]))
-          (cylinder :r 0.012 :from [0 0.1 0] :to [0 -1 0]))))))
+            (cone :radius 1.3 :from [0 (- (* 0.6 run) 1.55) 0] :to [0 (- (* 1.1 run) 1) 0]))
+          (cylinder :radius 0.012 :from [0 0.1 0] :to [0 -1 0]))))))

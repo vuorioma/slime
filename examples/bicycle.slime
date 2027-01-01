@@ -10,17 +10,17 @@
 (def head [0.76 0.94 0])
 (def crown [0.84 0.66 0])
 
-(defn tube [r from to] (cylinder :r r :from from :to to))
+(defn tube [r from to] (cylinder :radius r :from from :to to))
 
 (defn wheel [spokes]
   (rotate [(/ pi 2) 0 0]
     (union
-      (paint rubber (torus :r 0.66 :tube 0.04))
+      (paint rubber (torus :radius 0.66 :tube 0.04))
       (paint steel
         (union
-          (torus :r 0.61 :tube 0.022)
+          (torus :radius 0.61 :tube 0.022)
           (ring spokes (tube 0.005 [0.02 0 0] [0.6 0 0]))
-          (cylinder :r 0.04 :h 0.16))))))
+          (cylinder :radius 0.04 :height 0.16))))))
 
 (defn pedal [side]
   (let [end (+ crank [(* 0.1 side) (* -0.3 side) (* -0.14 side)])]
@@ -54,14 +54,14 @@
           (translate (- crank [0 0 0.08])
             (extrude 0.02
               (difference
-                (union (circle :r 0.17) (ring 30 (translate [0.17 0] (circle :r 0.012))))
-                (ring 5 (translate [0.1 0] (circle :r 0.04))))))))
+                (union (circle :radius 0.17) (ring 30 (translate [0.17 0] (circle :radius 0.012))))
+                (ring 5 (translate [0.1 0] (circle :radius 0.04))))))))
       (pedal 1)
       (pedal -1)
       (paint rubber
         (union
-          (mirror [0 0 1] (capsule :r 0.034 :from [0.72 1.16 0.32] :to [0.72 1.16 0.5]))
+          (mirror [0 0 1] (capsule :radius 0.034 :from [0.72 1.16 0.32] :to [0.72 1.16 0.5]))
           (translate [-0.34 1.17 0]
             (union :smooth 0.08
-              (capsule :r 0.045 :from [-0.12 0 0] :to [0.24 0 0])
-              (mirror [0 0 1] (capsule :r 0.045 :from [-0.14 0 0.07] :to [0 0 0])))))))))
+              (capsule :radius 0.045 :from [-0.12 0 0] :to [0.24 0 0])
+              (mirror [0 0 1] (capsule :radius 0.045 :from [-0.14 0 0.07] :to [0 0 0])))))))))

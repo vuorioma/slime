@@ -37,12 +37,18 @@ enum Step {
     Lay,
     Lean,
     Relief,
+    Noise,
+    Dense,
+    Glow,
 }
+
+/// The number of `depth` among the places.
+pub const DEPTH: u8 = 8;
 
 /// A number that differs over the surface, by how it comes about.
 pub enum Field {
     /// The position and the normal in the world and the texture coordinates, by number:
-    /// three, three and two.
+    /// three, three and two. Then how deep it is in a volume.
     Place(u8),
     /// Red, green or blue of an image, which this material shows. The coordinates are
     /// those of the surface unless given.
@@ -51,6 +57,9 @@ pub enum Field {
     /// distance.
     Edge(f32),
     Cavity(f32),
+    /// Noise at this place, from 0 to 1: how wide its largest lumps are, and how many times
+    /// it is added to itself at half the size and strength.
+    Noise([Term; 3], f32, u8),
     /// What `apply` does with two numbers.
     Of(&'static str, Term, Term),
     /// From 0 at the first number to 1 at the second, and gently if the flag is set.
@@ -107,6 +116,45 @@ pub struct Layer {
     pub metallic: Option<Term>,
     /// How far it stands out, for its shading only.
     pub bump: Option<Term>,
+    /// Only for a volume.
+    pub density: Option<Term>,
+    pub emission: Option<[Term; 3]>,
+}
+
+impl Layer {
+    /// Everything in it that can be a field.
+    fn terms(&self) -> impl Iterator<Item = &Term> {
+        let ones = [&self.roughness, &self.metallic, &self.bump, &self.density];
+        let ones = ones.into_iter().flatten().chain([&self.weight]);
+        ones.chain([&self.color, &self.emission].into_iter().flatten().flatten())
+    }
+}
+
+/// An error if a field is of no use where it is: a volume has no surface, and a surface
+/// no depth.
+fn suits(term: &Term, volume: bool, seen: &mut std::collections::HashSet<*const Field>) -> Result<()> {
+    let Term::Field(field) = term else {
+        return Ok(());
+    };
+    if !seen.insert(Rc::as_ptr(field)) {
+        return Ok(());
+    }
+    match &**field {
+        Field::Place(3..6) if volume => Err("a volume has no normal, only a surface has".into()),
+        Field::Place(6..8) if volume => Err("a volume has no uv. Use position".into()),
+        Field::Edge(_) | Field::Cavity(_) if volume => {
+            Err("edge and cavity are for a surface. In a volume, use depth".into())
+        }
+        Field::Image(_, None, _) if volume => Err("an image in a volume needs an :at".into()),
+        Field::Place(DEPTH) if !volume => {
+            Err("depth is for a volume. A surface is nowhere deep".into())
+        }
+        Field::Image(_, Some(at), _) => at.iter().try_for_each(|x| suits(x, volume, seen)),
+        Field::Noise(at, ..) => at.iter().try_for_each(|x| suits(x, volume, seen)),
+        Field::Of(_, x, y) => suits(x, volume, seen).and_then(|()| suits(y, volume, seen)),
+        Field::Ramp(x, ..) => suits(x, volume, seen),
+        _ => Ok(()),
+    }
 }
 
 /// What `material` makes, and `interpolate` of materials.
@@ -133,12 +181,21 @@ impl Layers {
     }
 
     fn compiled(&self) -> Result<Material> {
+        let volume = self.layers[0].made.density.is_some();
+        if self.layers.iter().any(|l| l.made.density.is_some() != volume) {
+            return Err("a volume mixes only with volumes, and a material with materials".into());
+        }
+        let mut seen = Default::default();
+        let mut terms = self.layers.iter().flat_map(Layer::terms);
+        terms.try_for_each(|term| suits(term, volume, &mut seen))?;
         let plain = |l: &Layer| {
             matches!(l.weight, Term::Number(1.0))
                 && l.color.is_none()
                 && l.roughness.is_none()
                 && l.metallic.is_none()
                 && l.bump.is_none()
+                && l.density.is_none()
+                && l.emission.is_none()
         };
         if let [layer] = &self.layers[..] {
             if plain(layer) {
@@ -174,6 +231,8 @@ impl Layers {
             let color = layer.color.as_ref().map(|c| c.each_ref().map(|c| writer.term(c)));
             let roughness = layer.roughness.as_ref().map(|r| writer.term(r));
             let metallic = layer.metallic.as_ref().map(|m| writer.term(m));
+            let density = layer.density.as_ref().map(|d| writer.term(d));
+            let emission = layer.emission.as_ref().map(|e| e.each_ref().map(|e| writer.term(e)));
             let leaf = writer.leaf(&made);
             writer.act(Step::Open, &[], leaf);
             if let Some(color) = color {
@@ -184,6 +243,12 @@ impl Layers {
             }
             if let Some(metallic) = metallic {
                 writer.act(Step::Metal, &[metallic], 0.0);
+            }
+            if let Some(density) = density {
+                writer.act(Step::Dense, &[density], 0.0);
+            }
+            if let Some(emission) = emission {
+                writer.act(Step::Glow, &emission, 0.0);
             }
             writer.act(Step::Lay, &[weight], 0.0);
         }
@@ -210,6 +275,120 @@ pub struct Fields {
     /// up to three more numbers.
     pub steps: Vec<[f32; 4]>,
     pub leaves: Vec<Material>,
+}
+
+/// The least and the most that a number can be.
+type Span = [f32; 2];
+
+/// Both ends of what comes of two spans, if it has them where they have theirs.
+fn ends(x: Span, y: Span, of: impl Fn(f32, f32) -> f32) -> Span {
+    let all = [of(x[0], y[0]), of(x[0], y[1]), of(x[1], y[0]), of(x[1], y[1])];
+    [all.into_iter().fold(f32::INFINITY, f32::min), all.into_iter().fold(f32::NEG_INFINITY, f32::max)]
+}
+
+impl Fields {
+    /// How dense a volume in this box can be, and how bright, by the least and the most that
+    /// each step can make. It can be more than there is anywhere, but not less.
+    pub(super) fn most(&self, bound: &Aabb) -> (f32, [f32; 3]) {
+        self.most_in(bound, bound.half().into_iter().fold(f32::INFINITY, f32::min))
+    }
+
+    /// The same in a part of the box, where `depth` can still be as much as `deepest`.
+    pub(super) fn most_in(&self, bound: &Aabb, deepest: f32) -> (f32, [f32; 3]) {
+        const ANY: Span = [f32::NEG_INFINITY, f32::INFINITY];
+        let mut kept = [[0.0; 2]; REGISTERS];
+        let mut open = (0.0, [0.0; 3]);
+        let mut most = (0.0f32, [0.0f32; 3]);
+        for [word, first, second, third] in &self.steps {
+            let word = *word as usize;
+            let [to, a, b] = [5, 11, 17].map(|bits| word >> bits & 63);
+            let (mut x, mut y) = (kept[a], kept[b]);
+            let number = word & 31;
+            if (2..=13).contains(&number) {
+                match *second {
+                    1.0 => y = [*first; 2],
+                    2.0 => (x, y) = ([*first; 2], x),
+                    _ => {}
+                }
+            }
+            let is = |step: Step| number == step as usize;
+            let made = if is(Step::Constant) {
+                [*first; 2]
+            } else if is(Step::Place) {
+                match *first as usize {
+                    axis @ 0..3 => [bound.min[axis], bound.max[axis]],
+                    8 => [0.0, deepest],
+                    _ => ANY,
+                }
+            } else if is(Step::Add) {
+                ends(x, y, |x, y| x + y)
+            } else if is(Step::Subtract) {
+                ends(x, y, |x, y| x - y)
+            } else if is(Step::Multiply) {
+                ends(x, y, |x, y| if x == 0.0 || y == 0.0 { 0.0 } else { x * y })
+            } else if is(Step::Divide) {
+                if y[0] <= 0.0 && y[1] >= 0.0 {
+                    ANY
+                } else {
+                    ends(x, y, |x, y| x / y)
+                }
+            } else if is(Step::Least) {
+                ends(x, y, f32::min)
+            } else if is(Step::Most) {
+                ends(x, y, f32::max)
+            } else if is(Step::Rest) {
+                [0.0, y[0].abs().max(y[1].abs())]
+            } else if is(Step::Absolute) {
+                let far = x[0].abs().max(x[1].abs());
+                [if x[0] <= 0.0 && x[1] >= 0.0 { 0.0 } else { x[0].abs().min(x[1].abs()) }, far]
+            } else if is(Step::Root) {
+                x.map(|x| x.max(0.0).sqrt())
+            } else if is(Step::Floor) {
+                x.map(f32::floor)
+            } else if is(Step::Sine) || is(Step::Cosine) {
+                [-1.0, 1.0]
+            } else if is(Step::Ramp) {
+                x.map(|x| {
+                    let part = ((x - first) * second).clamp(0.0, 1.0);
+                    if *third > 0.5 { part * part * (3.0 - 2.0 * part) } else { part }
+                })
+            } else if is(Step::Image) || is(Step::ImageAt) {
+                (kept[to + 1], kept[to + 2]) = ([0.0, 1.0], [0.0, 1.0]);
+                [0.0, 1.0]
+            } else if is(Step::Noise) {
+                [0.0, 1.0]
+            } else {
+                if is(Step::Open) {
+                    let leaf = &self.leaves[*first as usize];
+                    open = (leaf.density.unwrap_or(0.0), leaf.emission);
+                } else if is(Step::Dense) {
+                    open.0 = x[1].max(0.0);
+                } else if is(Step::Glow) {
+                    open.1 = [kept[to], x, y].map(|x| x[1].clamp(0.0, 1e6));
+                } else if is(Step::Lay) {
+                    // All that is laid is one whole together.
+                    most.0 = most.0.max(open.0);
+                    most.1 = [0, 1, 2].map(|i| most.1[i].max(open.1[i]));
+                }
+                continue;
+            };
+            kept[to] = made;
+        }
+        most
+    }
+
+    /// Whether it has an edge or a cavity.
+    pub fn probes(&self) -> bool {
+        let probes = [Step::Edge as usize, Step::Cavity as usize];
+        self.steps.iter().any(|step| probes.contains(&(step[0] as usize & 31)))
+    }
+
+    /// About how much work it is, next to that of a record.
+    pub(super) fn work(&self) -> usize {
+        let noise = |step: &&[f32; 4]| step[0] as usize & 31 == Step::Noise as usize;
+        let noises = self.steps.iter().filter(noise);
+        self.steps.len() + noises.map(|step| 4 * step[2] as usize).sum::<usize>()
+    }
 }
 
 /// A step before it is known where each number is kept.
@@ -276,6 +455,7 @@ impl Writer {
             Field::Image(shown, None, _) if !shown.triplanar => {
                 return Err("an image in a :bump needs :mapping \"triplanar\" or an :at".into())
             }
+            Field::Noise(at, ..) => at.iter().try_for_each(|x| self.probes(x, seen))?,
             Field::Place(6..) => return Err("a :bump cannot go by uv. Use position".into()),
             Field::Image(_, Some([u, v]), _) => {
                 self.probes(u, seen)?;
@@ -343,6 +523,10 @@ impl Writer {
             }
             Field::Edge(r) => self.step(Step::Edge, Vec::new(), [*r, 0.0, 0.0], 1),
             Field::Cavity(r) => self.step(Step::Cavity, Vec::new(), [*r, 0.0, 0.0], 1),
+            Field::Noise(at, size, detail) => {
+                let at = at.iter().map(|x| self.term(x)).collect();
+                self.step(Step::Noise, at, [1.0 / size, *detail as f32, 0.0], 1)
+            }
             Field::Of(name, x, y) => {
                 let step = STEPS.iter().find(|(known, _)| known == name).unwrap().1;
                 // A number beside a field goes into the step itself.
@@ -400,7 +584,11 @@ impl Writer {
             // As one whole number, which a float holds exactly up to 24 bits.
             let [a, b] = [0, 1].map(|k| from.get(k).copied().unwrap_or(0));
             let word = draft.step as usize | to << 5 | a << 11 | b << 17;
-            let [x, y, z] = draft.more;
+            let [x, y, mut z] = draft.more;
+            // There is no room in the word for a third.
+            if let [_, _, third] = from[..] {
+                z = third as f32;
+            }
             steps.push([word as f32, x, y, z]);
         }
         Ok(Fields {
@@ -446,6 +634,23 @@ mod tests {
         ] {
             assert!(fields(&format!("(material :color {maths})")).is_ok(), "{maths}");
         }
+    }
+
+    #[test]
+    fn noise_takes_its_place_from_three_registers() {
+        assert_eq!(count("(material :roughness (noise 2))", Step::Noise), 1);
+        let moved = "(material :roughness (noise 2 :detail 3 :at (+ position [0 1 2])))";
+        let steps = fields(moved).unwrap().steps;
+        let noise = steps.iter().find(|s| s[0] as u32 & 31 == Step::Noise as u32).unwrap();
+        assert_eq!(noise[1..3], [0.5, 3.0]);
+        // The third is told beside the word, and is none of the other two.
+        let word = noise[0] as u32;
+        let others = [word >> 11 & 63, word >> 17 & 63];
+        assert!(!others.contains(&(noise[3] as u32)));
+        // It can be in a bump, where the place moves.
+        assert_eq!(count("(material :bump (noise 1))", Step::Relief), 1);
+        let filled = "(volume :density (* 3 depth) :emission [(noise 1) 0 0])";
+        assert_eq!((count(filled, Step::Dense), count(filled, Step::Glow)), (1, 1));
     }
 
     #[test]
@@ -510,6 +715,15 @@ mod tests {
             ("(material :color [(cavity 0) 0 0])".to_owned(), "positive"),
             (format!("(interpolate [[0 {}] [1 {}]] (edge 1))", clear(1.3), clear(1.5)), "same :ior"),
             ("(interpolate [[0 (material)] [1 2]] (edge 1))".to_owned(), "same way"),
+            ("(material :roughness depth)".to_owned(), "depth is for a volume"),
+            ("(volume :density (edge 1))".to_owned(), "use depth"),
+            ("(volume :density (nth normal 1))".to_owned(), "no normal"),
+            ("(volume :density (nth uv 1))".to_owned(), "no uv"),
+            ("(volume :density (nth (image \"no.png\") 0))".to_owned(), "needs an :at"),
+            ("(volume :density -1)".to_owned(), "0 or more"),
+            ("(interpolate [[0 (material)] [1 (volume)]] (noise 1))".to_owned(), "mixes only"),
+            ("(material :roughness (noise 0))".to_owned(), "positive"),
+            ("(material :roughness (noise 1 :detail 1.5))".to_owned(), "whole number"),
         ] {
             let err = fields(&wrong).unwrap_err();
             assert!(err.contains(why), "{wrong}: {err}");

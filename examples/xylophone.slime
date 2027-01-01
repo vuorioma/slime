@@ -18,13 +18,13 @@
           (difference
             (offset 0.02 (box :size [0.26 0.04 long]))
             ; hollowed underneath, which is how a bar is tuned
-            (cylinder :r 0.5 :from [-1 -0.48 0] :to [1 -0.48 0])))
-        (paint steel (mirror [0 0 1] (translate [0 0.045 (* 0.36 long)] (sphere :r 0.03))))))))
+            (cylinder :radius 0.5 :from [-1 -0.48 0] :to [1 -0.48 0])))
+        (paint steel (mirror [0 0 1] (translate [0 0.045 (* 0.36 long)] (sphere :radius 0.03))))))))
 
 (defn mallet [from to colour]
   (union
-    (paint pine (cylinder :r 0.025 :from from :to to))
-    (paint (material :color colour :roughness 0.5) (translate from (sphere :r 0.095)))))
+    (paint pine (cylinder :radius 0.025 :from from :to to))
+    (paint (material :color colour :roughness 0.5) (translate from (sphere :radius 0.095)))))
 
 (defn xylophone []
   (rotate [-0.5 0 0]

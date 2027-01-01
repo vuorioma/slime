@@ -266,7 +266,7 @@ fn body(expr: &str) -> Result<Program> {
 fn construction_folds_values_and_expands_for() {
     let p = encode(
         "(def width (+ 0.25 0.25))
-        (defn bead [x [r :default width]] (translate :offset [x 0 0] (sphere :r r)))
+        (defn bead [x [r :default width]] (translate :offset [x 0 0] (sphere :radius r)))
         (defn myshape [] (let [step (* 2 width)]
             (union (for [i (range 3 -1 -1) j [-1 1]] (bead :r width :x (* j step i))))))",
     )
@@ -464,7 +464,7 @@ fn axes_are_where_look_at_puts_x_y_and_z() {
 fn a_taper_gives_the_size_at_the_far_end() {
     let ops = |expr: &str| body(expr).unwrap_or_else(|e| panic!("{expr}: {e}")).ops;
     // The width changes evenly, and each piece knows the one at its start.
-    let p = body("(sweep :taper 3 (polyline [[0 0 0] [2 0 0] [4 0 0] [4 4 0]]) (circle :r 1))");
+    let p = body("(sweep :taper 3 (polyline [[0 0 0] [2 0 0] [4 0 0] [4 4 0]]) (circle :radius 1))");
     let p = p.unwrap();
     let steps = steps(&p);
     let numbers = |op: &[u32; 4]| [1, 2, 3].map(|i| f32::from_bits(op[i]));
@@ -480,11 +480,11 @@ fn a_taper_gives_the_size_at_the_far_end() {
     // Copies along a path get the same sizes.
     let copies = |taper: &str| {
         ops(&format!(
-            "(populate :count 5 :taper {taper} (sphere :r 0.1) (polyline [[0 0 0] [4 0 0]]))"
+            "(populate :count 5 :taper {taper} (sphere :radius 0.1) (polyline [[0 0 0] [4 0 0]]))"
         ))
     };
     assert_eq!(copies("0.5"), copies("[[0 1] [1 0.5]]"));
-    let each = "(for [[x r] [[0 1] [1 2] [2 3] [3 2] [4 1]]] (translate [x 0 0] (scale r (sphere :r 0.1))))";
+    let each = "(for [[x r] [[0 1] [1 2] [2 3] [3 2] [4 1]]] (translate [x 0 0] (scale r (sphere :radius 0.1))))";
     assert_eq!(copies("[[0 1] [0.5 3] [1 1]]").len(), ops(each).len());
 }
 
@@ -677,7 +677,7 @@ fn interpolate_finds_the_values_between() {
 #[test]
 fn interpolate_morphs_between_shapes() {
     let ops = |x: &str| body(x).unwrap_or_else(|e| panic!("{x}: {e}")).ops;
-    let (a, b, c) = ("(box)", "(translate [3 0 0] (sphere :r 2))", "(torus)");
+    let (a, b, c) = ("(box)", "(translate [3 0 0] (sphere :radius 2))", "(torus)");
     let at = |x: &str| ops(&format!("(interpolate [[0 {a}] [1 {b}] [2 {c}]] {x})"));
     // At a stop and outside of them there is one shape and no morph.
     for (x, one) in [("-1", a), ("0", a), ("1", b), ("2", c), ("7", c)] {
@@ -698,7 +698,7 @@ fn interpolate_morphs_between_shapes() {
     for right in [
         "(interpolate [[0 [(box) (sphere)]] [1 (torus)]] 0.5)",
         "(extrude 1 (interpolate [[0 (circle)] [1 (rectangle)]] 0.5))",
-        "(difference (interpolate [[0 (box)] [1 (sphere)]] 0.5) (cylinder :r 0.2))",
+        "(difference (interpolate [[0 (box)] [1 (sphere)]] 0.5) (cylinder :radius 0.2))",
         "(ring 5 (translate [3 0 0] (interpolate [[0 (box)] [1 (sphere)]] 0.5)))",
     ] {
         assert!(body(right).is_ok(), "{right}");
@@ -753,7 +753,7 @@ fn errors_are_caught_before_upload() {
         "(scale [1 2 3] (box))",
         "(shell -1 (box))",
         "(box :size [2 1])",
-        "(sphere :r 1 :r 2)",
+        "(sphere :radius 1 :radius 2)",
         "(difference (box))",
         "(circle)",
         "(extrude 1 (polygon [[0 0] [1 0]]))",
@@ -797,7 +797,7 @@ fn a_moved_shape_takes_one_instruction() {
 fn moves_and_sizes_of_a_shape_are_worked_out() {
     let at = |expr: &str| steps(&body(expr).unwrap());
     // Turned a quarter about z, 3 along x is 3 along y.
-    let p = at("(translate [1 0 0] (rotate [0 0 1.5707964] (translate [3 0 0] (scale 2 (sphere :r 0.5)))))");
+    let p = at("(translate [1 0 0] (rotate [0 0 1.5707964] (translate [3 0 0] (scale 2 (sphere :radius 0.5)))))");
     assert!(near(numbers(&p[0]), [1.0, 3.0, 0.0]));
     assert!(near(numbers(&p[1]), [0.0, 0.0, 0.5f32.sqrt()]));
     assert_eq!(p[2], instruction(SPHERE, &[1.0]));
@@ -809,7 +809,7 @@ fn moves_and_sizes_of_a_shape_are_worked_out() {
     assert_eq!(p[1], [STROKE, 3, 0.5f32.to_bits(), 0]);
     assert_eq!(numbers(&p[4]), [2.0, 2.0, 0.0]);
     // A capsule is a ball with a length.
-    let p = at("(capsule :r 0.5 :h 3)");
+    let p = at("(capsule :radius 0.5 :height 3)");
     assert_eq!(p[0], instruction(SPHERE, &[0.5, 1.0]));
 }
 
@@ -1071,10 +1071,10 @@ fn turned_operand_is_tested_on_its_own_axes() {
 
 #[test]
 fn long_unions_and_cutters_are_tested_in_groups() {
-    let row = "(for [i (range 64)] (translate [i 0 0] (union (box :size 0.5) (sphere :r 0.3) (circle-rod))))";
+    let row = "(for [i (range 64)] (translate [i 0 0] (union (box :size 0.5) (sphere :radius 0.3) (circle-rod))))";
     let source = |body: &str| {
         encode(&format!(
-            "(defn circle-rod [] (extrude 0.9 (circle :r 0.1)))\n(defn myshape [] {body})"
+            "(defn circle-rod [] (extrude 0.9 (circle :radius 0.1)))\n(defn myshape [] {body})"
         ))
         .unwrap()
     };
@@ -1386,7 +1386,7 @@ fn array_repeats_a_shape_along_a_step() {
     // A shape off its origin is as wide as it is, not as far as it reaches.
     encode("(defn myshape [] (array 3 [1 0 0] (translate [5 0 0] (box :size 1))))").unwrap();
     // Profiles repeat too, and arrays nest into grids.
-    let grid = "(array 3 [0 0 2] (array 3 [2 0 0] (extrude 1 (array 2 [0.5 0] (circle :r 0.2)))))";
+    let grid = "(array 3 [0 0 2] (array 3 [2 0 0] (extrude 1 (array 2 [0.5 0] (circle :radius 0.2)))))";
     let p = encode(&format!("(defn myshape [] {grid})")).unwrap();
     assert_eq!(p.span, [[-0.2, -0.2, -0.5], [4.7, 0.2, 4.5]]);
     for (body, why) in [
@@ -1588,7 +1588,7 @@ fn booleans_are_values_of_their_own() {
         source.replace("[lit :default false]", "[lit :default true]")
     );
     // What was chosen for a boolean is not for a number of the same name.
-    let number = "(defn myshape [[lit :default 0.5]] (sphere :r lit))";
+    let number = "(defn myshape [[lit :default 0.5]] (sphere :radius lit))";
     let q = encode_with(number, "myshape", &p.params, Path::new("")).unwrap();
     assert_eq!(q.params[0].value, 0.5);
     let error = known("myshape", &q.params, &p.params[..1]).unwrap_err();
@@ -1663,7 +1663,7 @@ fn a_list_of_shapes_is_their_union() {
         body(row).unwrap().ops,
         body(&format!("(union {row})")).unwrap().ops
     );
-    let cut = body(&format!("(difference {row} (sphere :r 0.2))")).unwrap();
+    let cut = body(&format!("(difference {row} (sphere :radius 0.2))")).unwrap();
     assert_eq!(count(&cut, DIFFERENCE), 1);
     assert!(body("(paint (material) [])")
         .unwrap_err()
@@ -1674,32 +1674,32 @@ fn a_list_of_shapes_is_their_union() {
 #[test]
 fn new_primitives_have_tight_boxes() {
     for (expr, low, high) in [
-        ("(cylinder :r 1 :h 4)", [-1., -2., -1.], [1., 2., 1.]),
-        ("(cone :r 2 :h 3 :top 1)", [-2., -1.5, -2.], [2., 1.5, 2.]),
+        ("(cylinder :radius 1 :height 4)", [-1., -2., -1.], [1., 2., 1.]),
+        ("(cone :radius 2 :height 3 :top 1)", [-2., -1.5, -2.], [2., 1.5, 2.]),
         (
-            "(torus :r 2 :tube 0.5)",
+            "(torus :radius 2 :tube 0.5)",
             [-2.5, -0.5, -2.5],
             [2.5, 0.5, 2.5],
         ),
         // The height counts the round ends.
-        ("(capsule :r 0.5 :h 3)", [-0.5, -1.5, -0.5], [0.5, 1.5, 0.5]),
+        ("(capsule :radius 0.5 :height 3)", [-0.5, -1.5, -0.5], [0.5, 1.5, 0.5]),
         (
-            "(cylinder :r 1 :from [0 1 0] :to [0 5 0])",
+            "(cylinder :radius 1 :from [0 1 0] :to [0 5 0])",
             [-1., 1., -1.],
             [1., 5., 1.],
         ),
         (
-            "(cylinder :r 1 :from [2 0 0] :to [6 0 0])",
+            "(cylinder :radius 1 :from [2 0 0] :to [6 0 0])",
             [2., -1., -1.],
             [6., 1., 1.],
         ),
         (
-            "(capsule :r 1 :from [0 0 0] :to [0 0 -4])",
+            "(capsule :radius 1 :from [0 0 0] :to [0 0 -4])",
             [-1., -1., -5.],
             [1., 1., 1.],
         ),
         (
-            "(cone :r 1 :from [0 3 0] :to [0 0 0])",
+            "(cone :radius 1 :from [0 3 0] :to [0 0 0])",
             [-1., 0., -1.],
             [1., 3., 1.],
         ),
@@ -1759,12 +1759,12 @@ fn new_primitives_have_tight_boxes() {
         );
     }
     for (expr, why) in [
-        ("(cylinder :r 0)", "radius"),
+        ("(cylinder :radius 0)", "radius"),
         ("(cylinder 1 2)", "too many positional"),
         ("(cylinder :from [0 0 0])", "go together"),
         ("(cylinder :from [0 0 0] :to [0 0 0])", "same point"),
         (
-            "(cylinder :h 2 :from [0 0 0] :to [0 1 0])",
+            "(cylinder :height 2 :from [0 0 0] :to [0 1 0])",
             "comes from :from and :to",
         ),
         ("(sphere :from [0 0 0] :to [0 1 0])", "unexpected argument"),
@@ -1773,8 +1773,8 @@ fn new_primitives_have_tight_boxes() {
             "(box :size [1 2 3] :from [0 0 0] :to [0 1 0])",
             "[width thickness]",
         ),
-        ("(cone :r 0)", "radius"),
-        ("(cone :r 1 :top -1)", "negative"),
+        ("(cone :radius 0)", "radius"),
+        ("(cone :radius 1 :top -1)", "negative"),
         (
             "(extrude 2 :from [0 0 0] :to [0 1 0] (circle))",
             "expected a shape",
@@ -1802,41 +1802,41 @@ fn rings_and_mirrors_fold_when_the_copies_stay_apart() {
         count(&p, SPHERE)
     };
     // Two evaluations for any number of copies that stay in their slices.
-    assert_eq!(spheres("(ring 6 (translate [2 0 0] (sphere :r 0.5)))"), 2);
+    assert_eq!(spheres("(ring 6 (translate [2 0 0] (sphere :radius 0.5)))"), 2);
     assert_eq!(
-        spheres("(ring 100000 (translate [90000 0 0] (sphere :r 0.5)))"),
+        spheres("(ring 100000 (translate [90000 0 0] (sphere :radius 0.5)))"),
         2
     );
     assert_eq!(
-        spheres("(ring :count 6.8 (translate [0 0 -2] (sphere :r 0.5)))"),
+        spheres("(ring :count 6.8 (translate [0 0 -2] (sphere :radius 0.5)))"),
         2
     );
     // Every copy when they do not.
-    assert_eq!(spheres("(ring 6 (translate [2 0 0] (sphere :r 1.5)))"), 6);
-    assert_eq!(spheres("(ring 5 (sphere :r 1))"), 5);
-    assert_eq!(spheres("(ring 1 (sphere :r 1))"), 1);
+    assert_eq!(spheres("(ring 6 (translate [2 0 0] (sphere :radius 1.5)))"), 6);
+    assert_eq!(spheres("(ring 5 (sphere :radius 1))"), 5);
+    assert_eq!(spheres("(ring 1 (sphere :radius 1))"), 1);
     assert!(body("(ring 5000 (sphere))")
         .unwrap_err()
         .contains("overlap"));
     assert!(body("(ring 0 (sphere))")
         .unwrap_err()
         .contains("count from 1"));
-    let p = body("(extrude 1 (ring 5 (translate [2 0] (circle :r 0.5))))").unwrap();
+    let p = body("(extrude 1 (ring 5 (translate [2 0] (circle :radius 0.5))))").unwrap();
     assert!(p
         .listing()
         .to_string()
         .contains("RING 5 copies, the second nearest"));
     // A mirrored shape is measured once if it stays on its side.
     assert_eq!(
-        spheres("(mirror [1 0 0] (translate [2 0 0] (sphere :r 1)))"),
+        spheres("(mirror [1 0 0] (translate [2 0 0] (sphere :radius 1)))"),
         1
     );
     assert_eq!(
-        spheres("(mirror [1 0 0] (translate [-2 0 0] (sphere :r 2)))"),
+        spheres("(mirror [1 0 0] (translate [-2 0 0] (sphere :radius 2)))"),
         1
     );
     assert_eq!(
-        spheres("(mirror [1 0 0] (translate [0.5 0 0] (sphere :r 1)))"),
+        spheres("(mirror [1 0 0] (translate [0.5 0 0] (sphere :radius 1)))"),
         2
     );
     assert!(body("(mirror [0 0 0] (sphere))").is_err());
@@ -1917,8 +1917,8 @@ fn lists_can_be_read_and_unpacked() {
     same("(nth [(box) (sphere)] 1)", "(sphere)");
     same("(box :size (nth (nth [[1 2] [3 4]] 1) 0))", "(box :size 3)");
     same(
-        "(union (for [[x r] [[1 2] [3 4]]] (translate [x 0 0] (sphere :r r))))",
-        "(union (translate [1 0 0] (sphere :r 2)) (translate [3 0 0] (sphere :r 4)))",
+        "(union (for [[x r] [[1 2] [3 4]]] (translate [x 0 0] (sphere :radius r))))",
+        "(union (translate [1 0 0] (sphere :radius 2)) (translate [3 0 0] (sphere :radius 4)))",
     );
     same(
         "(let [[x [y z]] [1 [2 3]]] (box :size [x y z]))",
@@ -1926,8 +1926,8 @@ fn lists_can_be_read_and_unpacked() {
     );
     // A name from outside has its own value again after the loop.
     same(
-        "(let [x 5] (union (for [[x y] [[1 2]]] (box :size [x y 1])) (sphere :r x)))",
-        "(union (box :size [1 2 1]) (sphere :r 5))",
+        "(let [x 5] (union (for [[x y] [[1 2]]] (box :size [x y 1])) (sphere :radius x)))",
+        "(union (box :size [1 2 1]) (sphere :radius 5))",
     );
     for (expr, why) in [
         ("(box :size (nth [1 2] 2))", "no item 2 in a list of 2"),
@@ -1974,7 +1974,7 @@ fn outlines_keep_the_arcs_of_a_curve() {
     // An arc of a sixth of a turn, up and to the right, and its neighbours.
     let sixth = (std::f32::consts::PI / 12.0).tan();
     close(
-        &curve_knots("(join (polyline [[-1 0] [-1 3]]) (arc [-1 3] [0 4.7320508] :r 2) (polyline [[0 4.7320508] [1 0]]))"),
+        &curve_knots("(join (polyline [[-1 0] [-1 3]]) (arc [-1 3] [0 4.7320508] :radius 2) (polyline [[0 4.7320508] [1 0]]))"),
         &[
             [-1., 0., 0.],
             [-1., 3., 0.],
@@ -1983,7 +1983,7 @@ fn outlines_keep_the_arcs_of_a_curve() {
         ],
     );
     close(
-        &curve_knots("(arc [-1 0] [1 0] :r -1)"),
+        &curve_knots("(arc [-1 0] [1 0] :radius -1)"),
         &[[-1., 0., 0.], [1., 0., -1.]],
     );
     // More than half a turn is two arcs.
@@ -1995,7 +1995,7 @@ fn outlines_keep_the_arcs_of_a_curve() {
     );
     // A flat arc and a straight Bézier are lines.
     close(
-        &curve_knots("(join (arc [0 0] [1 0] :r 100000) (bezier [1 0] [2 0] [3 0]))"),
+        &curve_knots("(join (arc [0 0] [1 0] :radius 100000) (bezier [1 0] [2 0] [3 0]))"),
         &[[0., 0., 0.], [1., 0., 0.], [3., 0., 0.]],
     );
     // The arcs of a Bézier go on in each other's direction, start in its own
@@ -2016,7 +2016,7 @@ fn outlines_keep_the_arcs_of_a_curve() {
     }
     assert!((before - 4f32.atan2(1.0)).abs() < 2e-3);
     // The start of a closed outline is not there twice.
-    let half = body("(extrude 1 (fill (join (arc [-1 0] [1 0] :r 1) (polyline [[1 0] [-1 0]]))))")
+    let half = body("(extrude 1 (fill (join (arc [-1 0] [1 0] :radius 1) (polyline [[1 0] [-1 0]]))))")
         .unwrap();
     let corners: Vec<_> = steps(&half)
         .iter()
@@ -2031,7 +2031,7 @@ fn outlines_keep_the_arcs_of_a_curve() {
         "(bezier [0 0] [2 2] [-1 2] [1 0])",
         "(bezier [0 0] [1 1] [0 0])",
     ] {
-        let knots = curve_knots(&format!("(join {odd} (arc [5 5] [6 5] :r 1))"));
+        let knots = curve_knots(&format!("(join {odd} (arc [5 5] [6 5] :radius 1))"));
         assert!(
             knots.iter().flatten().all(|x| x.is_finite()) && knots.len() < 60,
             "{odd}: {knots:?}"
@@ -2043,7 +2043,7 @@ fn outlines_keep_the_arcs_of_a_curve() {
 fn join_connects_curves_with_lines() {
     // A pointed arch: up, over the top in two arcs, and down.
     let arch = curve_points(
-        "(join (polyline [[-1 0] [-1 3]]) (arc [-1 3] [0 4.7320508] :r 2) (arc [0 4.7320508] [1 3] :r 2) (polyline [[1 3] [1 0]]))",
+        "(join (polyline [[-1 0] [-1 3]]) (arc [-1 3] [0 4.7320508] :radius 2) (arc [0 4.7320508] [1 3] :radius 2) (polyline [[1 3] [1 0]]))",
     );
     assert_eq!(arch.first(), Some(&[-1.0, 0.0]));
     assert_eq!(arch.last(), Some(&[1.0, 0.0]));
@@ -2057,8 +2057,8 @@ fn join_connects_curves_with_lines() {
         }
     }
     // A negative radius turns the other way, and :through finds its own.
-    let left = curve_points("(arc [-1 0] [1 0] :r -1)");
-    let right = curve_points("(arc :tolerance 0.001 [-1 0] [1 0] :r 1)");
+    let left = curve_points("(arc [-1 0] [1 0] :radius -1)");
+    let right = curve_points("(arc :tolerance 0.001 [-1 0] [1 0] :radius 1)");
     let through = curve_points("(arc :tolerance 0.001 [-1 0] [1 0] :through [0 1])");
     assert!(left
         .iter()
@@ -2086,19 +2086,19 @@ fn join_connects_curves_with_lines() {
         ),
         [[0., 0.], [1., 1.], [2., 4.], [3., 9.]]
     );
-    assert!(body("(sweep (arc [0 0 0] [2 0 0] :through [1 1 1]) (circle :r 0.1))").is_ok());
+    assert!(body("(sweep (arc [0 0 0] [2 0 0] :through [1 1 1]) (circle :radius 0.1))").is_ok());
     assert!(
-        body("(extrude 1 (fill (join (polyline [[0 0] [1 0]]) (arc [1 0] [0 0] :r -1))))").is_ok()
+        body("(extrude 1 (fill (join (polyline [[0 0] [1 0]]) (arc [1 0] [0 0] :radius -1))))").is_ok()
     );
     for (expr, why) in [
-        ("(arc [0 0] [4 0] :r 1)", "cannot reach"),
-        ("(arc [0 0] [1 0])", "either :r or :through"),
-        ("(arc [1 0] :r 1)", "missing argument end"),
-        ("(arc [0 0] [0 0] :r 1)", "two arcs"),
+        ("(arc [0 0] [4 0] :radius 1)", "cannot reach"),
+        ("(arc [0 0] [1 0])", "either :radius or :through"),
+        ("(arc [1 0] :radius 1)", "missing argument end"),
+        ("(arc [0 0] [0 0] :radius 1)", "two arcs"),
         ("(arc [0 0] [1 0] :through [2 0])", "not between"),
-        ("(arc [0 0 0] [1 0 0] :r 1)", "needs :through"),
+        ("(arc [0 0 0] [1 0 0] :radius 1)", "needs :through"),
         (
-            "(arc [0 0] [1 0] :r 5 :tolerance 1e-12)",
+            "(arc [0 0] [1 0] :radius 5 :tolerance 1e-12)",
             "larger :tolerance",
         ),
         ("(bezier [0 0] [1 0])", "control points"),
@@ -2108,7 +2108,7 @@ fn join_connects_curves_with_lines() {
         ("(join [0 0] [1 0])", "use (polyline points)"),
         ("(join [[0 0] [1 0]])", "use (polyline points)"),
         (
-            "(join (arc [0 0] [2 0] :r 1) [2 -1])",
+            "(join (arc [0 0] [2 0] :radius 1) [2 -1])",
             "use (polyline points)",
         ),
         ("[[0 0] [1 0]]", "use (polyline points)"),
@@ -2179,7 +2179,7 @@ fn a_path_goes_smoothly_through_its_points() {
     // It works in 3D, and joined to others.
     assert!(body(
         "(wire (path [[0 0 0] [0 1 0.3] [0 2 0]]) \
-         :r [[0 0.2] [0.1 0.3] [0.8 0.1] [1 0.05]])"
+         :radius [[0 0.2] [0.1 0.3] [0.8 0.1] [1 0.05]])"
     )
     .is_ok());
     assert!(
@@ -2235,24 +2235,24 @@ fn a_wire_is_the_balls_along_its_curve() {
     let pi = std::f32::consts::PI;
     let half = |t: f32| [-(pi * t).cos(), (pi * t).sin(), 0.0];
     same(
-        "(wire :r 0.3 (arc [-1 0 0] [1 0 0] :through [0 1 0]))",
+        "(wire :radius 0.3 (arc [-1 0 0] [1 0 0] :through [0 1 0]))",
         &|t| (half(t), 0.3),
     );
-    same("(wire :r 0.5 (polyline [[0 -1 0] [0 1 0]]))", &|t| {
+    same("(wire :radius 0.5 (polyline [[0 -1 0] [0 1 0]]))", &|t| {
         ([0.0, 2.0 * t - 1.0, 0.0], 0.5)
     });
     same(
-        "(wire :r [[0 0.8] [1 0.1]] (polyline [[0 -1 0] [0 1 0]]))",
+        "(wire :radius [[0 0.8] [1 0.1]] (polyline [[0 -1 0] [0 1 0]]))",
         &|t| ([0.0, 2.0 * t - 1.0, 0.0], 0.8 - 0.7 * t),
     );
     let swelling = wire::smooth(&[(0.0, 0.1), (0.4, 0.7), (1.0, 0.0)]);
     same(
-        "(wire :r [[0 0.1] [0.4 0.7] [1 0]] (arc [-1 0 0] [1 0 0] :through [0 1 0]))",
+        "(wire :radius [[0 0.1] [0.4 0.7] [1 0]] (arc [-1 0 0] [1 0 0] :through [0 1 0]))",
         &|t| (half(t), wire::radius(&swelling, t)),
     );
     // Three points on a parabola give that parabola.
     same(
-        "(wire :r [[0 0.2] [0.5 0.6] [1 0.2]] (arc [-1 0 0] [1 0 0] :through [0 1 0]))",
+        "(wire :radius [[0 0.2] [0.5 0.6] [1 0.2]] (arc [-1 0 0] [1 0 0] :through [0 1 0]))",
         &|t| (half(t), 0.2 + 1.6 * t * (1.0 - t)),
     );
     // More than half a turn, and all of one in two parts.
@@ -2261,7 +2261,7 @@ fn a_wire_is_the_balls_along_its_curve() {
         [cos, 0.0, sin]
     };
     same(
-        "(wire :r 0.2 (join (arc [1 0 0] [-1 0 0] :through [0 0 1]) (arc [-1 0 0] [1 0 0] :through [0 0 -1])))",
+        "(wire :radius 0.2 (join (arc [1 0 0] [-1 0 0] :through [0 0 1]) (arc [-1 0 0] [1 0 0] :through [0 0 -1])))",
         &|t| (turn(t), 0.2),
     );
     // The arcs of a Bézier in space stay near it.
@@ -2271,7 +2271,7 @@ fn a_wire_is_the_balls_along_its_curve() {
         [2.0 * (d - a), 2.0 * b - 2.0 * c, 2.0 * b + d]
     };
     same(
-        "(wire :r 0.3 (bezier :tolerance 0.0001 [-2 0 0] [0 2 2] [0 -2 0] [2 0 1]))",
+        "(wire :radius 0.3 (bezier :tolerance 0.0001 [-2 0 0] [0 2 2] [0 -2 0] [2 0 1]))",
         &|t| (on(t), 0.3),
     );
 }
@@ -2323,42 +2323,42 @@ fn a_smooth_radius_never_passes_its_points() {
 fn a_wire_takes_few_records_and_says_what_is_wrong() {
     let count = |body: &str| body_records(body);
     // A smooth curve and a smooth radius need no fine pieces.
-    let leg = "(wire :r [[0 0.1] [0.4 0.06] [0.6 0.07] [1 0.03]] \
+    let leg = "(wire :radius [[0 0.1] [0.4 0.06] [0.6 0.07] [1 0.03]] \
                (path [[0 0 0] [0 -0.4 0.02] [0 -0.8 0]]))";
     assert!(count(leg) < 70, "{}", count(leg));
-    assert_eq!(count("(wire :r 0.1 (polyline [[0 0 0] [0 1 0]]))"), 4);
+    assert_eq!(count("(wire :radius 0.1 (polyline [[0 0 0] [0 1 0]]))"), 4);
     // Its box holds it, turned or not.
     let program = encode(
-        "(defn myshape [] (rotate [0 0 0.7] (wire :r 0.2 (arc [-1 0 0] [1 0 0] :through [0 1 0]))))",
+        "(defn myshape [] (rotate [0 0 0.7] (wire :radius 0.2 (arc [-1 0 0] [1 0 0] :through [0 1 0]))))",
     );
     let half = program.unwrap().bound.unwrap().half;
     assert!(half[0] > 1.0 && half[0] < 1.35, "{half:?}");
     for (expr, why) in [
-        ("(wire (polyline [[0 0 0] [0 1 0]]))", "needs :r"),
-        ("(wire :r 0 (polyline [[0 0 0] [0 1 0]]))", "radius"),
-        ("(wire :r [[0 0]] (polyline [[0 0 0] [0 1 0]]))", "radius"),
+        ("(wire (polyline [[0 0 0] [0 1 0]]))", "needs :radius"),
+        ("(wire :radius 0 (polyline [[0 0 0] [0 1 0]]))", "radius"),
+        ("(wire :radius [[0 0]] (polyline [[0 0 0] [0 1 0]]))", "radius"),
         (
-            "(wire :r [[0 0.1] [1 -0.1]] (polyline [[0 0 0] [0 1 0]]))",
+            "(wire :radius [[0 0.1] [1 -0.1]] (polyline [[0 0 0] [0 1 0]]))",
             "negative",
         ),
         (
-            "(wire :r [[0 0.1] [2 0.1]] (polyline [[0 0 0] [0 1 0]]))",
+            "(wire :radius [[0 0.1] [2 0.1]] (polyline [[0 0 0] [0 1 0]]))",
             "from 0 to 1",
         ),
         (
-            "(wire :r [[0.5 0.1] [0.2 0.1]] (polyline [[0 0 0] [0 1 0]]))",
+            "(wire :radius [[0.5 0.1] [0.2 0.1]] (polyline [[0 0 0] [0 1 0]]))",
             "go up",
         ),
-        ("(wire :r 0.1 (path [[0 0] [0 1]]))", "curve in 3D"),
+        ("(wire :radius 0.1 (path [[0 0] [0 1]]))", "curve in 3D"),
         (
-            "(wire :r (path [[0 0.2] [0.4 0.9] [1 0.1]]) (polyline [[0 0 0] [0 1 0]]))",
+            "(wire :radius (path [[0 0.2] [0.4 0.9] [1 0.1]]) (polyline [[0 0 0] [0 1 0]]))",
             "a list of",
         ),
         (
-            "(wire :r 0.1 (polyline [[0 0 0] [0 0 0]]))",
+            "(wire :radius 0.1 (polyline [[0 0 0] [0 0 0]]))",
             "different points",
         ),
-        ("(wire :r 0.1)", "missing argument curve"),
+        ("(wire :radius 0.1)", "missing argument curve"),
     ] {
         let err = body(expr).unwrap_err();
         assert!(err.contains(why), "{expr}: {err}");
@@ -2371,7 +2371,7 @@ fn body_records(expr: &str) -> usize {
 
 #[test]
 fn a_curve_is_not_a_list() {
-    let arc = "(arc [0 0] [2 0] :r 1.5)";
+    let arc = "(arc [0 0] [2 0] :radius 1.5)";
     for wrong in [
         format!("(count {arc})"),
         format!("(nth {arc} 0)"),
@@ -2391,7 +2391,7 @@ fn a_curve_is_not_a_list() {
         ("(extrude 1 (stroke [[0 0] [1 0] [1 1]]))", "polyline"),
         ("(extrude 1 (fill [[0 0] [1 0] [1 1]]))", "polyline"),
         ("(sweep [[0 0 0] [1 0 0]] (circle))", "polyline"),
-        ("(wire :r 1 [[0 0 0] [1 0 0]])", "polyline"),
+        ("(wire :radius 1 [[0 0 0] [1 0 0]])", "polyline"),
         ("(populate :count 2 (sphere) [[0 0 0] [3 0 0]])", "polyline"),
         (
             "(extrude 1 (polygon (polyline [[0 0] [1 0] [1 1]])))",
@@ -2409,7 +2409,7 @@ fn a_curve_is_not_a_list() {
         "(extrude 1 (stroke (polyline [[0 0] [1 0] [1 1]])))",
         "(sweep (polyline [[0 0 0] [1 0 0]]) (circle))",
         "(populate :count 2 (sphere) (polyline [[0 0 0] [3 0 0]]))",
-        "(wire :r [[0 1] [0.5 2] [1 1]] (arc [0 0 0] [9 0 0] :through [4 4 0]))",
+        "(wire :radius [[0 1] [0.5 2] [1 1]] (arc [0 0 0] [9 0 0] :through [4 4 0]))",
     ] {
         assert!(body(right).is_ok(), "{right}");
     }
@@ -2418,25 +2418,25 @@ fn a_curve_is_not_a_list() {
 #[test]
 fn join_fills_gaps_and_skips_them_where_curves_meet() {
     let same = |a: &str, b: &str| assert_eq!(curve_knots(a), curve_knots(b), "{a}");
-    let arch = "(join (polyline [[-1 0] [-1 3]]) (arc [-1 3] [1 3] :r 1) (polyline [[1 3] [1 0]]))";
+    let arch = "(join (polyline [[-1 0] [-1 3]]) (arc [-1 3] [1 3] :radius 1) (polyline [[1 3] [1 0]]))";
     // A join is a curve too. Ends that meet need no line.
     same(
-        "(join (join (polyline [[-1 0] [-1 3]]) (arc [-1 3] [1 3] :r 1)) (polyline [[1 3] [1 0]]))",
+        "(join (join (polyline [[-1 0] [-1 3]]) (arc [-1 3] [1 3] :radius 1)) (polyline [[1 3] [1 0]]))",
         arch,
     );
     same(
-        "(join [(polyline [[-1 0] [-1 3]]) [(arc [-1 3] [1 3] :r 1) (polyline [[1 3] [1 0]])]])",
+        "(join [(polyline [[-1 0] [-1 3]]) [(arc [-1 3] [1 3] :radius 1) (polyline [[1 3] [1 0]])]])",
         arch,
     );
-    same("(join (arc [0 0] [2 0] :r 1))", "(arc [0 0] [2 0] :r 1)");
+    same("(join (arc [0 0] [2 0] :radius 1))", "(arc [0 0] [2 0] :radius 1)");
     // Between two curves that do not meet, a line.
-    let two = curve_knots("(join (arc [0 0] [2 0] :r 1) (arc [3 0] [5 0] :r 1))");
+    let two = curve_knots("(join (arc [0 0] [2 0] :radius 1) (arc [3 0] [5 0] :radius 1))");
     assert_eq!(two.len(), 4);
     assert_eq!(two[2], [3.0, 0.0, 0.0]);
     // Rounding keeps no two curves apart, wherever the join is.
     for at in ["0", "300"] {
         let near =
-            format!("(join (arc [-1 {at}] [(sin pi) {at}] :r 1) (arc [0 {at}] [1 {at}] :r 1))");
+            format!("(join (arc [-1 {at}] [(sin pi) {at}] :radius 1) (arc [0 {at}] [1 {at}] :radius 1))");
         assert_eq!(curve_knots(&near).len(), 3, "{near}");
     }
     // But points stay as they are given.
@@ -2455,23 +2455,23 @@ fn join_fills_gaps_and_skips_them_where_curves_meet() {
 fn new_operations_have_boxes_and_errors() {
     for (expr, low, high) in [
         (
-            "(elongate [2 0 1] (sphere :r 1))",
+            "(elongate [2 0 1] (sphere :radius 1))",
             [-2., -1., -1.5],
             [2., 1., 1.5],
         ),
         (
-            "(extrude 2 (elongate [2 0] (circle :r 1)))",
+            "(extrude 2 (elongate [2 0] (circle :radius 1)))",
             [-2., -1., -1.],
             [2., 1., 1.],
         ),
         // An arc goes past its corners, and turned as far as it reaches there.
         (
-            "(extrude 2 (fill (arc [-1 0] [1 0] :r 1)))",
+            "(extrude 2 (fill (arc [-1 0] [1 0] :radius 1)))",
             [-1., 0., -1.],
             [1., 1., 1.],
         ),
         (
-            "(extrude 2 (rotate 1 (stroke :width 0.2 (arc [-1 0] [1 0] :r 1))))",
+            "(extrude 2 (rotate 1 (stroke :width 0.2 (arc [-1 0] [1 0] :radius 1))))",
             [-1.1, -0.941_471, -1.],
             [0.6403023, 1.1, 1.],
         ),
@@ -2519,7 +2519,7 @@ fn new_operations_have_boxes_and_errors() {
             [1.5, 2., 0.5],
         ),
         (
-            "(align [-2 0 0] (sphere :r 1) (box :size [2 1 1]))",
+            "(align [-2 0 0] (sphere :radius 1) (box :size [2 1 1]))",
             [-3., -0.5, -0.5],
             [-1., 0.5, 0.5],
         ),
@@ -2579,14 +2579,14 @@ fn populate_stands_copies_along_a_path() {
         moves.map(numbers).collect::<Vec<_>>()
     };
     // Both ends of an open path, and once around a closed one.
-    let open = "(sphere :r 1) (polyline [[0 0 0] [4 0 0] [4 0 4]])";
+    let open = "(sphere :radius 1) (polyline [[0 0 0] [4 0 0] [4 0 4]])";
     assert_eq!(
         moves(&format!("(populate :count 3 {open})")),
         [[4., 0., 0.], [4., 0., 4.]]
     );
     assert_eq!(moves(&format!("(populate :spacing 1.9 {open})")).len(), 4);
     let closed = moves(
-        "(populate :count 4 (sphere :r 1) (polyline [[1 0 1] [5 0 1] [5 0 5] [1 0 5] [1 0 1]]))",
+        "(populate :count 4 (sphere :radius 1) (polyline [[1 0 1] [5 0 1] [5 0 5] [1 0 5] [1 0 1]]))",
     );
     assert_eq!(
         closed,
@@ -2595,7 +2595,7 @@ fn populate_stands_copies_along_a_path() {
     // A straight row that leaves room is an array.
     let row = |r: f32| {
         let p = body(&format!(
-            "(populate :count 50 (sphere :r {r}) (polyline [[0 0 0] [49 0 0]]))"
+            "(populate :count 50 (sphere :radius {r}) (polyline [[0 0 0] [49 0 0]]))"
         ));
         count(&p.unwrap(), SPHERE)
     };
@@ -2626,7 +2626,7 @@ fn scatter_spreads_copies_evenly_over_a_surface() {
     };
 
     // On a sphere, a slab of equal height has an equal area.
-    let ball = cards(":count 8000", "(translate [5 0 0] (sphere :r 2))");
+    let ball = cards(":count 8000", "(translate [5 0 0] (sphere :radius 2))");
     assert_eq!(ball.len(), 8000);
     for c in &ball {
         let out = [c.at[0] - 5.0, c.at[1], c.at[2]].map(|x| x / 2.0);
@@ -2653,7 +2653,7 @@ fn scatter_spreads_copies_evenly_over_a_surface() {
 
     let top = cards(":count 500 :steepest 0.3", slab);
     assert!(top.iter().all(|c| (c.at[1] - 0.5).abs() < 1e-3));
-    let upright = cards(":count 500 :up [0 1 0]", "(sphere :r 2)");
+    let upright = cards(":count 500 :up [0 1 0]", "(sphere :radius 2)");
     assert!(upright.iter().all(|c| c.up[1] > 0.999));
     assert_eq!(cards(":count 50", slab), cards(":count 50", slab));
     assert_ne!(cards(":count 50 :seed 1", slab), cards(":count 50", slab));
@@ -2665,21 +2665,21 @@ fn scatter_spreads_copies_evenly_over_a_surface() {
         (":count 9", "(card \"leaf.png\")", "a card is flat"),
         (
             ":count 9 :up [0 -1 0] :steepest 0.1",
-            "(cone :r 1 :top 0 :from [0 1 0] :to [0 0 0])",
+            "(cone :radius 1 :top 0 :from [0 1 0] :to [0 0 0])",
             "found only",
         ),
     ] {
         let e = build(options, on).unwrap_err();
         assert!(e.contains(why), "{options} {on}: {e}");
     }
-    let solids = encode("(defn myshape [] (scatter :count 5000 (sphere :r 0.1) (box)))");
+    let solids = encode("(defn myshape [] (scatter :count 5000 (sphere :radius 0.1) (box)))");
     assert!(solids.unwrap_err().contains("from 1 to 4096"));
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
 #[test]
 fn saved_parameters_are_the_new_defaults_and_nothing_else_changes() {
-    let source = "\u{feff}; (defn myshape [[r :default 9]] é)\r\n(defn other [[r :default 7]] (sphere :r r))\r\n\
+    let source = "\u{feff}; (defn myshape [[r :default 9]] é)\r\n(defn other [[r :default 7]] (sphere :radius r))\r\n\
         (defn myshape [[r :default 0.5] ; not [r :default 1]\r\n  [name :default \"a ] \\\" b\"] [size :default [1 (+ 1 1) 3]],\r\n  \
         [wide :default (* 2 (+ 1 1))] [far :default 3]]\r\n  (union (other :r r) (translate [far 0 0] (box :size wide))))\r\n";
     let mut program = encode(source).unwrap();
@@ -2709,7 +2709,7 @@ fn saved_parameters_are_the_new_defaults_and_nothing_else_changes() {
 
 #[test]
 fn scattered_copies_are_next_to_their_neighbours_in_the_program() {
-    let scatter = "(scatter :count 400 (sphere :r 0.1) (box :size [20 0.1 20]))";
+    let scatter = "(scatter :count 400 (sphere :radius 0.1) (box :size [20 0.1 20]))";
     let program = encode(&format!("(defn myshape [] {scatter})")).unwrap();
     let made = steps(&program);
     let moves = made.iter().filter(|op| op[0] == TRANSLATE);
@@ -2765,9 +2765,9 @@ fn cards_leave_the_records_and_stand_where_they_are_placed() {
         ("(paint (material) X)", 1),
     ] {
         let of = |inside: &str| build(&around.replace('X', inside)).unwrap();
-        let both = of(&format!("(union (sphere :r 0.5) {leaf})"));
+        let both = of(&format!("(union (sphere :radius 0.5) {leaf})"));
         assert_eq!(both.cards.len(), count, "{around}");
-        assert_eq!(both.ops, of("(sphere :r 0.5)").ops, "{around}");
+        assert_eq!(both.ops, of("(sphere :radius 0.5)").ops, "{around}");
         assert_eq!(of(leaf).cards.len(), count, "{around}");
     }
     let image = cards(&format!("(mirror [1 0 0] (translate [3 0 0] {leaf}))"))[1];
@@ -2810,13 +2810,13 @@ fn cards_leave_the_records_and_stand_where_they_are_placed() {
 fn a_repeated_call_gives_what_it_gave_before() {
     let functions = "(def red (material :color [1 0 0]))
         (def blue (material :color [0 0 1]))
-        (defn ball [m [r :default 1]] (paint m (sphere :r r)))
+        (defn ball [m [r :default 1]] (paint m (sphere :radius r)))
         (defn pair [s x] (union s (translate [x 0 0] s)))";
     let of = |body: &str| encode(&format!("{functions} (defn myshape [] {body})")).unwrap();
     // Each argument tells calls apart: a number, a material and a shape.
     let called = of("(union (ball red) (ball blue) (ball red) (ball red :r 2) \
         (pair (ball blue) 3) (pair (ball red) 3) (pair (ball red) 4) (pair (ball red) 4))");
-    let ball = |m: &str, r: u32| format!("(paint {m} (sphere :r {r}))");
+    let ball = |m: &str, r: u32| format!("(paint {m} (sphere :radius {r}))");
     let pair = |m: &str, x: u32| format!("(union {0} (translate [{x} 0 0] {0}))", ball(m, 1));
     let written = of(&format!(
         "(union {} {} {} {} {} {} {} {})",
@@ -2839,6 +2839,66 @@ fn a_repeated_call_gives_what_it_gave_before() {
     }
     let error = encode(&format!("{doubling} (defn myshape [] (f40))")).unwrap_err();
     assert!(error.contains("expansion limit"), "{error}");
+}
+
+/// Checks the numbers that an expression comes to, as the sizes of boxes.
+fn same_boxes(definitions: &str, expression: &str, expected: &str) {
+    let of = |list: &str| {
+        let source = format!(
+            "{definitions} (defn myshape [] (union (for [n {list}] (box :size [1 1 n]))))"
+        );
+        encode(&source).unwrap_or_else(|err| panic!("{expression}: {err}"))
+    };
+    assert_eq!(of(expression).ops, of(expected).ops, "{expression}");
+}
+
+#[test]
+fn functions_without_a_name_are_values() {
+    let file = "(def k 10) (def triple (fn [x] (* x 3)))
+        (def down (fn [n] (if (< n 1) 7 (down (- n 1)))))
+        (defn each [f list] (for [x list] (f x)))
+        (defn adder [n] (fn [x] (+ x n)))
+        (defn wheel [x] (* x 100))";
+    for (expression, expected) in [
+        ("(let [mysquare (fn [x] (* x x))] [(mysquare 3) (mysquare 4)])", "[9 16]"),
+        ("[((fn [x] (* x x)) 3) ((fn [] 5)) ((nth [triple (fn [x] x)] 1) 4)]", "[9 5 4]"),
+        ("[(triple 2) (down 3)]", "[6 7]"),
+        ("(each (fn [x] (* x k)) [1 2])", "[10 20]"),
+        // It keeps the names from where it was made, not from where it is
+        // called, and later ones do not change them.
+        ("(let [n 1 f (fn [x] (+ x n)) n 50] [(f 1) n])", "[2 50]"),
+        ("(let [x 5 list 9] (each (fn [y] (+ x y list)) [1 2]))", "[15 16]"),
+        ("[((adder 1) 1) ((adder 2) 1) ((adder 1) 2)]", "[2 3 3]"),
+        ("(for [f (for [i [1 2 3]] (fn [x] (* i x)))] (f 10))", "[10 20 30]"),
+        ("(let [a (fn [x] (+ x 1)) b (fn [x] (* 2 (a x)))] [(b 1) (b 2)])", "[4 6]"),
+        ("(let [f (fn [a [b :default (* a 2)]] (+ a b))] [(f 1) (f 1 :b 5) (f :a 2)])", "[3 6 6]"),
+        // A local function hides one of the file. A number does not.
+        ("(let [wheel (fn [x] x)] [(wheel 3)])", "[3]"),
+        ("(let [wheel (wheel 1)] [(wheel 2) wheel])", "[200 100]"),
+        // A parameter hides a name from outside.
+        ("(let [x 1 f (fn [x] (+ x 1))] [(f 5) (f x)])", "[6 2]"),
+    ] {
+        same_boxes(file, expression, expected);
+    }
+    for (body, expected) in [
+        ("(let [f (fn [x] x)] (f))", "missing x in call to f"),
+        ("(let [f (fn [x] x)] (f 1 2))", "argument"),
+        ("(let [scale (fn [x] x)] (scale 1))", "scale is built in"),
+        ("((fn [offset] (offset 1)) (fn [x] x))", "offset is built in"),
+        ("(fn [x x] x)", "duplicate parameter x"),
+        ("(fn x x)", "expected [...]"),
+        ("(fn [x])", "expected (fn [params] body)"),
+        ("((+ 1 2) 3)", "cannot call a number"),
+        ("(+ 1 (fn [x] x))", "got a function"),
+        ("(let [f (fn [x] (f x))] (f 1))", "unknown function 'f'"),
+        ("(if (= triple triple) 1 2)", "cannot compare a function"),
+    ] {
+        let err = encode(&format!("{file} (defn myshape [] {body})")).err();
+        let err = err.unwrap_or_else(|| panic!("{body} is no error"));
+        assert!(err.contains(expected), "{body}: {err}");
+    }
+    let err = encode("(def scale (fn [x] x)) (defn myshape [] (box))").unwrap_err();
+    assert!(err.contains("scale is built in"), "{err}");
 }
 
 #[test]
@@ -2945,7 +3005,7 @@ fn boxes_say_how_parts_lie() {
         (defn b [] (translate [1.5 0 0] (box :size 2)))
         (defn c [] (translate [-2 0 0] (box :size 2)))
         (defn d [] (translate [4 5 0] (box :size 2)))
-        (defn hole [] (sphere :r 0.5))
+        (defn hole [] (sphere :radius 0.5))
         (defn unused [] (box))
         (defn flat [] (circle))
         (defn myshape [] (union (difference (a) (hole)) (b) (c) (d) (extrude 1 (flat))))";
@@ -3017,7 +3077,7 @@ fn boxes_hold_lists_loops_and_copies() {
 
 #[test]
 fn tags_do_not_change_the_program() {
-    let source = "(defn post [] (cylinder :r 0.2 :h 2))
+    let source = "(defn post [] (cylinder :radius 0.2 :height 2))
         (defn fence [n] (for [i (range n)] (translate [i 0 0] (post))))
         (defn myshape [] (union (fence 20) (rotate [0 1 0] (fence 20)) (ring 6 (translate [30 0 0] (post)))))";
     let all = boxes::Wanted::new("").unwrap();
@@ -3087,10 +3147,42 @@ fn last_work() -> usize {
 }
 
 #[test]
+fn an_edit_reaches_functions_without_a_name() {
+    let source = "(def size 0.4)
+        (defn ball [r] (sphere :radius (* r size)))
+        (def make (fn [r] (ball r)))
+        (defn maker [r] (fn [x] (translate [x r 0] (make r))))
+        (defn row [f n] (union (for [i (range n)] (f i))))
+        (defn walls [n] (row (fn [i] (translate [i 9 0] (box))) n))
+        (defn myshape [[a :default 1]]
+            (union (walls 3000) (row (maker 1) 3)
+                (row (fn [i] (translate [i a 5] (ball 1))) 4)))";
+    let here = Path::new("");
+    let go = |source: &str| edited(source, "myshape", here).unwrap();
+    go(source);
+    for (from, to) in [
+        // What a function uses, though the one that calls it stays.
+        ("size 0.4", "size 0.5"),
+        ("(sphere :radius (* r size))", "(box :size (* r size))"),
+        ("[i a 5]", "[i a 6]"),
+        ("[x r 0]", "[x r 1]"),
+        ("(fn [r] (ball r))", "(fn [r] (ball (* 2 r)))"),
+        ("(row (maker 1) 3)", "(row (maker 2) 3)"),
+        ("(def make", "; a note\n (def make"),
+        (":default 1", ":default 2"),
+    ] {
+        for source in [source.replace(from, to), source.to_owned()] {
+            let [work, all] = go(&source);
+            assert!(work * 20 < all, "{from}: {work} of {all}");
+        }
+    }
+}
+
+#[test]
 fn an_edit_only_makes_what_it_reaches() {
     let source = "(def red (material :color [1 0 0]))
         (def size 0.4)
-        (defn ball [m] (paint m (sphere :r size)))
+        (defn ball [m] (paint m (sphere :radius size)))
         (defn wall [n] (for [i (range n)] (translate [i 0 0] (box))))
         (defn walls [] (union (wall 3000) (translate [0 0 5] (wall 3001))))
         (defn odd [n] (if (< n 1) (box) (even (- n 1))))
@@ -3145,9 +3237,9 @@ fn an_edit_only_makes_what_it_reaches() {
     go(&source.replace("(ball red)", "(ball blue)")).unwrap_err();
     quick(source);
     // A def that comes before what it needs is wrong, though it was right.
-    let two = "(defn f [x] (g x)) (defn g [x] x) (def r (f 1)) (defn myshape [] (sphere :r r))";
+    let two = "(defn f [x] (g x)) (defn g [x] x) (def r (f 1)) (defn myshape [] (sphere :radius r))";
     go(two).unwrap();
-    go("(defn f [x] (g x)) (def r (f 1)) (defn g [x] x) (defn myshape [] (sphere :r r))")
+    go("(defn f [x] (g x)) (def r (f 1)) (defn g [x] x) (defn myshape [] (sphere :radius r))")
         .unwrap_err();
     go(two).unwrap();
 }
@@ -3301,8 +3393,8 @@ fn same_as_anew(source: &str, entry: &str, folder: &Path) {
 #[test]
 fn a_quick_refresh_gives_what_building_anew_does() {
     let source = "(def red (material :color [1 0 0]))
-        (def ball (sphere :r 0.4))
-        (defn post [h m] (paint m (cylinder :r 0.1 :h h)))
+        (def ball (sphere :radius 0.4))
+        (defn post [h m] (paint m (cylinder :radius 0.1 :height h)))
         (defn on [m] (translate [0 2 0] (paint m ball)))
         (defn field [n] (scatter :count n (union (post 0.3 red) (card \"no.png\")) (box :size [9 1 9])))
         (defn myshape [[h :default 1] [tint :default 0.5] [which :default 1]] (union
@@ -3383,4 +3475,193 @@ fn a_refresh_only_makes_what_changed_and_forgets_in_the_end() {
     assert!(made.len() < 40, "{}", made.len());
     let known = MEMORY.with_borrow(|m| m.as_ref().unwrap().known.len());
     assert!(known <= 3 * made.len() + 3, "{known}");
+}
+
+type Contact = fn(&str, &str, &[Parameter], &Path, &str, Option<f32>) -> Result<String>;
+
+fn contact(find: Contact, source: &str, names: &str) -> Vec<String> {
+    contact_beyond(find, source, names, None)
+}
+
+fn contact_beyond(
+    find: Contact,
+    source: &str,
+    names: &str,
+    margin: Option<f32>,
+) -> Vec<String> {
+    let text = find(source, "myshape", &[], Path::new(""), names, margin);
+    let text = text.unwrap_or_else(|e| panic!("{e}"));
+    let line = |line: &str| line.split_whitespace().collect::<Vec<_>>().join(" ");
+    text.lines().map(line).collect()
+}
+
+/// How deep each pair is, by the names of both.
+fn depths(source: &str, names: &str) -> Vec<(String, f32)> {
+    let rows = contact(super::overlaps, source, names);
+    let row = |row: &String| {
+        let cells: Vec<&str> = row.split(' ').collect();
+        (cells[..2].join(" "), cells[2].parse().unwrap())
+    };
+    rows.iter().skip(1).map(row).collect()
+}
+
+#[test]
+fn overlaps_go_by_the_shapes() {
+    let two = |b: &str| {
+        format!(
+            "(defn a [] (sphere :radius 1)) (defn b [] {b})
+            (defn myshape [] (union (a) (b)))"
+        )
+    };
+    let none = ["no overlaps found"];
+    for (b, deep) in [
+        ("(translate [1.8 0 0] (sphere :radius 1))", 0.2),
+        // A thin wall through the middle, far thinner than a grid would see.
+        ("(box :size [0.004 3 3])", 0.004),
+        // The corner of a turned box, 0.1 in: measured to its sides, that is less.
+        ("(translate [2.314 0 0] (rotate [0 0 (/ pi 4)] (box :size 2)))", 0.083),
+    ] {
+        let found = depths(&two(b), "a,b");
+        assert_eq!(found.len(), 1, "{b}");
+        assert_eq!(found[0].0, "a b");
+        assert!((found[0].1 - deep).abs() < 0.06 * deep, "{b}: {found:?}");
+        assert_eq!(depths(&two(b), ""), found);
+    }
+    for b in [
+        "(translate [2 0 0] (sphere :radius 1))",
+        // Their boxes overlap, and they do not.
+        "(translate [1.5 1.5 0] (sphere :radius 1))",
+        // A sphere in a hole that fits it.
+        "(difference (box :size 3) (sphere :radius 1.05))",
+    ] {
+        assert_eq!(contact(super::overlaps, &two(b), "a,b"), none, "{b}");
+    }
+    // Touching over a whole sphere takes too long to settle, and is no overlap.
+    let fits = two("(difference (box :size 3) (sphere :radius 1))");
+    assert_eq!(contact(super::overlaps, &fits, ""), none);
+    let alone = super::overlaps(&two("(box)"), "myshape", &[], Path::new(""), "a", None);
+    assert!(alone.unwrap_err().contains("two parts"));
+    let missing = super::overlaps(&two("(box)"), "myshape", &[], Path::new(""), "c", None);
+    assert!(missing.unwrap_err().contains("--overlaps: the file has no"));
+}
+
+#[test]
+fn overlaps_see_parts_where_they_stand() {
+    // Moved, turned, scaled, mirrored and with a hole cut around the rod.
+    let source = |hole: &str| {
+        format!(
+            "(defn rod [] (cylinder :radius 0.2 :height 4))
+            (defn plate [] (box :size [2 0.5 2]))
+            (defn hole [] (cylinder :radius {hole} :height 1))
+            (defn pair [] (union (rod) (difference (plate) (hole))))
+            (defn myshape []
+              (mirror [1 0 0] (translate [9 0 0] (scale 2 (rotate [0.3 0 1] (pair))))))"
+        )
+    };
+    assert_eq!(contact(super::overlaps, &source("0.21"), "rod,plate"), ["no overlaps found"]);
+    let found = depths(&source("0.1"), "rod,plate");
+    let names: Vec<_> = found.iter().map(|(names, _)| names.as_str()).collect();
+    assert_eq!(names, ["rod#1 plate#1", "rod#2 plate#2"], "{found:?}");
+    // The cutter itself is not there, so nothing can be inside it.
+    assert_eq!(depths(&source("0.21"), "rod,plate,hole"), []);
+}
+
+#[test]
+fn without_names_things_are_compared_and_not_their_pieces() {
+    // The stem and the head of a pin overlap, as they should. The floor is
+    // a shape of the scene itself.
+    let source = "(defn stem [] (cylinder :radius 0.1 :height 2))
+        (defn pin [] (union (stem) (translate [0 1 0] (sphere :radius 0.3))))
+        (defn pins [] (union (pin) (translate [0.5 0 0] (pin))))
+        (defn myshape [] (union (pins) (translate [0 -1.4 0] (box :size [4 1 4]))))";
+    let found = depths(source, "");
+    let names: Vec<_> = found.iter().map(|(names, _)| names.as_str()).collect();
+    assert_eq!(names.len(), 3, "{found:?}");
+    assert!(names.contains(&"pins/pin#1 pins/pin#2"), "{names:?}");
+    assert!(names.contains(&"pins/pin#2 myshape"), "{names:?}");
+}
+
+#[test]
+fn floaters_touch_nothing() {
+    let source = |body: &str| {
+        format!(
+            "(defn hall [] (difference (box :size [20 10 20]) (box :size [19 9 19])))
+            (defn crate [] (box :size 1))
+            (defn ball [] (sphere :radius 0.5))
+            (defn myshape [] (union (hall) {body}))"
+        )
+    };
+    let find = |body: &str| contact(super::floaters, &source(body), "");
+    let head = "part gap nearest";
+    let none = ["nothing floats"];
+    for body in [
+        // On the floor, under the ceiling, against a wall, and on an edge.
+        "(translate [0 -4 0] (crate))",
+        "(translate [0 4 0] (crate))",
+        "(translate [9 0 0] (crate))",
+        "(translate [0 -3.79289 0] (rotate [0 0 (/ pi 4)] (crate)))",
+        // Pushed into the ceiling, and a ball that touches in one point.
+        "(translate [0 4.2 0] (crate))",
+        "(translate [0 4 0] (ball))",
+        // Beside something that is held.
+        "(translate [0 -4 0] (crate)) (translate [1 -3.8 0] (crate))",
+    ] {
+        assert_eq!(find(body), none, "{body}");
+    }
+    // A lamp just under the ceiling, and one that is nearer to a crate.
+    let found = find("(translate [0 3.95 0] (ball))");
+    assert_eq!(found, [head, "ball 0.05 hall"]);
+    let found = find("(translate [0 -4 0] (crate)) (translate [0 -2.8 0] (ball))");
+    assert_eq!(found, [head, "ball 0.2 crate"]);
+    // Their boxes overlap, and they do not touch.
+    let found = find("(translate [0 -4 0] (ball)) (translate [0.8 -3.2 0] (ball))");
+    assert_eq!(found[0], head);
+    assert!(found[1].starts_with("ball#2 0.13"), "{found:?}");
+    // What is not named can be touched too, and the model stands on a floor.
+    let found = contact(super::floaters, &source("(translate [0 -4 0] (ball))"), "ball");
+    assert_eq!(found, none);
+    let free = "(defn a [] (box :size 1)) (defn b [] (translate [3 2 0] (sphere :radius 0.5)))
+        (defn myshape [] (union (a) (b)))";
+    let found = contact(super::floaters, free, "");
+    assert!(found[1].starts_with("b 2") && found[1].ends_with("the floor"), "{found:?}");
+}
+
+#[test]
+fn a_margin_is_what_overlaps_and_gaps_have_to_exceed() {
+    // The second box is this much higher than one that stands on the first.
+    let source = |gap: f32| {
+        format!(
+            "(defn a [] (box :size 1)) (defn b [] (translate [0 {} 0] (box :size 1)))
+            (defn myshape [] (union (a) (b)))",
+            1.0 + gap
+        )
+    };
+    let rows = |find: Contact, gap: f32, margin: Option<f32>| {
+        contact_beyond(find, &source(gap), "", margin).len() - 1
+    };
+    for (gap, margin, listed) in [
+        (0.05, None, 1),
+        (0.05, Some(0.04), 1),
+        (0.05, Some(0.06), 0),
+        (0.0015, None, 0),
+        (0.0015, Some(0.001), 1),
+        (0.5, Some(0.6), 0),
+    ] {
+        assert_eq!(rows(super::floaters, gap, margin), listed, "{gap} {margin:?}");
+    }
+    for (deep, margin, listed) in [
+        (0.05, None, 1),
+        (0.05, Some(0.04), 1),
+        (0.05, Some(0.06), 0),
+        (0.5, Some(0.6), 0),
+    ] {
+        assert_eq!(rows(super::overlaps, -deep, margin), listed, "{deep} {margin:?}");
+    }
+}
+
+#[test]
+fn a_radius_and_a_height_are_whole_words() {
+    let error = |call: &str| encode(&format!("(defn myshape [] {call})")).unwrap_err();
+    assert!(error("(sphere :r 1)").ends_with("unexpected argument :r. Write :radius"));
+    assert!(error("(cylinder :h 1)").ends_with("unexpected argument :h. Write :height"));
 }

@@ -16,29 +16,29 @@
     (union
       (paint brass
         (union
-          (cylinder :r 0.013 :from [0 (* -0.3 far) 0] :to [far (* -0.3 far) 0])
-          (cylinder :r 0.01 :from [far (* -0.3 far) 0] :to [far 0 0])
-          (translate [0 (* -0.3 far) 0] (cylinder :r 0.06 :h 0.05))))
+          (cylinder :radius 0.013 :from [0 (* -0.3 far) 0] :to [far (* -0.3 far) 0])
+          (cylinder :radius 0.01 :from [far (* -0.3 far) 0] :to [far 0 0])
+          (translate [0 (* -0.3 far) 0] (cylinder :radius 0.06 :height 0.05))))
       (translate [far 0 0]
         (union
-          (paint (material :color colour :roughness 0.45) (sphere :r size))
+          (paint (material :color colour :roughness 0.45) (sphere :radius size))
           (for [m (range moons)]
             (paint pale
-              (rotate [0 (* 2.1 m) 0] (translate [(+ size 0.05 (* 0.02 m)) 0.02 0] (sphere :r 0.02))))))))))
+              (rotate [0 (* 2.1 m) 0] (translate [(+ size 0.05 (* 0.02 m)) 0.02 0] (sphere :radius 0.02))))))))))
 
 ; A flat hoop with a mark at every step.
 (defn hoop [r marks]
   (extrude 0.05 :axis [0 1 0]
-    (difference (union (circle :r r) (ring marks (translate [r 0] (rectangle :size [0.05 0.012])))) (circle :r (- r 0.035)))))
+    (difference (union (circle :radius r) (ring marks (translate [r 0] (rectangle :size [0.05 0.012])))) (circle :radius (- r 0.035)))))
 
 (defn orrery [[days :default 1]]
   (translate [0 0.15 0]
     (union
-      (paint sun (sphere :r 0.2))
+      (paint sun (sphere :radius 0.2))
       (for [[far size angle colour moons] planets] (planet far size angle colour moons days))
       (paint brass
         (union
-          (cylinder :r 0.03 :from [0 -1.6 0] :to [0 0 0])
+          (cylinder :radius 0.03 :from [0 -1.6 0] :to [0 0 0])
           (hoop 1.68 72)
           (rotate [(/ pi 2) 0 0] (hoop 1.62 36))
           (rotate [0 0 0.41] (hoop 1.56 12))))

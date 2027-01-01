@@ -13,19 +13,19 @@
           (rotate [0 0 lean]
             (translate [0 0.61 0]
               (rotate [0 (* pi (randf [i 4])) (/ pi 2)]
-                (capsule :r 0.022 :h 0.15)))))))))
+                (capsule :radius 0.022 :height 0.15)))))))))
 
 (defn donut [[sprinkles :default 130] [drips :default 11]]
   (rotate [-0.5 0 0]
     (union
-      (paint dough (torus :r 1 :tube 0.56))
+      (paint dough (torus :radius 1 :tube 0.56))
       ; the icing is the top of a larger torus, with a wavy edge
       (paint icing
         (intersection
-          (torus :r 1 :tube 0.6)
+          (torus :radius 1 :tube 0.6)
           (union :smooth 0.1
             (translate [0 1.08 0] (box :size [4 2 4]))
             (for [i (range drips)]
               (rotate [0 (* i (/ tau drips)) 0]
-                (cylinder :r 0.17 :from [1.5 0.3 0] :to [1.5 (- -0.02 (* 0.2 (randf i))) 0]))))))
+                (cylinder :radius 0.17 :from [1.5 0.3 0] :to [1.5 (- -0.02 (* 0.2 (randf i))) 0]))))))
       (for [i (range sprinkles)] (sprinkle i)))))

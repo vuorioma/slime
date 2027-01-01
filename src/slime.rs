@@ -3,6 +3,7 @@ mod bounds;
 mod boxes;
 mod cards;
 mod code;
+mod contact;
 mod curve;
 mod dump;
 mod emit;
@@ -18,6 +19,7 @@ mod memory;
 mod params;
 mod reach;
 mod syntax;
+mod volumes;
 #[cfg(test)]
 mod tests;
 mod wire;
@@ -27,8 +29,10 @@ use crate::texture::Image;
 use bounds::{Aabb, Placement};
 pub use boxes::boxes;
 pub use cards::Card;
+pub use contact::{floaters, overlaps};
 pub use fields::Fields;
 pub use glass::{Glass, MOST_PIECES};
+pub use volumes::Volumes;
 #[cfg(test)]
 pub use code::without_skips;
 use code::*;
@@ -83,6 +87,9 @@ pub struct Material {
     pub transmission: f32,
     /// The index of refraction: how much that light bends.
     pub ior: f32,
+    /// How dense it is, if it fills a shape instead of being on its surface. The emission
+    /// is then for each unit of depth and of density.
+    pub density: Option<f32>,
     /// What works it out from point to point, if it differs over the surface. The rest is
     /// then what the mesh shows.
     pub fields: Option<Arc<Fields>>,
@@ -110,6 +117,7 @@ impl Default for Material {
             emission: [0.0; 3],
             transmission: 0.0,
             ior: 1.5,
+            density: None,
             fields: None,
         }
     }
@@ -158,6 +166,8 @@ pub struct Program {
     /// The model parted into what is opaque and what is clear, also for the render
     /// mode and by `light`. None without glass.
     pub glass: Option<Glass>,
+    /// What is filled with a volume. It is not in `ops`.
+    pub volumes: Option<Volumes>,
     /// Whether `light` has looked for both.
     lit: bool,
     /// The numeric inputs of the entry function. Their values are written into the
@@ -254,6 +264,20 @@ impl Program {
         frame
     }
 
+    /// These records of its solids, with those of its volumes after them if it has any.
+    pub fn with_volumes<'a>(&self, solids: &'a [Instruction]) -> std::borrow::Cow<'a, [Instruction]> {
+        match &self.volumes {
+            Some(volumes) => volumes.after(solids).into(),
+            None => solids.into(),
+        }
+    }
+
+    /// About how many records it takes to draw a pixel, next to other programs.
+    pub fn work(&self) -> usize {
+        let volumes = self.volumes.as_ref();
+        self.ops.len() + volumes.map_or(0, |volumes| volumes.work(&self.materials))
+    }
+
     /// How many of the boxes are nested no deeper than this.
     pub fn boxes_to(&self, depth: u32) -> usize {
         self.outlines
@@ -298,6 +322,9 @@ impl Program {
         if self.materials.iter().any(|m| m.emission != [0.0; 3]) {
             let shape = self.shape()?;
             self.lamps = lamps::find(&shape, &self.materials);
+            let glowing = self.volumes.iter().flat_map(|volumes| &volumes.lamps);
+            self.lamps.extend(glowing);
+            lamps::sort(&mut self.lamps);
         }
         if self.materials.iter().any(|m| m.transmission > 0.0) {
             let shape = self.shape()?;
@@ -601,7 +628,11 @@ fn build(memory: &mut Memory, entry: &str, chosen: &[Parameter]) -> Result<Progr
             "{entry} returns a profile. Use extrude or revolve to make a solid"
         ));
     }
-    let solid = cards::solids(&whole)?;
+    let [solid, volume] = match cards::solids(&whole)? {
+        Some(solid) => volumes::part(&solid, &memory.materials)?,
+        None => [None, None],
+    };
+    let filled = [solid.as_ref(), volume.as_ref()].map(|s| s.map(|s| s.bound));
     let shape = solid.map_or_else(cards::nothing, Ok)?;
     let (ops, blocks) = shape.program_after(memory.written.as_ref())?;
     let ops = Arc::new(ops);
@@ -613,12 +644,17 @@ fn build(memory: &mut Memory, entry: &str, chosen: &[Parameter]) -> Result<Progr
         for slot in instructions(&ops).filter_map(|(_, op)| Word(op[0]).material()) {
             used[slot as usize] = true;
         }
+        if let Some(volume) = &volume {
+            volumes::slots(&volume.program()?).for_each(|slot| used[slot] = true);
+        }
         for (material, used) in materials.iter_mut().zip(used) {
             if !used {
                 *material = Material::default();
             }
         }
     }
+    let volumes = volume.map(|volume| Volumes::new(&volume, &mut materials));
+    let volumes = volumes.transpose()?;
     // The materials that others are mixed from come after all of those.
     for painted in 0..materials.len() {
         if let Some(fields) = materials[painted].fields.clone() {
@@ -720,6 +756,12 @@ fn build(memory: &mut Memory, entry: &str, chosen: &[Parameter]) -> Result<Progr
         }
         _ => (shape.bound, [0.0; 3]),
     };
+    // One around the volumes too, on the axes of the world.
+    let (inner, turn) = match filled {
+        [_, None] => (inner, turn),
+        [Some(solid), Some(volume)] => (solid.join(volume), [0.0; 3]),
+        [None, Some(volume)] => (volume, [0.0; 3]),
+    };
     // Padded so that surfaces touching the box stay inside it.
     let half = inner.half().map(|h| h * 1.001 + 1e-4);
     let centre = inner.centre();
@@ -735,6 +777,7 @@ fn build(memory: &mut Memory, entry: &str, chosen: &[Parameter]) -> Result<Progr
         outlines: Vec::new(),
         lamps: Vec::new(),
         glass: None,
+        volumes,
         lit: false,
         params,
         span,

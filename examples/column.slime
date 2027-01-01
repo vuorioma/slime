@@ -5,8 +5,8 @@
 (defn shaft [flutes height]
   (extrude height :axis [0 1 0] :taper 0.85
     (difference
-      (circle :r 0.42)
-      (ring flutes (translate [0.44 0] (circle :r (/ 1.05 flutes)))))))
+      (circle :radius 0.42)
+      (ring flutes (translate [0.44 0] (circle :radius (/ 1.05 flutes)))))))
 
 ; An Ionic scroll: a spiral drawn with one stroke.
 (defn volute []
@@ -16,7 +16,7 @@
         (polyline (for [i (range 40)]
           (let [r (* 0.2 (- 1 (/ i 46))) a (* 0.42 i)]
             [(* r (sin a)) (* r (cos a))]))))
-      (circle :r 0.045))))
+      (circle :radius 0.045))))
 
 (defn column [[flutes :default 20] [height :default 2.6]]
   (let [top (/ height 2)]
@@ -25,10 +25,10 @@
         (shaft flutes height)
         ; the base: a square plinth and two rolls
         (translate [0 (- (+ top 0.28)) 0] (box :size [1.24 0.16 1.24]))
-        (translate [0 (- (+ top 0.13)) 0] (torus :r 0.46 :tube 0.09))
-        (translate [0 (- top) 0] (torus :r 0.42 :tube 0.05))
+        (translate [0 (- (+ top 0.13)) 0] (torus :radius 0.46 :tube 0.09))
+        (translate [0 (- top) 0] (torus :radius 0.42 :tube 0.05))
         ; the capital
-        (translate [0 (+ top 0.02) 0] (torus :r 0.34 :tube 0.06))
+        (translate [0 (+ top 0.02) 0] (torus :radius 0.34 :tube 0.06))
         (mirror [1 0 0] (translate [0.42 (- top 0.02) 0] (volute)))
         (translate [0 (+ top 0.13) 0] (box :size [0.86 0.1 0.72]))
         (translate [0 (+ top 0.23) 0] (offset 0.02 (box :size [1.1 0.08 0.9])))))))

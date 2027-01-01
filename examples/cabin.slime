@@ -12,7 +12,7 @@
 (defn logs [long apart rows]
   (mirror [0 0 1]
     (array :count rows :axis [0 (* 2.02 r) 0]
-      (translate [0 r (/ apart 2)] (cylinder :r r :from [(/ long -2) 0 0] :to [(/ long 2) 0 0])))))
+      (translate [0 r (/ apart 2)] (cylinder :radius r :from [(/ long -2) 0 0] :to [(/ long 2) 0 0])))))
 
 (defn window-frame []
   (union

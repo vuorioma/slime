@@ -25,6 +25,6 @@
             (translate [0 y 0] (sweep line (translate [0.03 0] (rectangle :size [0.03 0.07])))))))
       (paint dirt
         (intersection
-          (cylinder :r 2.2 :h 0.03)
+          (cylinder :radius 2.2 :height 0.03)
           (sweep line (translate [0.5 0] (rectangle :size [0.5 0.1])))))
-      (paint grass (translate [0 -0.1 0] (cylinder :r 2.2 :h 0.2))))))
+      (paint grass (translate [0 -0.1 0] (cylinder :radius 2.2 :height 0.2))))))

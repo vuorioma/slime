@@ -1,7 +1,7 @@
 //! Draws the cards of a program: flat pictures cut out by their alpha. They
 //! go on a layer of their own first, and the tracer stops its rays there.
 use super::*;
-use crate::texture::Image;
+use crate::{slime::Card, texture::Image};
 
 pub const CARDS: &str = include_str!("cards.wgsl");
 
@@ -250,6 +250,122 @@ fn pipeline(device: &wgpu::Device, shows: Shows) -> wgpu::RenderPipeline {
         multiview: None,
         cache: None,
     })
+}
+
+/// The cards of a program for the render mode, whose rays look them up in a tree of boxes.
+pub struct Traced {
+    tree: wgpu::Buffer,
+    images: wgpu::TextureView,
+    smoothly: wgpu::Sampler,
+}
+
+impl Traced {
+    /// None for a program without cards.
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, program: &Program) -> Option<Self> {
+        if program.cards.is_empty() {
+            return None;
+        }
+        Some(Self {
+            tree: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Tree of cards"),
+                contents: bytemuck::cast_slice(&tree(&program.cards)),
+                usage: wgpu::BufferUsages::STORAGE,
+            }),
+            images: upload(device, queue, &program.card_images),
+            smoothly: device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("Card images"),
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                mipmap_filter: wgpu::FilterMode::Linear,
+                ..Default::default()
+            }),
+        })
+    }
+
+    pub fn entries(&self) -> [wgpu::BindGroupEntry<'_>; 3] {
+        [
+            (11, self.tree.as_entire_binding()),
+            (12, wgpu::BindingResource::TextureView(&self.images)),
+            (13, wgpu::BindingResource::Sampler(&self.smoothly)),
+        ]
+        .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })
+    }
+}
+
+/// The most cards in one box that has no smaller ones in it.
+const TOGETHER: usize = 4;
+
+/// Boxes around the cards, in rows of four numbers: how many boxes there are and the row of
+/// the first card, then two rows for each box, and then three for each card.
+///
+/// A box is its lowest corner, and how many cards it has in the upper 8 bits and the first of
+/// them in the rest, or 0 if it has boxes in it. Then its highest corner, and the box that a
+/// ray goes on to that misses it. One that does not goes on to the next in the list.
+pub fn tree(cards: &[Card]) -> Vec<[u32; 4]> {
+    let mut order: Vec<u32> = (0..cards.len() as u32).collect();
+    let mut boxes = Vec::new();
+    grow(cards, &mut order, 0, &mut boxes);
+    let mut rows = Vec::with_capacity(1 + boxes.len() + 3 * cards.len());
+    rows.push([boxes.len() as u32 / 2, 1 + boxes.len() as u32, 0, 0]);
+    rows.extend(boxes);
+    for i in order {
+        let card = &cards[i as usize];
+        rows.push(row(card.at, card.image));
+        rows.push(row(card.across, 0));
+        rows.push(row(card.up, 0));
+    }
+    rows
+}
+
+fn row(v: [f32; 3], last: u32) -> [u32; 4] {
+    [v[0].to_bits(), v[1].to_bits(), v[2].to_bits(), last]
+}
+
+/// Adds the box around the cards that `order` names, the first of which is number `first`,
+/// and all the boxes in it.
+fn grow(cards: &[Card], order: &mut [u32], first: usize, boxes: &mut Vec<[u32; 4]>) {
+    let (mut low, mut high) = ([f32::MAX; 3], [f32::MIN; 3]);
+    let (mut from, mut to) = (low, high);
+    let middle = |i: u32, axis: usize| {
+        let card = &cards[i as usize];
+        card.at[axis] + 0.5 * card.up[axis]
+    };
+    for &i in order.iter() {
+        let card = &cards[i as usize];
+        for axis in 0..3 {
+            let (at, up, side) = (card.at[axis], card.up[axis], card.across[axis].abs());
+            // A little more, so that a flat card does not slip through by rounding.
+            let more = 1e-6 * (at.abs() + up.abs() + side);
+            low[axis] = low[axis].min(at + up.min(0.0) - side - more);
+            high[axis] = high[axis].max(at + up.max(0.0) + side + more);
+            from[axis] = from[axis].min(middle(i, axis));
+            to[axis] = to[axis].max(middle(i, axis));
+        }
+    }
+    let own = boxes.len();
+    let few = order.len() <= TOGETHER;
+    let content = if few { (order.len() << 24 | first) as u32 } else { 0 };
+    boxes.extend([row(low, content), row(high, 0)]);
+    if !few {
+        let wide = |axis: &usize| to[*axis] - from[*axis];
+        let axis = (0..3).max_by(|a, b| wide(a).total_cmp(&wide(b))).unwrap_or(0);
+        let half = 0.5 * (from[axis] + to[axis]);
+        let mut cut = 0;
+        for i in 0..order.len() {
+            if middle(order[i], axis) < half {
+                order.swap(cut, i);
+                cut += 1;
+            }
+        }
+        // Cards that lie in one place are parted anyhow.
+        if cut == 0 || cut == order.len() {
+            cut = order.len() / 2;
+        }
+        let (left, right) = order.split_at_mut(cut);
+        grow(cards, left, first, boxes);
+        grow(cards, right, first + cut, boxes);
+    }
+    boxes[own + 1][3] = boxes.len() as u32 / 2;
 }
 
 /// Sends the images to the GPU as the layers of one texture, each with its

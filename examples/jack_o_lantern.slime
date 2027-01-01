@@ -8,7 +8,7 @@
   (union :smooth 0.06
     (for [i (range ribs)]
       (rotate [0 (* i (/ tau ribs)) 0]
-        (translate [(* 0.6 r) 0 0] (elongate [0 (* 0.5 r) 0] (sphere :r (* 0.62 r))))))))
+        (translate [(* 0.6 r) 0 0] (elongate [0 (* 0.5 r) 0] (sphere :radius (* 0.62 r))))))))
 
 (defn face [grin]
   (union
@@ -26,9 +26,9 @@
       (paint orange (ribbed ribs 1))
       (paint glow
         (union
-          (sphere :r 0.78)
+          (sphere :radius 0.78)
           (translate [0 0 -1] (extrude 1.2 (face grin))))))
-    (paint glow (translate [0 -0.1 0] (sphere :r 0.3)))
+    (paint glow (translate [0 -0.1 0] (sphere :radius 0.3)))
     (paint stalk
       (extrude :from [0 0.55 0] :to [0.16 1.25 0.05] :taper 0.75
-        (union (circle :r 0.09) (ring 6 (translate [0.09 0] (circle :r 0.045))))))))
+        (union (circle :radius 0.09) (ring 6 (translate [0.09 0] (circle :radius 0.045))))))))

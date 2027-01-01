@@ -24,9 +24,9 @@
     (paint red (offset -0.004 (envelope)))
     (paint steel
       (union
-        (ring 4 (cylinder :r 0.008 :from [0.27 -0.75 0] :to [0.17 -1.5 0]))
-        (translate [0 -1.12 0] (cylinder :r 0.09 :h 0.08))))
-    (paint flame (cone :r 0.06 :top 0.005 :from [0 -1.08 0] :to [0 -0.8 0]))
+        (ring 4 (cylinder :radius 0.008 :from [0.27 -0.75 0] :to [0.17 -1.5 0]))
+        (translate [0 -1.12 0] (cylinder :radius 0.09 :height 0.08))))
+    (paint flame (cone :radius 0.06 :top 0.005 :from [0 -1.08 0] :to [0 -0.8 0]))
     (paint wicker
       (translate [0 -1.65 0]
         (difference
@@ -34,4 +34,4 @@
           (translate [0 0.1 0] (box :size [0.3 0.36 0.3])))))
     (paint leather
       (sweep (polyline [[-0.18 -1.47 -0.18] [0.18 -1.47 -0.18] [0.18 -1.47 0.18] [-0.18 -1.47 0.18] [-0.18 -1.47 -0.18]])
-        (circle :r 0.03)))))
+        (circle :radius 0.03)))))

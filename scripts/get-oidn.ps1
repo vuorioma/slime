@@ -1,13 +1,13 @@
-# Downloads Intel's Open Image Denoise, about 55 MB, into the folder oidn beside
-# this file. With it, Slime can take the noise out of the pictures of the render
+# Downloads Intel's Open Image Denoise, about 55 MB, into the folder oidn of
+# the project. With it, Slime can take the noise out of the pictures of the render
 # mode. Its licence, Apache 2.0, is put there too. Run it from PowerShell:
-#   powershell -ExecutionPolicy Bypass -File get-oidn.ps1
+#   powershell -ExecutionPolicy Bypass -File scripts\get-oidn.ps1
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $version = '2.5.1'
 $fingerprint = 'F11F91BC072A5E3A564515724CB72AB8FCFBC445C84A84C197FF9B16CC01396F'
 $name = "oidn-$version.x64.windows"
-$folder = Join-Path $PSScriptRoot 'oidn'
+$folder = Join-Path (Split-Path $PSScriptRoot) 'oidn'
 $work = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
 New-Item -ItemType Directory $work | Out-Null
 try {

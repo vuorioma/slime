@@ -1,5 +1,5 @@
 //! Takes the noise out of a picture of the render mode with Intel's Open Image
-//! Denoise, a trained network. It is a library of its own that get-oidn.ps1
+//! Denoise, a trained network. It is a library of its own that scripts/get-oidn.ps1
 //! downloads. Slime runs without it, and loads it when it is first needed.
 use super::*;
 use std::ffi::{c_char, c_int, c_void, CStr};
@@ -72,7 +72,7 @@ pub(super) struct Filter {
 
 impl Filter {
     pub fn load() -> Result<Self, String> {
-        let file = library().ok_or("Open Image Denoise is not there. get-oidn.ps1 downloads it")?;
+        let file = library().ok_or("Open Image Denoise is not there. scripts/get-oidn.ps1 downloads it")?;
         let named = |e: libloading::Error| format!("{}: {e}", file.display());
         // SAFETY: the types in Calls are those of the library's header, which
         // stay the same within a major version. It is never unloaded, since its

@@ -254,7 +254,19 @@ A primitive that is only moved, turned, scaled, painted or offset becomes one in
 - Neither stack is ever deeper than 16. For the check, a `REGION` counts as +1 and its `NOTHING` as -1.
 - Every material and height map exists.
 
-## 8. Examples
+## 8. Volumes
+
+What is painted with a `volume` is not among the records of the solids. For the Fast view and the render mode, the records of the shapes that volumes fill come after those, as a program of their own, and then three data records, the last of all:
+
+| Record | Words 1 to 3 | Word 4 |
+| --- | --- | --- |
+| 1 | the centre of a box around all volumes | **u32**: the index of their first record |
+| 2 | half the size of that box | the greatest density in any of them |
+| 3 | the material, if they have only one, or -1; then two zeros | 0 |
+
+The interpreter then runs either the records before that index or those from there up to these three. `src/slime/volumes.rs` writes them and `src/volume.wgsl` reads them.
+
+## 9. Examples
 
 **A turned box.** `ROTATE 0.5 0.6 0`, `BOX` and `UNION` were three records and are now two.
 

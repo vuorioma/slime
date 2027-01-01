@@ -14,7 +14,7 @@
 (defn post [x z h]
   (translate [x 0 z]
     (rotate [quarter-turn 0 0]
-      (extrude h (circle :r rail-radius)))))
+      (extrude h (circle :radius rail-radius)))))
 
 (defn handle [r]
   (rotate [0 0 quarter-turn]

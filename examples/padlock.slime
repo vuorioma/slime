@@ -11,11 +11,11 @@
           (offset 0.08 (box :size [1.24 1 0.34]))
           (translate [0 0.6 0] (offset 0.02 (box :size [1.44 0.08 0.52]))))
         (translate [0 0 -0.3]
-          (extrude 0.4 (union (circle :r 0.11) (polygon [[-0.05 0] [0.05 0] [0.08 -0.3] [-0.08 -0.3]]))))))
+          (extrude 0.4 (union (circle :radius 0.11) (polygon [[-0.05 0] [0.05 0] [0.08 -0.3] [-0.08 -0.3]]))))))
     (paint steel
       (translate [0 open 0]
         (sweep (join (polyline [[-0.42 0.4 0] [-0.42 0.9 0]]) (arc [-0.42 0.9 0] [0.42 0.9 0] :through [0 1.32 0]) (polyline [[0.42 0.9 0] [0.42 0.65 0]]))
-          (circle :r 0.11))))))
+          (circle :radius 0.11))))))
 
 (defn key []
   (paint iron
@@ -24,14 +24,14 @@
         (union
           ; the bow: a clover cut from a clover
           (difference
-            (ring 3 (translate [0 0.2] (circle :r 0.24)))
-            (ring 3 (translate [0 0.2] (circle :r 0.12))))
+            (ring 3 (translate [0 0.2] (circle :radius 0.24)))
+            (ring 3 (translate [0 0.2] (circle :radius 0.12))))
           ; the bit, with its notches
           (difference
             (translate [0.2 -1.5] (rectangle :size [0.4 0.42]))
             (for [[x y] [[0.36 -1.5] [0.2 -1.72] [0.26 -1.28]]] (translate [x y] (rectangle :size [0.12 0.1]))))))
-      (cylinder :r 0.075 :from [0 -0.2 0] :to [0 -1.85 0])
-      (for [y [-0.42 -0.52 -1.18]] (translate [0 y 0] (torus :r 0.07 :tube 0.045))))))
+      (cylinder :radius 0.075 :from [0 -0.2 0] :to [0 -1.85 0])
+      (for [y [-0.42 -0.52 -1.18]] (translate [0 y 0] (torus :radius 0.07 :tube 0.045))))))
 
 (defn padlock [[open :default 0.3]]
   (union

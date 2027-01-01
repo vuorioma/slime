@@ -223,11 +223,17 @@ impl fmt::Display for Program {
             if m.emission != [0.0; 3] {
                 write!(f, ", emission {}", triple(m.emission))?;
             }
+            if let Some(density) = m.density {
+                write!(f, ", a volume, density {}", short(density))?;
+            }
             if let Some(fields) = &m.fields {
                 let (steps, leaves) = (fields.steps.len(), fields.leaves.len());
                 write!(f, ", worked out in {steps} steps from {leaves} others")?;
             }
             writeln!(f)?;
+        }
+        if let Some(volumes) = &self.volumes {
+            writeln!(f, "  volumes    {} records besides", volumes.ops.len())?;
         }
         if !self.cards.is_empty() {
             writeln!(

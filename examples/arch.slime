@@ -24,7 +24,7 @@
             (extrude 0.6
               (intersection
                 (populate :count stones (voussoir stones)
-                  (arc [-1.2 0] [1.2 0] :r 1.2))
+                  (arc [-1.2 0] [1.2 0] :radius 1.2))
                 (translate [0 1] (rectangle :size [4 2])))))
           ; the keystone stands proud
           (translate [0 (+ spring 1.25) 0]
