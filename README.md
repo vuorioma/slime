@@ -33,6 +33,10 @@ cd slime
 
 Opens the viewer. Drag to turn, scroll to zoom, and edit the file while it is open. See [the viewer](#the-viewer) for the rest of the controls. Without a file, `scripts\run.cmd` opens a cube to play with in `target\session\scratchpad.slime`, which every start resets.
 
+### Linux
+
+Slime builds on Linux with `cargo build --release`, which needs a C compiler. Use `target/release/slime` where this page has `cargo run -q --release --`. Rendering with `--render` needs a Vulkan driver, but no screen. `sh scripts/get-oidn.sh` downloads what `--denoise` needs.
+
 ## A first shape
 
 ```clojure
@@ -94,7 +98,7 @@ These are for the Fast, Render and SDF + UV views. Each works from the command l
 | --- | --- | --- | --- | --- | --- |
 | sky behind | `--sky` | | on | off | Show the sky behind the model instead of black |
 | samples | `--samples` | 1 to 4096 | 16 | off | Render only: paths of light for each pixel. More leave less noise. The option also turns the render mode on, and goes to 65536. |
-| denoise | `--denoise` | | on, if installed | off | Render only: take out the noise that is left. `scripts\get-oidn.ps1` downloads what it needs, Open Image Denoise. |
+| denoise | `--denoise` | | on, if installed | off | Render only: take out the noise that is left. `scripts\get-oidn.ps1`, or `get-oidn.sh` on Linux, downloads what it needs, Open Image Denoise. |
 | contact shadows, darkness | `--contact-shadows` | 0 to 3 | 1 | off | Not in Render: darken places where something near keeps the light away |
 | light azimuth | `--light-azimuth` | −180 to 180° | from the sky | from the sky | The side the light comes from: 0 is +Z, 90 is +X |
 | light altitude | `--light-altitude` | 5 to 90° | from the sky | from the sky | How high the light stands |

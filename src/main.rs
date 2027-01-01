@@ -1,5 +1,6 @@
 mod atlas;
 mod benchmark;
+#[cfg(windows)]
 mod drop;
 mod fly;
 mod gpu;
@@ -25,10 +26,15 @@ use winit::{
     application::ApplicationHandler,
     dpi::PhysicalSize,
     event::{DeviceEvent, DeviceId, ElementState, MouseScrollDelta, WindowEvent},
-    event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     keyboard::{KeyCode, PhysicalKey},
+    window::{CursorGrabMode, Window, WindowId},
+};
+#[cfg(windows)]
+use winit::{
+    event_loop::EventLoopProxy,
     platform::windows::{IconExtWindows, WindowAttributesExtWindows},
-    window::{CursorGrabMode, Icon, Window, WindowId},
+    window::Icon,
 };
 
 /// Reading a file makes very many small lists and shapes, for which the
@@ -39,6 +45,7 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 struct App {
     path: PathBuf,
     /// Brings dropped files to `user_event`.
+    #[cfg(windows)]
     dropped: EventLoopProxy<PathBuf>,
     /// The function to draw, when --shape named one.
     shape: Option<String>,
@@ -857,22 +864,26 @@ impl ApplicationHandler<PathBuf> for App {
         if self.renderer.is_some() {
             return;
         }
-        // The title bar and the taskbar show the icon at different sizes.
-        let scale = events.primary_monitor().map_or(1.0, |m| m.scale_factor());
-        let icon = |size: f64| {
-            let size = (size * scale).round() as u32;
-            // build.rs put the icon in the executable as resource 1.
-            Icon::from_resource(1, Some(PhysicalSize::new(size, size))).ok()
-        };
         let attrs = Window::default_attributes()
             .with_title(title(&self.path))
-            .with_window_icon(icon(16.0))
-            .with_taskbar_icon(icon(32.0))
             .with_inner_size(PhysicalSize::new(1280, 720))
-            // drop.rs takes the drops, since winit ignores those of editors.
-            .with_drag_and_drop(false)
             // Stay hidden while the shader compiles, so no blank window shows.
             .with_visible(false);
+        #[cfg(windows)]
+        let attrs = {
+            // The title bar and the taskbar show the icon at different sizes.
+            let scale = events.primary_monitor().map_or(1.0, |m| m.scale_factor());
+            let icon = |size: f64| {
+                let size = (size * scale).round() as u32;
+                // build.rs put the icon in the executable as resource 1.
+                Icon::from_resource(1, Some(PhysicalSize::new(size, size))).ok()
+            };
+            attrs
+                .with_window_icon(icon(16.0))
+                .with_taskbar_icon(icon(32.0))
+                // drop.rs takes the drops, since winit ignores those of editors.
+                .with_drag_and_drop(false)
+        };
         let result = events
             .create_window(attrs)
             .map_err(|e| e.to_string())
@@ -898,6 +909,7 @@ impl ApplicationHandler<PathBuf> for App {
                     None,
                     None,
                 ));
+                #[cfg(windows)]
                 if let Err(e) = drop::accept(&renderer.window, self.dropped.clone()) {
                     eprintln!("Files cannot be dropped on the window: {e}");
                 }
@@ -952,6 +964,8 @@ impl ApplicationHandler<PathBuf> for App {
         }
         match event {
             WindowEvent::CloseRequested => events.exit(),
+            // Where drop.rs does not take the drops.
+            WindowEvent::DroppedFile(path) => self.open(path),
             WindowEvent::Resized(size) => {
                 self.minimized = size.width == 0 || size.height == 0;
                 gpu.resize(size);
@@ -1676,6 +1690,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let usual = gpu::Look::for_window();
     let can_denoise = gpu::denoise::library().is_some();
     let mut app = App {
+        #[cfg(windows)]
         dropped: events.create_proxy(),
         program,
         renderer: None,

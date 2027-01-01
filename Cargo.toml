@@ -22,6 +22,8 @@ pollster = "0.4"
 png = "0.17"
 wgpu = { version = "24.0.5", default-features = false, features = ["dx12", "wgsl"] }
 winit = "0.30.12"
+
+[target.'cfg(windows)'.dependencies]
 # For the drop target in src/drop.rs. The version is the one wgpu already uses.
 # The implement macro of windows names windows-core.
 windows-core = "0.58"
