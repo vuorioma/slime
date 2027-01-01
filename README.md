@@ -3,7 +3,7 @@
 
 <img width=128 src="resources/icon.png"></img>
 
-**A 3D modeling language built for coding agents, based on signed distance fields and interpreted on the GPU.**
+**A 3D modeling language and renderer built for coding agents, based on signed distance fields and interpreted on the GPU.**
 
 **[Get started](#get-started) · [Language reference](https://vuorioma.github.io/slime/) · [Examples](examples) · [SKILL.md](docs/SKILL.md)**
 
@@ -49,7 +49,7 @@ Drag to turn, scroll to zoom, and edit the file while it is open. See [the viewe
           (circle :radius hole))))))
 ```
 
-Save it as `cog.slime`. `teeth` and `hole` become sliders in the viewer.
+Save it as `cog.slime` and drag-and-drop the file to the viewer. `teeth` and `hole` become sliders.
 
 The viewer draws the function that has the file's name, with a dash for each underscore: `my_shape.slime` needs `my-shape`. Each of its parameters needs a default. `--shape name` draws another function of the file.
 
