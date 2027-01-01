@@ -1,5 +1,4 @@
-; Eight panels, each a slice of a thin dome. mod picks the colour, and a ring of
-; cutters scallops the edge.
+; An even number of panels keeps the colours alternating around the whole rim.
 (def red (material :color [0.75 0.06 0.05] :roughness 0.6))
 (def white (material :color [0.94 0.94 0.9] :roughness 0.6))
 (def steel (material :color [0.7 0.7 0.72] :roughness 0.25 :metallic 1))
@@ -23,21 +22,22 @@
       (cylinder :radius 0.008 :from [0.04 0.35 0] :to [0.74 1.09 0])
       (translate [rim (- low 0.01) 0] (sphere :radius 0.022)))))
 
-(defn umbrella [[panels :default 8]]
-  (rotate [0.35 0 0.3]
-    (translate [0 0.1 0]
-      (union
-        (difference
-          (for [i (range panels)]
-            (paint (if (= (mod i 2) 0) red white)
-              (intersection (dome) (slice i panels) (translate [0 1.8 0] (box :size [4 2.2 4])))))
-          (rotate [0 (/ pi panels) 0]
-            (ring panels (translate [1.5 0.5 0] (elongate [0 0.4 0] (sphere :radius 0.32))))))
-        (paint steel
-          (union
-            (cylinder :radius 0.02 :from [0 -1.2 0] :to [0 1.3 0])
-            (cone :radius 0.03 :top 0.006 :from [0 1.3 0] :to [0 1.52 0])
-            (translate [0 0.35 0] (cylinder :radius 0.045 :height 0.08))
-            (rotate [0 (/ pi panels) 0] (ring panels (rib)))))
-        (paint walnut
-          (sweep (join (polyline [[0 -0.95 0] [0 -1.4 0]]) (arc [0 -1.4 0] [0.3 -1.4 0] :through [0.15 -1.55 0]) (polyline [[0.3 -1.4 0] [0.3 -1.32 0]])) (circle :radius 0.045)))))))
+(defn umbrella [[panels :default 8 :range [6 12]]]
+  (let [panels (* 2 (floor (/ panels 2)))]
+    (rotate [0.35 0 0.3]
+      (translate [0 0.1 0]
+        (union
+          (difference
+            (for [i (range panels)]
+              (paint (if (= (mod i 2) 0) red white)
+                (intersection (dome) (slice i panels) (translate [0 1.8 0] (box :size [4 2.2 4])))))
+            (rotate [0 (/ pi panels) 0]
+              (ring panels (translate [1.5 0.5 0] (elongate [0 0.4 0] (sphere :radius 0.32))))))
+          (paint steel
+            (union
+              (cylinder :radius 0.02 :from [0 -1.2 0] :to [0 1.3 0])
+              (cone :radius 0.03 :top 0.006 :from [0 1.3 0] :to [0 1.52 0])
+              (translate [0 0.35 0] (cylinder :radius 0.045 :height 0.08))
+              (rotate [0 (/ pi panels) 0] (ring panels (rib)))))
+          (paint walnut
+            (sweep (join (polyline [[0 -0.95 0] [0 -1.4 0]]) (arc [0 -1.4 0] [0.3 -1.4 0] :through [0.15 -1.55 0]) (polyline [[0.3 -1.4 0] [0.3 -1.32 0]])) (circle :radius 0.045))))))))

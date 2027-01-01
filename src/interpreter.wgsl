@@ -6,7 +6,9 @@
 // gets the functions in displace.wgsl. Those marked taper, or taper uv, are for
 // a model with a TAPERED, and taper.wgsl goes with them. Those marked morph, or
 // morph uv, are for a model with a MORPH, and those marked wire, or wire uv, for
-// one with a WIRE, which also gets wire.wgsl.
+// one with a WIRE, which also gets wire.wgsl. Those marked cut are for a model with a
+// CHAMFER_BOX, CHAMFER_CONE or TRIM, and those marked sharp for one without. With taper
+// behind it, such a line also needs a TAPERED.
 // src/slime/measure.rs is distance_within in Rust: change both together.
 // INSTRUCT.md explains the records.
 //
@@ -34,6 +36,10 @@ fn surface_within(world: vec3f, limit: f32) -> Surface { // uv
     var paints: array<mat2x4f, STACK_SIZE>; // uv
     var around = 0.0; // uv
     var slope = 1.0; // taper
+    // For the next EXTRUDE, from a TRIM: how round its edges are, or below 0 how // cut
+    // much is cut off, and how safe that is. And for beyond_ends. // cut
+    var rim = vec2f(0.0, 1.0); // cut
+    var ends = NO_ENDS; // cut
     var sp = 0u;
     var sd = 1u;
     distances[0] = limit;
@@ -89,8 +95,8 @@ fn surface_within(world: vec3f, limit: f32) -> Surface { // uv
                 paints[sd] = NO_PAINT; // uv
                 sd++;
             }
-            case 3u: { // CYLINDER: radius, half height
-                distances[sd] = corner(vec2f(length(q.xz) - args.x, abs(q.y) - args.y));
+            case 3u: { // CYLINDER: radius, half height, and how round its rims are
+                distances[sd] = corner(vec2f(length(q.xz) - args.x, abs(q.y) - args.y) + args.z) - args.z;
                 places[sd] = cylinder_uv(q, args.x, args.y); // uv
                 paints[sd] = NO_PAINT; // uv
                 sd++;
@@ -113,8 +119,8 @@ fn surface_within(world: vec3f, limit: f32) -> Surface { // uv
                 paints[sd] = NO_PAINT; // uv
                 sd++;
             }
-            case 7u: { // RECTANGLE
-                distances[sd] = corner(abs(q.xy) - args.xy);
+            case 7u: { // RECTANGLE: half extents, and how round its corners are, or below 0 how much is cut off
+                distances[sd] = cut_corner(abs(q.xy) - args.xy, args.z, select(1.0, 0.70710678, args.z < 0.0));
                 places[sd] = vec3f(rectangle_walk(q.xy, args.xy), 0.0, 0.0); // uv
                 paints[sd] = NO_PAINT; // uv
                 sd++;
@@ -169,7 +175,10 @@ fn surface_within(world: vec3f, limit: f32) -> Surface { // uv
                 if args.z < 0.0 { distances[sd] *= p.z * max(args.x, args.y * slope); } // taper
                 if args.z < 0.0 { places[sd].x *= p.z; } // taper uv
                 places[sd - 1u] = extrude_uv(places[sd - 1u], places[sd].x, distances[sd - 1u], distances[sd]); // uv
-                distances[sd - 1u] = corner(vec2f(distances[sd - 1u], distances[sd]));
+                distances[sd - 1u] = cut_corner(vec2f(distances[sd - 1u], distances[sd]), rim.x, rim.y); // cut
+                distances[sd - 1u] = corner(vec2f(distances[sd - 1u], distances[sd])); // sharp
+                rim = vec2f(0.0, 1.0); // cut
+                ends = NO_ENDS; // cut
             }
             case 12u: { // REVOLVE around Y: the radius that a turn is measured at
                 around = atan2(p.x, -p.z) * args.x; // uv
@@ -183,7 +192,8 @@ fn surface_within(world: vec3f, limit: f32) -> Surface { // uv
                 // for the EXTRUDE that follows the profile.
                 let at = swept(p, pc + 1u, inst.y, inst.z == 1u);
                 p = vec3f(at.xy, 0.0);
-                distances[sd] = at.w;
+                distances[sd] = max(at.w, beyond_ends(ends, at.z)); // cut
+                distances[sd] = at.w; // sharp
                 places[sd] = at.xyz; // uv
                 paints[sd] = NO_PAINT; // uv
                 sd++;
@@ -193,8 +203,10 @@ fn surface_within(world: vec3f, limit: f32) -> Surface { // uv
             case 15u: { // taper
                 let at = swept_taper(p, pc + 1u, inst.y, args.y, args.z); // taper
                 p = vec3f(at.across / at.wide, at.wide); // taper
-                distances[sd] = at.beyond; // taper
+                distances[sd] = max(at.beyond, min(beyond_ends(ends, at.walked), 0.0)); // cut taper
+                distances[sd] = at.beyond; // sharp taper
                 slope = at.slope; // taper
+                if at.joint { rim.x = 0.0; } // cut taper
                 places[sd] = vec3f(at.across, at.walked); // taper uv
                 paints[sd] = NO_PAINT; // taper uv
                 sd++; // taper
@@ -245,14 +257,16 @@ fn surface_within(world: vec3f, limit: f32) -> Surface { // uv
             case 27u: { distances[sd - 1u] = calmed(distances[sd - 1u], args.x, args.y); } // displace
             case 28u: { // SMOOTH: width, and 1 or -1 to turn each operand inside out
                 // As it is a union. With both turned it is an intersection,
-                // and with only the first a difference.
+                // and with only the first a difference. A width below 0 is that of a
+                // bevel: the plane where both distances add up to the width.
                 sd--;
                 let a = args.y * distances[sd - 1u];
                 let b = args.z * distances[sd];
-                let h = max(args.x - abs(a - b), 0.0);
-                places[sd - 1u] = blend_uv(places[sd - 1u], places[sd], a < b, h / args.x); // uv
-                paints[sd - 1u] = blend_paint(paints[sd - 1u], paints[sd], a < b, h / args.x); // uv
-                distances[sd - 1u] = args.y * (min(a, b) - 0.25 * h * (h / args.x));
+                let width = abs(args.x);
+                let h = max(width - abs(a - b), 0.0);
+                places[sd - 1u] = blend_uv(places[sd - 1u], places[sd], a < b, h / width); // uv
+                paints[sd - 1u] = blend_paint(paints[sd - 1u], paints[sd], a < b, h / width); // uv
+                distances[sd - 1u] = args.y * (min(a, b) - select(0.25 * h * (h / width), 0.5 * h, args.x < 0.0));
             }
             case 29u: { // SEED: the top of the stack once more, larger by this part of it
                 distances[sd] = distances[sd - 1u] + args.x * abs(distances[sd - 1u]);
@@ -292,6 +306,27 @@ fn surface_within(world: vec3f, limit: f32) -> Surface { // uv
                 sd++; // wire
                 pc += inst.y; // wire
             } // wire
+            case 36u: { // CHAMFER_BOX: the most that x and y, y and z, and z and x add up to // cut
+                let out = abs(p) + abs(p.yzx) - args; // cut
+                distances[sd - 1u] = max(distances[sd - 1u], max(out.x, max(out.y, out.z)) * 0.70710678); // cut
+            } // cut
+            case 37u: { // CHAMFER_CONE: m, the most of r + m y, and of m r - y // cut
+                let r = length(p.xz); // cut
+                let out = max(r + args.x * p.y - args.y, args.x * r - p.y - args.z); // cut
+                distances[sd - 1u] = max(distances[sd - 1u], out / length(vec2f(1.0, args.x))); // cut
+            } // cut
+            case 38u: { // TRIM: what the next EXTRUDE does to the edges around its ends, // cut
+                // as a RECTANGLE, a safety factor, and 0. For a path 3: the planes of its // cut
+                // ends, and up to and from which place along it each of them counts. // cut
+                rim = args.xy; // cut
+                if inst.w != 0u { // cut
+                    let here = vec4f(p, 1.0); // cut
+                    let first = dot(here, bitcast<vec4f>(code[pc + 1u])); // cut
+                    let last = dot(here, bitcast<vec4f>(code[pc + 2u])); // cut
+                    ends = vec4f(first, last, bitcast<vec2f>(code[pc + 3u].xy)); // cut
+                    pc += 3u; // cut
+                } // cut
+            } // cut
             default: { return 100.0; } // distance
             default: { return Surface(vec3f(0.0), 100.0, painted(NO_PAINT, 0.0)); } // uv
         }

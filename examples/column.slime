@@ -18,11 +18,11 @@
             [(* r (sin a)) (* r (cos a))]))))
       (circle :radius 0.045))))
 
-(defn column [[flutes :default 20] [height :default 2.6]]
+(defn column [[flutes :default 20 :range [12 28]] [height :default 2.6 :range [1.5 4]]]
   (let [top (/ height 2)]
     (paint stone
       (union
-        (shaft flutes height)
+        (shaft (floor flutes) height)
         ; the base: a square plinth and two rolls
         (translate [0 (- (+ top 0.28)) 0] (box :size [1.24 0.16 1.24]))
         (translate [0 (- (+ top 0.13)) 0] (torus :radius 0.46 :tube 0.09))

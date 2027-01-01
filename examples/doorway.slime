@@ -23,7 +23,10 @@
         (for [y [0.3 1]] (translate [(* -0.1 wide) y -0.045] (extrude 0.02 :axis [0 0 1] (offset 0.01 (polygon [[(* -0.38 wide) -0.03] [(* 0.42 wide) -0.008] [(* 0.42 wide) 0.008] [(* -0.38 wide) 0.03]])))))
         (translate [(* 0.36 wide) 0.68 -0.07] (rotate [(/ pi 2) 0 0] (torus :radius 0.05 :tube 0.012)))))))
 
-(defn doorway [[arched :default true] [wide :default 0.95] [tall :default 1.7] [ajar :default 0.6]]
+(defn doorway [[arched :default true]
+               [wide :default 0.95 :range [0.75 1.35]]
+               [tall :default 1.7 :range [1.5 2]]
+               [ajar :default 0.6 :range [0 1.57]]]
   (let [shape (opening wide tall arched)]
     (translate [0 -1.1 0]
       (union

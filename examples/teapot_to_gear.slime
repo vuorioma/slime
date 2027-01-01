@@ -9,7 +9,6 @@
   (let [heat (interpolate [[8.6 1] [9.7 0]] t :ease "smooth")]
     (material :color [1 0.84 0.6] :roughness 0.4 :metallic 0.3
       :emission (* heat [1 0.35 0.06]))))
-(def floor-paint (material :color [0.2 0.24 0.28] :roughness 0.6))
 
 ; --- Teapot, after examples/teapot.slime ---
 (defn belly []
@@ -98,17 +97,5 @@
     (let [u (min 1 (/ (- t 2) 4)) uu (* u u) uuu (* uu u)]
       (+ (* 0.6 (+ 1 (* 2 uuu) (* -3 uu))) (* 1.6 (+ uuu u (* -2 uu))) (* 3.44 (- (* 3 uu) (* 2 uuu)))))))
 
-; A round studio: floor and wall in one sweep.
-(defn studio []
-  (paint floor-paint
-    (revolve (fill (join
-      (polyline [[-0.01 -0.3] [-0.01 0] [6 0]])
-      (bezier [6 0] [9 0] [9 3])
-      (polyline [[9 3] [9 9] [9.3 9] [9.3 -0.3]]))))))
-
-(defn melt [[t :default 0 :range [0 10]]]
-  (union
-    (studio)
-    (translate [0 (interpolate [[2 0.62] [6 1.25]] t :ease "smooth") 0]
-      (rotate [0 (turn t) 0]
-        (subject t)))))
+(defn teapot-to-gear [[t :default 0 :range [0 10.3]]]
+  (rotate [0 (turn t) 0] (subject t)))

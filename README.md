@@ -17,9 +17,9 @@ Slime is a Clojure-like language for procedural 3D modeling and rendering. The p
 - **Shapes read like sentences.** A box over there, combined with a cylinder over there.
 - **Fits in a single prompt.** The whole language is [one page](https://vuorioma.github.io/slime/).
 - **Rapid feedback loop.** A structural code change re-draws in about 50-500ms.
-- **Massive scale.** The interpreter handles large scenes gracefully by skipping over large distances.
-- **It looks real.** The language lets you author geometry-aware materials and volumes.
 - **Animate anything.** Any literal used to construct the shape can be animated per frame.
+- **Massive scale.** The interpreter handles large scenes gracefully by skipping over large distances.
+- **Looks real.** The language supports procedural materials and volumes.
 
 ## Get started
 
@@ -31,7 +31,7 @@ cd slime
 .\scripts\run.cmd examples\teapot.slime
 ```
 
-Drag to turn, scroll to zoom, and edit the file while it is open. See [the viewer](#the-viewer) for the rest of the controls. Without a file, `scripts\run.cmd` opens a cube to play with in `target\session\scratchpad.slime`, which every start resets.
+Opens the viewer. Drag to turn, scroll to zoom, and edit the file while it is open. See [the viewer](#the-viewer) for the rest of the controls. Without a file, `scripts\run.cmd` opens a cube to play with in `target\session\scratchpad.slime`, which every start resets.
 
 ## A first shape
 
@@ -173,7 +173,7 @@ The settings under [Display](#display) go with it as well.
 | Command | Does |
 | --- | --- |
 | `--export cog.glb cog.slime` | Write the model as binary glTF, with the settings under [Mesh](#mesh) |
-| `--dump cog.slime` | Print the size of the model and its instructions, which [INSTRUCT.md](INSTRUCT.md) explains |
+| `--dump cog.slime` | Print the size of the model and its instructions, which [docs/INSTRUCT.md](docs/INSTRUCT.md) explains |
 | `--no-cull` | Encode without the boxes that let rays skip, to compare |
 | `--benchmark` | Measure the scenes in `benchmark` and compare them with the baseline |
 | `--save-baseline` | The same, and make the numbers the new baseline |

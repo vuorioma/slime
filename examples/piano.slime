@@ -1,4 +1,4 @@
-; 52 white keys from an array. The black keys repeat every octave, in twos and threes.
+; Seven white keys to an octave. Leave the gaps after E and B free of black keys.
 (def lacquer (material :color [0.015 0.015 0.02] :roughness 0.08))
 (def ivory (material :color [0.95 0.93 0.88] :roughness 0.3))
 (def brass (material :color [0.88 0.68 0.3] :roughness 0.2 :metallic 1))
@@ -17,8 +17,9 @@
           (translate [(/ key 2) 0 0] (box :size [(- key 0.004) 0.05 0.34]))))
       (paint lacquer
         (array :count octaves :axis [(* 7 key) 0 0]
-          (for [k [1 2 4 5 6]]
-            (translate [(* k key) 0.035 0.06] (box :size [0.03 0.05 0.22]))))))))
+          (for [k (range 1 8)]
+            (if (not (or (= k 3) (= k 7)))
+              (translate [(* k key) 0.035 0.06] (box :size [0.03 0.05 0.22])))))))))
 
 (defn sheet []
   (union
@@ -31,8 +32,8 @@
             (for [n (range 9)]
               (translate [(- (* 0.04 n) 0.16) (* 0.006 (randn -4 4 [line n])) 0] (sphere :radius 0.007)))))))))
 
-(defn piano [[octaves :default 7]]
-  (let [wide (+ (* 7 key octaves) 0.24)]
+(defn piano [[octaves :default 7 :range [4 8]]]
+  (let [octaves (floor octaves) wide (+ (* 7 key octaves) 0.24)]
     (translate [0 -0.1 0.2]
       (union
         (paint lacquer

@@ -3,21 +3,21 @@
 use super::eval::Quickly;
 use super::*;
 
-// The instructions of the interpreter: 35 in total.
+// The instructions of the interpreter: 38 in total.
 //   Solids:           BOX, SPHERE, CYLINDER, CONE, TORUS, WIRE
 //   Profiles:         CIRCLE, RECTANGLE, POLYGON, STROKE
 //   Profile to solid: SLAB, EXTRUDE, REVOLVE, REVOLVED, SWEEP, TAPERED
 //   Move the sample:  MOVE, SCALE, ELONGATE, REFLECT, MIRROR
 //   Repeat:           ARRAY, RING, RING_FLAT
-//   Change distance:  OFFSET, SCALE_DISTANCE, DISPLACE, CALM
+//   Change distance:  OFFSET, SCALE_DISTANCE, DISPLACE, CALM, CHAMFER_BOX, CHAMFER_CONE, TRIM
 //   The rest:         SMOOTH, MORPH, SEED, REGION, SKIP_ADD, SKIP_CUT, NOTHING
 pub const BOX: u32 = 1; // half extents
 pub const SPHERE: u32 = 2; // radius, half length along y; in the tree 1 for the ends of a capsule
-pub const CYLINDER: u32 = 3; // radius, half height, along y
+pub const CYLINDER: u32 = 3; // radius, half height, along y; how round its rims are
 pub const CONE: u32 = 4; // bottom radius, top radius, half height, along y
 pub const TORUS: u32 = 5; // ring radius around y, tube radius
 pub const CIRCLE: u32 = 6;
-pub const RECTANGLE: u32 = 7;
+pub const RECTANGLE: u32 = 7; // half extents; how round its corners are, or below 0 how much is cut off
 pub const POLYGON: u32 = 8; // corner count, 1 with arcs
 pub const STROKE: u32 = 9; // corner count, half width, 1 with arcs
 pub const SLAB: u32 = 10; // height; with a taper also the width gained per unit of z, and at z = 0
@@ -38,7 +38,7 @@ pub const OFFSET: u32 = 24; // distance, 1 for a shell
 pub const SCALE_DISTANCE: u32 = 25;
 pub const DISPLACE: u32 = 26; // which height map, the height of white, how many units wide the image is
 pub const CALM: u32 = 27; // makes a distance safe that RAW ones went into: how high they reach, their smallest scale
-pub const SMOOTH: u32 = 28; // width, 1 or -1 for each operand; in the tree only a union, with its width
+pub const SMOOTH: u32 = 28; // width, below 0 for a bevel, 1 or -1 for each operand; in the tree only a union, with its width and 1 for a bevel
 pub const SEED: u32 = 29; // pushes the top distance again, can grow it slightly
 pub const REGION: u32 = 30; // how many records measure a region, its NOTHING included; how far its paint fades
 pub const SKIP_ADD: u32 = 31;
@@ -46,13 +46,16 @@ pub const SKIP_CUT: u32 = 32;
 pub const NOTHING: u32 = 33; // only its bits; at the end of a REGION how far the paint fades, and 1
 pub const MORPH: u32 = 34; // between two shapes: how much the second one counts, from 0 to 1
 pub const WIRE: u32 = 35; // record count; then points with their radius, and an arc between
+pub const CHAMFER_BOX: u32 = 36; // cuts the edges off a box: the most that x and y, y and z, and z and x can add up to
+pub const CHAMFER_CONE: u32 = 37; // cuts the rims off a cylinder or cone: m, the most of r + m y, and of m r - y
+pub const TRIM: u32 = 38; // for the next EXTRUDE: how round the edges around its ends are, or below 0 how much is cut off; a safety factor; 3 for a path: the planes of its ends, and where along it each counts
 
 // Steps of the shape tree that no record is made of. They become bits of an
 // instruction, or data that follows it.
 pub const TRANSLATE: u32 = 64;
 pub const ROTATE: u32 = 65;
 pub const UNION: u32 = 66;
-pub const INTERSECTION: u32 = 67; // width of the blend, 0 for a hard one
+pub const INTERSECTION: u32 = 67; // width of the blend, 0 for a hard one, and 1 for a bevel
 pub const DIFFERENCE: u32 = 68; // the same
 pub const PAINT: u32 = 69; // which material; for a region also how far it fades, and 1
 pub const SHELL: u32 = 70; // thickness
@@ -145,6 +148,7 @@ pub fn length(op: &Instruction) -> usize {
         POLYGON | STROKE => corners(op),
         SWEEP | TAPERED | WIRE => op[1] as usize,
         ARRAY | SKIP_ADD | SKIP_CUT => 1,
+        TRIM => op[3] as usize,
         _ => 0,
     };
     1 + word.positioned() as usize + word.rotated() as usize + own
@@ -188,7 +192,7 @@ pub fn stack_depths(ops: &[Instruction]) -> Result<(usize, usize)> {
             }
             EXTRUDE | SMOOTH | MORPH => 1,
             NOTHING => ends_region(op) as usize,
-            REVOLVE..=REVOLVED | MOVE..=CALM => 0,
+            REVOLVE..=REVOLVED | MOVE..=CALM | CHAMFER_BOX..=TRIM => 0,
             _ => return Err(broken()),
         };
         distances = distances.max(d);
@@ -212,6 +216,11 @@ pub fn stack_depths(ops: &[Instruction]) -> Result<(usize, usize)> {
 pub fn blends(op: &Instruction) -> bool {
     op[0] == MORPH
         || matches!(op[0], SMOOTH | INTERSECTION | DIFFERENCE) && f32::from_bits(op[1]) > 0.0
+}
+
+/// Whether that blend is a flat bevel. Only for a step of the tree.
+pub fn bevels(op: &Instruction) -> bool {
+    matches!(op[0], SMOOTH | INTERSECTION | DIFFERENCE) && op[2] != 0
 }
 
 /// Where a shape's own space is in the one around it: turned about the
@@ -366,7 +375,9 @@ impl<'a> Writer<'a> {
                     DIFFERENCE => [-1.0, 1.0],
                     _ => [1.0, 1.0],
                 };
-                self.start([SMOOTH, op[1], a.to_bits(), b.to_bits()]);
+                let width = f32::from_bits(op[1]);
+                let width = if bevels(op) { -width } else { width };
+                self.start(instruction(SMOOTH, &[width, a, b]));
             }
             UNION | INTERSECTION | DIFFERENCE => {
                 let combine = (op[0] - UNION + 1) << 18;
@@ -547,7 +558,7 @@ impl<'a> Writer<'a> {
                 [two[0][1], two[0][2], x, y]
             };
             self.ops.extend(data.chunks(2).map(pair));
-        } else if op[0] == WIRE {
+        } else if matches!(op[0], WIRE | TRIM) {
             self.ops.extend(data);
         } else {
             self.ops.extend(data.iter().map(|p| [p[1], p[2], p[3], 0]));

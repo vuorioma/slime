@@ -1,39 +1,33 @@
-; A rubber duck built only from boxes. It faces +x.
-(defn part [size at] (translate at (box :size size)))
+; A rubber duck. The tail and neck grow out of the same rounded body.
+(def yellow (material :color [1 0.66 0.035] :roughness 0.32))
+(def orange (material :color [0.98 0.2 0.02] :roughness 0.3))
+(def black (material :color [0.018 0.012 0.01] :roughness 0.15))
 
-(def rubber (material :color [1 0.72 0.05] :roughness 0.35))
-(def bill (material :color [0.95 0.3 0.05] :roughness 0.4))
-(def pupil (material :color [0.02 0.02 0.02] :roughness 0.15))
+; One continuous stroke tapers as it curls up to the tail.
+(defn body [tail]
+  (union :smooth 0.14
+    (wire :radius [[0 0.48] [0.42 0.58] [0.78 0.32] [1 0.065]]
+      (path [[0.38 0 0] [-0.08 -0.02 0] [-0.62 0.04 0] [-0.95 tail 0]]))
+    (translate [0.43 0.61 0] (sphere :radius 0.45))))
 
-(defn duck [[tail :default 0.5] [beak :default 0.4]]
-  (translate [-0.1 0 0]
-    ; rubber is the outer paint, so it colours what bill and pupil leave
-    (paint rubber (union
-      ; body: a wide hull on a narrower keel, with a raised chest
-      (part [1.7 0.7 1.1] [0 -0.35 0])
-      (part [1.4 0.2 0.8] [0 -0.78 0])
-      (translate [0.6 -0.05 0] (rotate [0 0 -0.6] (box :size [0.7 0.5 1.1])))
-      (part [1.5 0.12 0.9] [-0.05 0.04 0])
-      ; tail, tipped up at the back
-      (translate [-0.85 -0.1 0]
-        (rotate [0 0 (- tail)]
-          (union (part [0.6 0.3 0.8] [-0.1 0.1 0])
-                 (part [0.3 0.18 0.45] [-0.5 0.16 0]))))
-      ; wings
+; The bill opens about its root. Leave a small crease between its two halves.
+(defn bill [open]
+  (translate [0.76 0.51 0]
+    (paint orange
       (for [side [-1 1]]
-        (translate [-0.15 -0.3 (* side 0.58)]
-          (rotate [0 0 -0.2]
-            (union (box :size [0.9 0.45 0.14])
-                   (part [0.5 0.28 0.2] [-0.1 0 0])
-                   (part [0.4 0.2 0.14] [-0.55 0.12 0])))))
-      ; head
-      (part [0.85 0.8 0.85] [0.6 0.6 0])
-      (part [0.65 0.12 0.65] [0.6 1.04 0])
-      ; beak: upper and lower bill
-      (paint bill
-        (union (part [beak 0.1 0.5] [(+ 1.02 (/ beak 2)) 0.5 0])
-               (part [0.1 0.08 0.5] [(+ 0.97 beak) 0.56 0])
-               (part [(* beak 0.8) 0.07 0.42] [(+ 1.02 (* beak 0.4)) 0.4 0])))
-      ; eyes
-      (for [side [-1 1]]
-        (paint pupil (part [0.18 0.2 0.08] [0.78 0.75 (* side 0.44)])))))))
+        (rotate [0 0 (* side open)]
+          (translate [0.13 (* side 0.054) 0]
+            (offset 0.045 (elongate [0.12 0 0.1] (cylinder :radius 0.14 :height 0.012)))))))))
+
+(defn duck [[tail :default 0.4 :range [0.2 0.65]] [open :default 0.05 :range [0 0.32]]]
+  (rotate [0 0.8 0]
+    (union
+      ; A plane cuts the base flat so the duck can stand.
+      (paint yellow (intersection (body tail) (translate [0 1.03 0] (box :size 3))))
+      (mirror [0 0 1]
+        (union
+          (paint yellow
+            (wire :radius [[0 0.055] [0.65 0.19] [1 0.13]]
+              (path [[-0.65 0.16 0.32] [-0.16 0.02 0.46] [0.18 0.02 0.44]])))
+          (paint black (translate [0.66 0.74 0.35] (sphere :radius 0.061)))))
+      (bill open))))

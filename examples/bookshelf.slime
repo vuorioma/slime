@@ -21,23 +21,26 @@
           (translate [0 (* 0.36 tall) -0.25] (box :size [(+ wide 0.004) 0.025 0.01])))))))
 
 (defn row [x width seed]
-  (let [wide (+ 0.07 (* 0.12 (randf [seed 1])))
-        tall (+ 0.55 (* 0.28 (randf [seed 2])))]
+  (let [wide (randf 0.07 0.19 [seed 1])
+        tall (randf 0.55 0.83 [seed 2])]
     (if (< (+ x wide) width)
       (union
-        (translate [x 0 (* 0.06 (randf [seed 3]))]
-          (book wide tall (nth covers (randn 0 6 [seed 4]))))
+        (translate [x 0 (randf 0 0.06 [seed 3])]
+          (book wide tall (pick covers (randn 0 (- (count covers) 1) [seed 4]))))
         (row (+ x wide 0.004) width (+ seed 1))))))
 
-(defn bookshelf [[shelves :default 3] [width :default 2.4] [seed :default 1]]
-  (translate [(/ width -2) (* -0.5 shelves) 0]
-    (union
-      (paint walnut
-        (union
-          (for [s (range (+ shelves 1))]
-            (translate [(/ width 2) s 0] (box :size [width 0.06 0.7])))
-          (for [x [-0.03 (+ width 0.03)]]
-            (translate [x (/ shelves 2) 0] (box :size [0.06 (+ shelves 0.12) 0.74])))
-          (translate [(/ width 2) (/ shelves 2) 0.36] (box :size [width shelves 0.03]))))
-      (for [s (range shelves)]
-        (translate [0 (+ s 0.03) 0] (row 0.01 width (+ (* 100 s) (* 1000 seed))))))))
+(defn bookshelf [[shelves :default 3 :range [1 5]]
+                 [width :default 2.4 :range [1 2.7]]
+                 [seed :default 1 :range [0 20]]]
+  (let [shelves (floor shelves)]
+    (translate [(/ width -2) (* -0.5 shelves) 0]
+      (union
+        (paint walnut
+          (union
+            (for [s (range (+ shelves 1))]
+              (translate [(/ width 2) s 0] (box :size [width 0.06 0.7])))
+            (for [x [-0.03 (+ width 0.03)]]
+              (translate [x (/ shelves 2) 0] (box :size [0.06 (+ shelves 0.12) 0.74])))
+            (translate [(/ width 2) (/ shelves 2) 0.36] (box :size [width shelves 0.03]))))
+        (for [s (range shelves)]
+          (translate [0 (+ s 0.03) 0] (row 0.01 width (+ (* 100 s) (* 1000 seed)))))))))

@@ -3,9 +3,13 @@
 (def stone (material :color "textures/concrete.png" :roughness 0.85 :scale 1.5))
 
 (defn voussoir [n]
-  (let [half (/ 1.45 n)]
-    (offset 0.015
-      (polygon [[(* -0.8 half) -0.28] [(* 0.8 half) -0.28] [(* 1.2 half) 0.28] [(* -1.2 half) 0.28]]))))
+  ; The stone spans one angular step. Leave a narrow joint at each side.
+  (let [half (/ pi (* 2 (- n 1)))
+        slope (/ (sin half) (cos half))
+        inner (- (* 0.92 slope) 0.015)
+        outer (- (* 1.48 slope) 0.015)]
+    (offset 0.012
+      (polygon [[(- inner) -0.28] [inner -0.28] [outer 0.28] [(- outer) 0.28]]))))
 
 (defn pier [blocks]
   (union
@@ -14,8 +18,10 @@
     (translate [0 0.15 0] (offset 0.02 (box :size [0.74 0.26 0.74])))
     (translate [0 (+ 0.36 (* 0.4 blocks)) 0] (box :size [0.74 0.12 0.74]))))
 
-(defn arch [[stones :default 13] [blocks :default 4]]
-  (let [spring (+ 0.42 (* 0.4 blocks))]
+(defn arch [[stones :default 13 :range [9 21]] [blocks :default 4 :range [2 7]]]
+  (let [blocks (floor blocks)
+        stones (+ 1 (* 2 (floor (/ stones 2)))) ; an odd count centres the keystone
+        spring (+ 0.42 (* 0.4 blocks))]
     (paint stone
       (translate [0 -1.8 0]
         (union
@@ -27,5 +33,5 @@
                   (arc [-1.2 0] [1.2 0] :radius 1.2))
                 (translate [0 1] (rectangle :size [4 2])))))
           ; the keystone stands proud
-          (translate [0 (+ spring 1.25) 0]
-            (extrude 0.7 (offset 0.02 (polygon [[-0.13 -0.32] [0.13 -0.32] [0.2 0.36] [-0.2 0.36]])))))))))
+          (translate [0 (+ spring 1.2) 0]
+            (extrude 0.7 (voussoir stones))))))))

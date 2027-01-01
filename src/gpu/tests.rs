@@ -9,6 +9,7 @@ fn validate_shader() {
         tapered,
         morphed: false,
         wired: false,
+        cut: false,
         graded: false,
         filled: false,
         probed: false,
@@ -25,7 +26,8 @@ fn validate_shader() {
         wired: true,
         ..plain
     };
-    let every = Extras { wired: true, ..all };
+    let every = Extras { wired: true, cut: true, ..all };
+    let cut = Extras { cut: true, ..plain };
     let graded = Extras { graded: true, ..plain };
     let graded_only = graded;
     let graded = Extras { probed: true, ..graded };
@@ -36,6 +38,7 @@ fn validate_shader() {
     let shader = shader(plain);
     assert!(!shader.contains("displaced(") && !shader.contains("swept_taper("));
     assert!(!shader.contains("34u") && !shader.contains("wire("));
+    assert!(!shader.contains("38u") && super::shader(cut).contains("38u"));
     // Only surface_within carries the places that texture coordinates come from.
     let measuring = &shader[shader.find("fn distance_within").unwrap()..];
     let measuring = &measuring[..measuring.find("fn surface_within").unwrap()];
@@ -54,6 +57,7 @@ fn validate_shader() {
         super::shader(all).to_owned(),
         super::shader(wired).to_owned(),
         super::shader(every).to_owned(),
+        super::shader(cut).to_owned(),
         tracer(every, true, true, true).to_owned(),
         tracer(all, true, true, true).to_owned(),
         tracer(both, true, true, true).to_owned(),
@@ -511,7 +515,7 @@ fn sampling_near_the_surface_meshes_the_examples_alike() {
     let (device, queue) =
         pollster::block_on(adapter.request_device(&Default::default(), None)).unwrap();
     let field = field::Field::new(&device);
-    for name in ["duck", "gear", "gallery"] {
+    for name in ["duck", "gear", "bowling"] {
         let source = std::fs::read_to_string(format!("examples/{name}.slime")).unwrap();
         let folder = std::path::Path::new("examples");
         let program = crate::slime::encode_with(&source, name, &[], folder).unwrap();
@@ -770,6 +774,18 @@ fn the_cpu_measures_what_the_shader_does() {
         "(union :smooth 0.6 (box) (translate [0.8 0.6 0] (sphere :radius 0.7)))",
         "(intersection :smooth 0.6 (box) (translate [0.8 0.6 0] (sphere :radius 0.7)))",
         "(difference :smooth 0.6 (box) (translate [0.8 0.6 0] (sphere :radius 0.7)))",
+        "(union :bevel 0.6 (box) (translate [0.8 0.6 0] (sphere :radius 0.7)))",
+        "(intersection :bevel 0.6 (box) (translate [0.8 0.6 0] (sphere :radius 0.7)))",
+        "(difference :bevel 0.6 (box) (translate [0.8 0.6 0] (sphere :radius 0.7)))",
+        "(union (box :bevel 0.3 :corners [[0 0 0] [1 2 1]]) (translate [-1 0 0] (cylinder :smooth 0.3)))",
+        "(extrude 1 (rectangle :size [1 2] :bevel 0.2) :bevel 0.2)",
+        "(extrude 1 :axis [0 1 0] (rectangle :size [1 2] :smooth 0.2) :smooth 0.3)",
+        "(extrude 1 :taper 0.4 (polygon [[-1 -1] [1 -1] [1.5 0.5] [0 0] [-1 1]] :smooth 0.2) :bevel 0.2)",
+        "(sweep (polyline [[-2 0 0] [-1.8 0.1 0] [0 1 0] [1 1 2]]) (rectangle :size [0.6 0.9] :bevel 0.1) :bevel 0.25)",
+        "(sweep :taper 0.45 (bezier [-2 0 0] [0 3 0] [2 0 2] [0 0 -1]) (circle :radius 0.5) :smooth 0.3)",
+        "(union (extrude 1 (circle) :smooth 0.3) (translate [2 0 0] (extrude 1 (circle))))",
+        "(union (translate [1 0 1] (box :smooth 0.3)) (translate [-1 0 0] (rotate [0.4 0 1] (cylinder :bevel 0.2))))",
+        "(union (scale 1.5 (cone :bevel 0.1)) (translate [2 0 0] (cone :top 0.3 :bevel 0.1)) (translate [-2 0 0] (cone :top 0.3 :smooth 0.1)))",
         "(difference (shell 0.1 (sphere :radius 2)) (translate [1 1 0] (offset 0.2 (box))))",
         "(interpolate [[0 (box :size [1 2 3])] [1 (translate [0.5 0 0] (torus :radius 1))]] 0.3)",
         "(sweep :taper 0.2 (polyline [[-2 0 0] [0 1 0]]) (interpolate [[0 (circle)] [1 (rectangle)]] 0.6))",
@@ -807,7 +823,7 @@ fn the_cpu_measures_what_the_shader_does() {
         "(interpolate [[0 (displace \"textures/hills.png\" :height 0.5 :scale 4 (box :size [5 0.5 5]))] [1 (sphere)]] 0.4)",
     ] {
         let source = format!("(defn myshape [] {body})");
-        let program = crate::slime::encode_with(&source, "myshape", &[], &examples);
+        let program = crate::slime::encode_bare(&source, "myshape", &examples);
         compare(body, &program.unwrap_or_else(|e| panic!("{body}: {e}")));
     }
 }
@@ -1165,13 +1181,13 @@ fn skipping_changes_nothing() {
     let hard = "(def red (material :color [1 0 0]))
         (def blue (material :color [0 0 1]))
         (defn thing [i]
-          (let [at (- (* 10 (randf [i 1])) 5)
-                up (- (* 10 (randf [i 2])) 5)
-                in (- (* 10 (randf [i 3])) 5)]
+          (let [at (randf -5 5 [i 1])
+                up (randf -5 5 [i 2])
+                in (randf -5 5 [i 3])]
             (translate [at up in] (rotate [i (* 2 i) 0]
               (if (= (mod i 3) 0)
                 (paint red (union (box :size [2 0.3 0.3]) (sphere :radius 0.3) (cylinder :radius 0.1 :height 1)))
-                (scale 0.7 (union (torus) (paint blue (capsule :radius 0.1)) (ring 5 (translate [0.8 0 0] (cone :radius 0.1 :height 0.5))))))))))
+                (scale 0.7 (union (torus) (box :size 0.5 :bevel 0.1) (translate [0.5 1 0] (cylinder :radius 0.3 :bevel 0.1)) (paint blue (capsule :radius 0.1)) (ring 5 (translate [0.8 0 0] (cone :radius 0.1 :height 0.5))))))))))
         (defn myshape []
           (union
             (paint blue (union (for [i (range 40)] (thing i))))
@@ -1183,6 +1199,8 @@ fn skipping_changes_nothing() {
               (union (for [i (range 120 140)] (thing i)) (translate [3 3 0] (box :size 3)))
               (for [i (range 140 170)] (thing i)))
             (intersection :smooth 0.4 (translate [-3 3 0] (box :size 3)) (union (for [i (range 170 190)] (thing i))))
+            (union :bevel 0.4 (translate [0 0 4] (box :size 1)) (for [i (range 190 210)] (thing i)))
+            (difference :bevel 0.4 (translate [-4 -3 2] (box :size 3)) (for [i (range 210 240)] (thing i)))
             (union :smooth 0.8 (for [i (range 12)] (translate [(* 0.1 i) -5 0] (box :size [1 0.2 1]))))
             (mirror [1 0 0] (translate [6 0 0] (scale 0.4 (union (for [i (range 110 120)] (thing i))))))
             (array 3 [0 2 0] (translate [0 -4 0] (sphere :radius 0.5)))))";
@@ -1546,7 +1564,7 @@ fn a_displaced_distance_is_safe_and_ends_on_the_surface() {
     let blend = format!("(union :smooth 0.1 {ground} (translate [0 -2 0] (sphere :radius 0.5)))");
     let programs = [ground, &blend].map(|body| {
         let source = format!("(defn myshape [] {body})");
-        crate::slime::encode_with(&source, "myshape", &[], &folder)
+        crate::slime::encode_bare(&source, "myshape", &folder)
     });
     std::fs::remove_dir_all(&folder).unwrap();
     let [program, blended] = programs.map(Result::unwrap);
@@ -1664,7 +1682,7 @@ fn a_coarse_grid_never_says_too_much() {
           (paint jelly (translate [0.5 -2 0.5] (sphere :radius 0.6)))
           (paint smoke (translate [0 0 -2] (sphere :radius 0.7)))))";
     let folder = std::path::Path::new("");
-    let mut program = crate::slime::encode_with(source, "f", &[], folder).unwrap();
+    let mut program = crate::slime::encode_bare(source, "f", folder).unwrap();
     program.light().unwrap();
     let (glass, volumes) = (program.glass.clone().unwrap(), program.volumes.clone().unwrap());
     let code = Records::parted(device, &program, &glass);

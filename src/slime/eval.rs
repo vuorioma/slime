@@ -342,7 +342,10 @@ pub(super) const BUILT_IN: &[&str] = &[
     "normalize",
     "cross",
     "range",
-    "nth",
+    "pick",
+    "x",
+    "y",
+    "z",
     "count",
     "interpolate",
     "reach",
@@ -1272,7 +1275,7 @@ impl<'a> Eval<'a> {
             }
             "=" => Value::Bool(args.need("x")?.equals(&args.need("y")?)?),
             "not" => Value::Bool(!args.need("x")?.truth()?),
-            "nth" => nth(&mut args)?,
+            "pick" | "x" | "y" | "z" => pick(name, &mut args)?,
             "count" => match args.need("list")?.items() {
                 Ok(items) => Value::num(items.len() as f32),
                 Err(_) => return Err("count needs a list".into()),
@@ -1629,20 +1632,21 @@ impl<'a> Eval<'a> {
             return Ok(Value::list(items));
         }
         if name == "randf" || name == "randn" {
-            let bounds = if name == "randn" {
-                Some((a.need("from")?.scalar()?, a.need("to")?.scalar()?))
-            } else {
-                None
-            };
+            let whole = name == "randn";
+            let [from, to] = if whole { ["from", "to"] } else { ["low", "high"] };
+            if !whole && a.pos.len() == 1 && a.named.is_empty() {
+                return Err("randf takes a low and a high end before its seed, as (randf 0 1 seed)".into());
+            }
+            let (low, high) = (a.need(from)?.scalar()?, a.need(to)?.scalar()?);
             let seed = match a.need("seed")? {
                 Value::Num(x) => vec![x],
                 Value::List(v) => v.iter().map(Value::scalar).collect::<Result<_>>()?,
                 _ => return Err("a seed is a number or a list of numbers".into()),
             };
             let x = random(&seed);
-            let Some((low, high)) = bounds else {
-                return Ok(Value::num(x));
-            };
+            if !whole {
+                return apply("+", low, apply("*", x, apply("-", high, low)?)?).map(Value::Num);
+            }
             if low.fract() != 0.0 || high.fract() != 0.0 || low > high {
                 return Err("randn needs two whole numbers, the lower one first".into());
             }
@@ -1959,7 +1963,7 @@ impl<'a> Eval<'a> {
         self.apart(s, &mut |vm, s| vm.stand(s, &turned, gap))
     }
 
-    /// Copies of a solid at random places on the surface of another one, each
+    /// A solid with copies of another one at random places on its surface, each
     /// turned to it and then by a random angle.
     fn scatter(&mut self, a: &mut Args) -> Result<Shape> {
         let count = a.option("count").ok_or("scatter needs a :count")?;
@@ -1968,8 +1972,8 @@ impl<'a> Eval<'a> {
         let steepest = a.option("steepest").map(|x| x.scalar()).transpose()?;
         let seed = a.option("seed").map_or(Ok(0.0), |x| x.scalar())?;
         let s = self.shape(a, "shape")?;
-        let on = self.shape(a, "solid to scatter on")?;
-        if s.dim != 3 || on.dim != 3 {
+        let ground = self.shape(a, "solid to scatter on")?;
+        if s.dim != 3 || ground.dim != 3 {
             return Err("scatter needs a solid or a card, and a solid to put it on".into());
         }
         let most = if s.only_cards {
@@ -1986,7 +1990,7 @@ impl<'a> Eval<'a> {
         }
         let count = count as usize;
         self.tick(count)?;
-        let on = cards::solids(&on)?;
+        let on = cards::solids(&ground)?;
         let on = on.ok_or("scatter needs a solid to put copies on, and a card is flat")?;
         let memory = &mut *self.memory;
         for path in &memory.maps[memory.heights.len()..] {
@@ -2011,7 +2015,8 @@ impl<'a> Eval<'a> {
         });
         let mut copies = copies.collect::<Result<Vec<_>>>()?;
         gather(&mut copies);
-        fold(UNION, 0.0, copies)
+        let copies = fold(UNION, 0.0, copies)?;
+        fold(UNION, 0.0, vec![ground, copies])
     }
 
     /// Does the same to the cards of a shape and to the rest of it. What
@@ -2221,7 +2226,19 @@ impl<'a> Eval<'a> {
     }
 
     fn geometry(&mut self, name: &str, a: &mut Args) -> Result<Shape> {
-        let zero = 0.0;
+        let solid = matches!(name, "box" | "sphere" | "cylinder" | "cone" | "capsule" | "torus");
+        if !solid && !matches!(name, "rectangle" | "polygon" | "extrude" | "sweep") {
+            return self.built(name, a);
+        }
+        let blend = Blend::of(a)?;
+        let s = self.built(name, a)?;
+        if blend.width > 0.0 {
+            edged(&s, blend)
+        } else {
+            Ok(s)
+        }
+    }
+    fn built(&mut self, name: &str, a: &mut Args) -> Result<Shape> {
         match name {
             "cylinder" | "capsule" => {
                 let r = a.option("radius").unwrap_or(Value::num(0.5)).scalar()?;
@@ -2409,8 +2426,20 @@ impl<'a> Eval<'a> {
                 } else {
                     (2, RECTANGLE)
                 };
-                let size = a.option("size").unwrap_or(Value::num(1.3));
                 let between = if name == "box" { a.between()? } else { None };
+                // Two points say more than two corners: how it is turned.
+                let corners = a.option("corners").filter(|_| between.is_none());
+                if corners.is_some() && a.has("size") {
+                    return Err("the size comes from :corners. Leave :size out".into());
+                }
+                let size = a.option("size").unwrap_or(Value::num(1.3));
+                let (size, centre) = match corners {
+                    Some(corners) => {
+                        let (size, centre) = cornered(&corners, dim as usize)?;
+                        (size, Some(centre))
+                    }
+                    None => (size, None),
+                };
                 let size = match (between, size) {
                     // A beam: the size is that of its cross section.
                     (Some([from, to]), size) => {
@@ -2436,10 +2465,11 @@ impl<'a> Eval<'a> {
                     *x = apply("*", *x, 0.5)?;
                     radius = radius.hypot(*x);
                 }
-                upright(
-                    Node::new(dim, radius, Kind::Leaf(instruction(op, &half)))?,
-                    between,
-                )
+                let s = Node::new(dim, radius, Kind::Leaf(instruction(op, &half)))?;
+                match centre {
+                    Some(centre) => placed(s, [0.0; 3], centre),
+                    None => upright(s, between),
+                }
             }
             "polygon" => {
                 let wrong = "polygon takes a list of 2D points. To fill a curve, use (fill curve)";
@@ -2476,14 +2506,11 @@ impl<'a> Eval<'a> {
                 self.outline([POLYGON, knots.len() as u32, 0, 0], &knots, 0.0)
             }
             "union" | "intersection" | "difference" => {
-                let k = a.option("smooth").map_or(Ok(zero), |k| k.scalar())?;
-                if k < 0.0 {
-                    return Err("smooth cannot be negative".into());
-                }
+                let blend = Blend::of(a)?;
                 let opcode = match name {
                     "intersection" => INTERSECTION,
                     "difference" => DIFFERENCE,
-                    _ if k > 0.0 => SMOOTH,
+                    _ if blend.width > 0.0 => SMOOTH,
                     _ => UNION,
                 };
                 let mut operands = std::mem::take(&mut a.pos);
@@ -2500,7 +2527,7 @@ impl<'a> Eval<'a> {
                 if opcode == DIFFERENCE && shapes.len() < 2 {
                     return Err("difference needs at least two shapes".into());
                 }
-                fold(opcode, k, shapes)
+                blended(opcode, blend, shapes)
             }
             "translate" => {
                 let v = a.need("offset")?;
@@ -2822,14 +2849,20 @@ fn between(a: &Value, b: &Value, u: f32) -> Result<Value> {
     items.collect::<Result<_>>().map(Value::list)
 }
 
-/// (nth list index), from 0. An item can be anything.
-fn nth(a: &mut Args) -> Result<Value> {
+/// (pick list index), from 0. An item can be anything. (x list), (y list) and
+/// (z list) are the first three.
+fn pick(name: &str, a: &mut Args) -> Result<Value> {
     let list = a.need("list")?;
-    let index = a.need("index")?.scalar()?;
+    let index = match name {
+        "x" => 0.0,
+        "y" => 1.0,
+        "z" => 2.0,
+        _ => a.need("index")?.scalar()?,
+    };
     let items = list.items()?;
     if index.fract() != 0.0 || index < 0.0 || index >= items.len() as f32 {
         return Err(format!(
-            "nth has no item {index} in a list of {}. The first is 0",
+            "{name} has no item {index} in a list of {}. The first is 0",
             items.len()
         ));
     }
@@ -2846,9 +2879,222 @@ fn tolerance(a: &mut Args) -> Result<Option<f32>> {
     Ok(Some(x))
 }
 
-/// Combines shapes of one kind, at least one. `k` is the width of the blend
-/// between them, or 0.
+/// The size of a box or a rectangle between two opposite corners, in any order,
+/// and where its middle is.
+fn cornered(corners: &Value, dim: usize) -> Result<(Value, [f32; 3])> {
+    let points = corners.items().ok().and_then(|corners| match corners {
+        [a, b] => Some((a.vector(dim).ok()?, b.vector(dim).ok()?)),
+        _ => None,
+    });
+    let Some((a, b)) = points else {
+        let example = ["[[1 2] [3 4]]", "[[1 2 3] [4 5 6]]"][dim - 2];
+        return Err(format!(":corners are two opposite corners, as in {example}"));
+    };
+    let mut centre = [0.0; 3];
+    let mut size = Vec::new();
+    for (i, (a, b)) in a.into_iter().zip(b).enumerate() {
+        if a == b {
+            return Err("the :corners are in one plane, so there is nothing between them".into());
+        }
+        centre[i] = (a + b) / 2.0;
+        size.push(Value::num((a - b).abs()));
+    }
+    Ok((Value::list(size), centre))
+}
+
+/// How shapes go over into each other where their surfaces meet: over this
+/// width, round or as a flat bevel. 0 is a sharp edge.
+#[derive(Clone, Copy)]
+struct Blend {
+    width: f32,
+    bevel: bool,
+}
+
+impl Blend {
+    /// The :smooth or the :bevel of a call.
+    fn of(a: &mut Args) -> Result<Self> {
+        let (name, width, bevel) = match (a.option("smooth"), a.option("bevel")) {
+            (Some(_), Some(_)) => {
+                return Err(":smooth makes an edge round and :bevel makes it flat. Give one of them".into())
+            }
+            (None, Some(width)) => ("bevel", width.scalar()?, true),
+            (width, None) => ("smooth", width.map_or(Ok(0.0), |k| k.scalar())?, false),
+        };
+        if width < 0.0 {
+            return Err(format!("{name} cannot be negative"));
+        }
+        Ok(Self { width, bevel })
+    }
+    /// How far two surfaces in the same place come out, as a part of the width.
+    fn bulge(&self) -> f32 {
+        bounds::bulge(2, self.bevel)
+    }
+}
+
+/// The outline of a polygon with its corners cut off or made round. Both
+/// start this far from the corner on each side, and at most halfway to the next.
+fn trimmed(knots: &[Knot], blend: Blend) -> Vec<Knot> {
+    let between = |a: Knot, b: Knot| [b[0] - a[0], b[1] - a[1]];
+    let size = |v: [f32; 2]| v[0].hypot(v[1]);
+    let whole = knots.iter().map(|p| size([p[0], p[1]])).fold(0.0, f32::max);
+    let same = |a: Knot, b: Knot| size(between(a, b)) <= 1e-6 * whole;
+    let mut corners: Vec<Knot> = Vec::new();
+    for knot in knots {
+        if corners.last().is_none_or(|last| !same(*last, *knot)) {
+            corners.push(*knot);
+        }
+    }
+    while corners.len() > 1 && same(corners[0], corners[corners.len() - 1]) {
+        corners.pop();
+    }
+    if corners.len() < 3 {
+        return knots.to_vec();
+    }
+    let mut out: Vec<Knot> = Vec::new();
+    let mut add = |knot: Knot| {
+        // Two cuts that meet halfway leave nothing between them.
+        if knot[2] != 0.0 || out.last().is_none_or(|last| !same(*last, knot)) {
+            out.push(knot);
+        }
+    };
+    for (i, at) in corners.iter().enumerate() {
+        let before = between(corners[(i + corners.len() - 1) % corners.len()], *at);
+        let after = between(*at, corners[(i + 1) % corners.len()]);
+        let turn = (before[0] * after[1] - before[1] * after[0])
+            .atan2(before[0] * after[0] + before[1] * after[1]);
+        // A line that goes on or back has no corner.
+        if turn.abs() < 1e-4 || turn.abs() > std::f32::consts::PI - 1e-3 {
+            add([at[0], at[1], 0.0]);
+            continue;
+        }
+        let w = blend.width.min(0.5 * size(before)).min(0.5 * size(after));
+        let (from, to) = (w / size(before), w / size(after));
+        add([at[0] - before[0] * from, at[1] - before[1] * from, 0.0]);
+        // The arc is on the outside of the turn.
+        let bend = if blend.bevel { 0.0 } else { -(turn / 4.0).tan() };
+        add([at[0] + after[0] * to, at[1] + after[1] * to, bend]);
+    }
+    if out[0][2] == 0.0 && same(out[0], out[out.len() - 1]) {
+        out.remove(0);
+    }
+    out
+}
+
+/// A shape with its edges taken off, which makes it no larger and leaves
+/// its faces where they are. Both start this far from the edge, or nearer
+/// where two of them would meet. What has no edges stays as it is.
+fn edged(shape: &Shape, blend: Blend) -> Result<Shape> {
+    let width = blend.width;
+    let n = |op: &Instruction, i: usize| f32::from_bits(op[i]);
+    let op = match &shape.kind {
+        // Where it stands.
+        Kind::Transform(op, s) => {
+            return Node::new(shape.dim, shape.radius, Kind::Transform(*op, edged(s, blend)?))
+        }
+        Kind::Points(op, points) if op[0] == POLYGON => {
+            let knots: Vec<Knot> = points.iter().map(|p| [n(p, 1), n(p, 2), 0.0]).collect();
+            let knots = trimmed(&knots, blend);
+            let bent = knots.iter().any(|p| p[2] != 0.0) as u32;
+            let points = knots.iter().map(|p| instruction(VERTEX, p)).collect();
+            let op = [POLYGON, knots.len() as u32, bent, 0];
+            return Node::new(2, shape.radius, Kind::Points(op, points));
+        }
+        // The rims around the two ends. What is known of how thick the
+        // profile is, is that it is no thicker than its box.
+        Kind::Extrude(..) | Kind::Sweep(..) => {
+            let (half, s) = match &shape.kind {
+                Kind::Extrude(slab, s) => (0.5 * n(slab, 1), s),
+                Kind::Sweep(op, path, s) => {
+                    if op[0] == SWEEP && op[2] == 1 {
+                        return Ok(shape.clone());
+                    }
+                    let point = |i: usize| [1, 2, 3].map(|k| n(&path[i], k));
+                    let pieces = (2..path.len()).step_by(2);
+                    let long: f32 = pieces.map(|i| distance(point(i), point(i - 2))).sum();
+                    (0.5 * long, s)
+                }
+                _ => unreachable!("it is one of the two"),
+            };
+            let [x, y, _] = s.bound.half();
+            let w = width.min(half).min(x).min(y);
+            let rim = instruction(TRIM, &[if blend.bevel { -w } else { w }]);
+            return Node::new(3, shape.radius, Kind::Modifier(rim, shape.clone()));
+        }
+        Kind::Leaf(op) => op,
+        _ => return Ok(shape.clone()),
+    };
+    // A smaller one, and all that is as near to it as the edge is round.
+    let round = |inner: Shape, r: f32| {
+        Node::new(3, shape.radius, Kind::Modifier(instruction(OFFSET, &[r]), inner))
+    };
+    let cut = |op| Node::new(3, shape.radius, Kind::Modifier(op, shape.clone()));
+    match op[0] {
+        RECTANGLE => {
+            let (x, y) = (n(op, 1), n(op, 2));
+            let w = width.min(x).min(y);
+            let op = instruction(RECTANGLE, &[x, y, if blend.bevel { -w } else { w }]);
+            Node::new(2, shape.radius, Kind::Leaf(op))
+        }
+        BOX => {
+            let [x, y, z] = [1, 2, 3].map(|i| n(op, i));
+            let w = width.min(x).min(y).min(z);
+            if blend.bevel {
+                return cut(instruction(CHAMFER_BOX, &[x + y - w, y + z - w, z + x - w]));
+            }
+            let half = [x, y, z].map(|x| x - w);
+            round(Node::new(3, shape.radius, Kind::Leaf(instruction(BOX, &half)))?, w)
+        }
+        CYLINDER if !blend.bevel => {
+            let (r, half) = (n(op, 1), n(op, 2));
+            let op = instruction(CYLINDER, &[r, half, width.min(r).min(half)]);
+            Node::new(3, shape.radius, Kind::Leaf(op))
+        }
+        CYLINDER | CONE => {
+            let (bottom, top, half) = match op[0] {
+                CYLINDER => (n(op, 1), n(op, 1), n(op, 2)),
+                _ => (n(op, 1), n(op, 2), n(op, 3)),
+            };
+            let wall = (bottom - top).hypot(2.0 * half);
+            if blend.bevel {
+                // Seen from the side, a cut goes through a point of the cap and
+                // one of the wall, both as far from the rim. That of the
+                // bottom is at a right angle to that of the top.
+                let slope = (wall + bottom - top) / (2.0 * half);
+                let [low, high] = [bottom, top].map(|r| r - width.min(r).min(0.5 * wall));
+                // A tip has no cap, and so no rim.
+                let top = if top > 0.0 { high + slope * half } else { f32::MAX };
+                let bottom = if bottom > 0.0 { slope * low + half } else { f32::MAX };
+                return cut(instruction(CHAMFER_CONE, &[slope, top, bottom]));
+            }
+            // The wall goes in by this much for each unit of the radius. Where it
+            // reaches the axis there is a tip, and the round part of that is lower.
+            let (lean, steep) = ((bottom - top) / (2.0 * half), wall / (2.0 * half));
+            let most = half.min(bottom.max(top) / (lean.abs() + steep));
+            let r = width.min(0.999 * most);
+            let at = |y: f32| 0.5 * (bottom + top) - lean * y - steep * r;
+            let tip = at(0.0) / lean;
+            let [mut low, mut high] = [r - half, half - r];
+            if at(high) < 0.0 {
+                high = tip;
+            }
+            if at(low) < 0.0 {
+                low = tip;
+            }
+            let ends = [at(low).max(0.0), at(high).max(0.0), 0.5 * (high - low)];
+            let cone = Node::new(3, shape.radius, Kind::Leaf(instruction(CONE, &ends)))?;
+            round(placed(cone, [0.0; 3], [0.0, 0.5 * (low + high), 0.0])?, r)
+        }
+        _ => Ok(shape.clone()),
+    }
+}
+
+/// Combines shapes of one kind, at least one. `k` is how much the second of a
+/// MORPH counts, and otherwise the width of a smooth blend, or 0.
 fn fold(opcode: u32, k: f32, shapes: Vec<Shape>) -> Result<Shape> {
+    blended(opcode, Blend { width: k, bevel: false }, shapes)
+}
+
+fn blended(opcode: u32, blend: Blend, shapes: Vec<Shape>) -> Result<Shape> {
     let dim = shapes[0].dim;
     let mut r = shapes[0].radius;
     for s in &shapes[1..] {
@@ -2858,11 +3104,12 @@ fn fold(opcode: u32, k: f32, shapes: Vec<Shape>) -> Result<Shape> {
         r = match opcode {
             DIFFERENCE => r,
             INTERSECTION => r.min(s.radius),
-            SMOOTH => r.max(s.radius) + k * 0.25,
+            SMOOTH => r.max(s.radius) + blend.width * blend.bulge(),
             _ => r.max(s.radius),
         }
     }
-    Node::new(dim, r, Kind::Fold(instruction(opcode, &[k]), shapes))
+    let op = [opcode, blend.width.to_bits(), blend.bevel as u32, 0];
+    Node::new(dim, r, Kind::Fold(op, shapes))
 }
 
 /// A number from 0 to 1 that a material is made with.

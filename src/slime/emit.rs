@@ -101,6 +101,20 @@ fn combine(
     Ok(())
 }
 
+/// How much faster the distance to the wall of a TAPERED grows than straight
+/// across, as curve::slant has it.
+fn slanted(op: &Instruction, points: &[Instruction], profile: &Node) -> [f32; 2] {
+    curve::slant(&corners(points), &widths(op, points), profile.extent)
+}
+
+/// The points of the path of a SWEEP or TAPERED, without the sides between.
+fn corners(points: &[Instruction]) -> Vec<[f32; 3]> {
+    let corners = points.iter().step_by(2);
+    corners
+        .map(|p| [1, 2, 3].map(|i| f32::from_bits(p[i])))
+        .collect()
+}
+
 /// A primitive that is only moved, turned, scaled, painted or offset. It
 /// takes one instruction, which leaves the sample where it is.
 struct Single<'a> {
@@ -384,9 +398,38 @@ impl Node {
                 }
                 Ok(())
             })?,
+            Kind::Modifier(op, child) if op[0] == TRIM => {
+                // How fast the two distances can grow together. Walls that lean,
+                // or a path that bends, can face almost the same way as an end.
+                let width = f32::from_bits(op[1]);
+                let (steep, turn, ends) = match &child.kind {
+                    Kind::Extrude(slab, s) if slab[3] != 0 => {
+                        let steep = (f32::from_bits(slab[2]) * s.extent).hypot(1.0);
+                        (steep, 0.0, Vec::new())
+                    }
+                    Kind::Sweep(op, points, s) => {
+                        let (steep, widths) = match op[0] {
+                            TAPERED => (slanted(op, points, s)[0], widths(op, points)),
+                            _ => (1.0, vec![1.0; points.len() / 2 + 1]),
+                        };
+                        let points = corners(points);
+                        let (ends, turn) = curve::ends(&points, &widths, s.extent, width.abs());
+                        (steep, turn, ends.map(|end| end.map(f32::to_bits)).to_vec())
+                    }
+                    _ => (1.0, 0.0, Vec::new()),
+                };
+                let most = (1.0 / steep).acos() + turn.asin();
+                let same = most.min(std::f32::consts::FRAC_PI_2).sin();
+                let grows = if width < 0.0 { 2.0 + 2.0 * same } else { 1.0 + same };
+                let mut rim = instruction(TRIM, &[width, 1.0 / grows.sqrt()]);
+                rim[3] = ends.len() as u32;
+                ops.step(&rim, &ends);
+                child.emit(ops, preserve, true)?;
+            }
             Kind::Modifier(op, child) => {
-                // DISPLACE reads its image where the shape was sampled.
-                let preserve = preserve || op[0] == DISPLACE;
+                // These look at the sample where the shape did.
+                let preserve =
+                    preserve || matches!(op[0], DISPLACE | CHAMFER_BOX | CHAMFER_CONE);
                 child.emit(ops, preserve, strict || op[0] != PAINT)?;
                 let mut op = *op;
                 if op[0] == DISPLACE && (strict || child.displaced) {
@@ -425,12 +468,8 @@ impl Node {
                 Self::saved(ops, preserve, |ops| {
                     ops.step(op, points);
                     Self::saved(ops, true, |ops| child.emit(ops, false, strict))?;
-                    let corners = points.iter().step_by(2);
-                    let corners: Vec<_> = corners
-                        .map(|p| [1, 2, 3].map(|i| f32::from_bits(p[i])))
-                        .collect();
                     // The slanted walls make the distance grow too fast by this.
-                    let [most, bends] = curve::slant(&corners, &widths(op, points), child.extent);
+                    let [most, bends] = slanted(op, points, child);
                     // A slope is known piece by piece, but only holds for a circle.
                     let circle = matches!(&child.kind, Kind::Leaf(op) if op[0] == CIRCLE);
                     let known = if circle { 1.0 / bends } else { 0.0 };

@@ -26,7 +26,7 @@
           (seam (corner k high) (corner (+ k 1) high))
           (seam (corner k high) (corner (+ k 0.5) (- high))))))))
 
-(defn soccer-ball [[size :default 1.5]]
+(defn soccer-ball [[size :default 1.5 :range [0.7 2]]]
   (rotate [0.4 0.3 0.2]
     (scale size
       (union

@@ -7,6 +7,8 @@ struct Tapered {
     wide: f32,
     // How much nearer the wall is than it is straight across, for a circle.
     slope: f32,
+    // Nearest is where two pieces meet, and not an end of the path.
+    joint: bool,
 }
 
 // As swept in trace.wgsl, for a path along which the profile changes its width. Each piece
@@ -30,7 +32,7 @@ fn swept_taper(p: vec3f, start: u32, count: u32, end_wide: f32, extent: f32) -> 
     var walked = 0.0;
     var side = data(code[start + 1u]);
     var here = length(side);
-    var out = Tapered(vec2f(0.0), 0.0, 0.0, 1.0, 1.0);
+    var out = Tapered(vec2f(0.0), 0.0, 0.0, 1.0, 1.0, false);
     for (var i = 1u; i < count; i += 2u) {
         let last = i + 2u >= count;
         var c = b;
@@ -70,6 +72,7 @@ fn swept_taper(p: vec3f, start: u32, count: u32, end_wide: f32, extent: f32) -> 
         let on_wall = min(left.x, left.y) >= 0.0;
         let inside = end <= 0.0 && outside <= 0.0;
         var tip = false;
+        var joint = false;
         if inside {
             // Between its mitres a piece ends only where the path does.
             end = -1e10;
@@ -92,6 +95,7 @@ fn swept_taper(p: vec3f, start: u32, count: u32, end_wide: f32, extent: f32) -> 
                 wide = select(there, here, first);
                 end = abs(select(out_of.y, out_of.x, first));
                 slope = 1.0;
+                joint = select(!last, i != 1u, first);
                 let edge = vec2f(end, line - extent * wide);
                 away = corner(edge);
                 others = min(others, length(edge));
@@ -102,7 +106,7 @@ fn swept_taper(p: vec3f, start: u32, count: u32, end_wide: f32, extent: f32) -> 
             depth = select(0.0, -outside, inside);
             var across = vec2f(dot(offset, side), dot(offset, cross(way, side))) / length(side);
             if tip { across = vec2f(0.0); }
-            out = Tapered(across, walked + along, end, wide, slope);
+            out = Tapered(across, walked + along, end, wide, slope, joint);
         }
         walked += size;
         before = way;

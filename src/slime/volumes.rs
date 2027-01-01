@@ -235,7 +235,7 @@ mod tests {
         assert_eq!(most("(* 15 (interpolate [[0 0] [0.2 1]] depth))").unwrap(), 15.0);
         // As deep as it can be in a ball of 2.
         assert!((most("depth").unwrap() - 2.0).abs() < 0.01);
-        assert!((most("(- 1 (nth position 1))").unwrap() - 3.0).abs() < 0.01);
+        assert!((most("(- 1 (pick position 1))").unwrap() - 3.0).abs() < 0.01);
         assert!(most("(/ 1 depth)").unwrap_err().contains("upper limit"));
         let mixed = "(interpolate [[0 smoke] [1 (volume :density 7)]] (noise 1))";
         let program = built(&format!("(paint {mixed} (sphere))")).unwrap();
@@ -245,7 +245,7 @@ mod tests {
     #[test]
     fn a_cell_is_as_dense_as_what_is_in_it() {
         let shape = "(union (paint smoke (translate [-5 0 0] (sphere)))
-            (paint (volume :density (* 2 (+ 5 (nth position 0)))) (translate [0 0 0] (rotate [0 1 0] (box))))
+            (paint (volume :density (* 2 (+ 5 (pick position 0)))) (translate [0 0 0] (rotate [0 1 0] (box))))
             (union :smooth 0.5 (paint glow (translate [5 0 0] (sphere))) (paint smoke (translate [6 0 0] (sphere)))))";
         let program = built(shape).unwrap();
         let grid = program.volumes.as_ref().unwrap().densest(&program.materials);

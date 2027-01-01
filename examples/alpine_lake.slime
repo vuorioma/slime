@@ -1,0 +1,39 @@
+; A tile of alpine terrain. Snow settles on the upper slopes, pines on the dry ground.
+(def rock (material :color "textures/rock.png" :roughness 0.95 :scale 1.2))
+(def snow (material :color [0.86 0.9 0.96] :roughness 0.7))
+(def ice (material :color [0.35 0.55 0.68] :roughness 0.05))
+(def bark (material :color [0.16 0.1 0.07] :roughness 0.9))
+(def needles (material :color [0.05 0.16 0.09] :roughness 0.9))
+
+(defn hills [height] (displace "textures/hills.png" :height height :scale 4 (box :size [3.99 0.1 3.99])))
+
+; Boughs in tiers, each a cone with snow on its upper half.
+(defn pine [tall]
+  (union
+    (paint bark (cylinder :radius (* 0.03 tall) :from [0 0 0] :to [0 (* 0.3 tall) 0]))
+    (for [i (range 4)]
+      (let [y (* tall (+ 0.15 (* 0.2 i)))
+            r (* tall (- 0.24 (* 0.045 i)))
+            h (* tall 0.3)]
+        (translate [0 y 0]
+          (union
+            (paint needles (cone :radius r :from [0 0 0] :to [0 h 0]))
+            (paint snow (cone :radius (* 0.62 r) :from [0 (* 0.42 h) 0] :to [0 (* 1.05 h) 0]))))))))
+
+; The dot product is 1 on level ground and 0 on a cliff.
+(def cover (interpolate [[0.55 rock] [0.85 snow]] (dot normal [0 1 0])))
+
+(defn alpine-lake [[height :default 1.3 :range [1.1 2]]
+                   [lake :default 0.56 :range [0.2 0.7]]
+                   [trees :default 70 :range [5 125]]]
+  (let [land (intersection (hills height) (translate [0 1.9 0] (box :size [3.9 4 3.9])))
+        water (box :size 3.88 :from [0 0 0] :to [0 lake 0])
+        snowline (+ 0.05 (* 0.67 height))
+        high (box :size 5 :from [0 snowline 0] :to [0 3 0])
+        ; Cut the water out of the scatter surface. Its underside cannot sprout trees.
+        dry (difference land (box :size 5 :from [0 -1 0] :to [0 lake 0]))]
+    (union
+      (paint rock (paint cover :region high :blend 0.09 land))
+      (paint ice water)
+      (scatter :count trees :up [0 1 0] :steepest 0.8
+        (translate [0 -0.035 0] (pine 0.34)) dry))))

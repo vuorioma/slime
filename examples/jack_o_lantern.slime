@@ -20,10 +20,11 @@
       (for [[x y] [[-0.22 -0.24] [0.2 -0.24] [-0.02 -0.56] [0.4 -0.44] [-0.4 -0.44]]]
         (translate [x (- y (- grin 0.35))] (rectangle :size [0.12 0.12]))))))
 
-(defn jack-o-lantern [[ribs :default 10] [grin :default 0.35]]
+(defn jack-o-lantern [[ribs :default 10 :range [6 16]]
+                      [grin :default 0.35 :range [0.18 0.48]]]
   (union
     (difference
-      (paint orange (ribbed ribs 1))
+      (paint orange (ribbed (floor ribs) 1))
       (paint glow
         (union
           (sphere :radius 0.78)

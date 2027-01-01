@@ -325,6 +325,13 @@ fn stroke(p: vec2f, start: u32, count: u32) -> vec2f {
     return vec2f(sqrt(closest), at);
 }
 
+// How far a sample is beyond the planes at the ends of a path, if it is near enough
+// to them along that. Both distances, and below and above which place they count.
+const NO_ENDS = vec4f(-1e10, -1e10, 0.0, 1e30);
+fn beyond_ends(ends: vec4f, on: f32) -> f32 {
+    return max(select(-1e10, ends.x, on < ends.z), select(-1e10, ends.y, on > ends.w));
+}
+
 // Where a sample is seen from the nearest piece of a path: the profile's x
 // and y, how far along the path, and in w how far beyond an open path's ends,
 // below 0 between them. Two pieces are as near all around the outside of a
@@ -373,6 +380,16 @@ fn unrotate(p: vec3f, angles: vec3f) -> vec3f {
 fn unturned(p: vec3f, turned: vec4f) -> vec3f {
     let t = 2.0 * cross(p, turned.xyz);
     return p + turned.w * t + cross(t, turned.xyz);
+}
+
+// A corner with its edge round, or below 0 cut off this far from it. What that
+// leaves is never nearer than the sharp one. `safe` is for how fast the
+// distance to the edge itself can grow.
+fn cut_corner(q: vec2f, width: f32, safe: f32) -> f32 {
+    let sharp = corner(q);
+    if width == 0.0 { return sharp; }
+    let edge = select(corner(q + width) - width, q.x + q.y - width, width < 0.0);
+    return max(sharp, edge * safe);
 }
 
 // Signed distance to a box. q is the offset from its centre, less its half size.

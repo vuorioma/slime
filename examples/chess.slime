@@ -55,7 +55,7 @@
 
 (defn men [rows turn]
   (for [[piece x z] rows]
-    (translate [(- x 3.5) 0 (- z 3.5)] (rotate [0 turn 0] (nth pieces piece)))))
+    (translate [(- x 3.5) 0 (- z 3.5)] (rotate [0 turn 0] (pick pieces piece)))))
 
 (defn squares []
   (array :count 4 :axis [2 0 0]
@@ -63,7 +63,7 @@
       (translate [-3.5 -0.05 -3.5]
         (union (box :size [1 0.1 1]) (translate [1 0 1] (box :size [1 0.1 1])))))))
 
-(defn chess [[tilt :default 0.6]]
+(defn chess [[tilt :default 0.6 :range [0 0.95]]]
   (rotate [(- tilt) 0 0] (scale 0.36
     (union
       (paint dark (squares))

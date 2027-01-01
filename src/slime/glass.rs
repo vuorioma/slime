@@ -279,7 +279,7 @@ mod tests {
     /// the most, and the average.
     fn depths(shape: &str) -> [f32; 2] {
         let source = format!("(defn f [] {shape})");
-        let program = encode_with(&source, "f", &[], Path::new("")).unwrap();
+        let program = encode_bare(&source, "f", Path::new("")).unwrap();
         let [low, high] = program.span;
         let point = |seed: u32| {
             [0, 1, 2]

@@ -1,39 +1,40 @@
-; A lantern. The two adjustable parameters control the cage and hanging ring.
-(def quarter-turn (/ pi 2))
-(def rail-radius 0.045)
+; An oil lantern. Turn on the amber chimney in Render to see the light through glass.
+(def brass (material :color [0.83 0.52 0.2] :roughness 0.28 :metallic 1))
+(def iron (material :color [0.09 0.1 0.095] :roughness 0.36 :metallic 0.7))
+(def amber (material :color [1 0.84 0.55] :transmission 1 :roughness 0.035))
 
-(defn roof []
+(defn hood []
   (revolve
-    (polygon [[-0.02 0] [0.64 0] [0.64 0.045] [0.55 0.075]
-                      [0.20 0.30] [0.14 0.30] [0.14 0.36] [-0.02 0.36]])))
+    (polygon [[-0.01 0] [0.64 0] [0.64 0.045] [0.55 0.075]
+              [0.2 0.3] [0.14 0.3] [0.14 0.36] [-0.01 0.36]])))
 
-(defn cap [y]
-  (translate [0 y 0]
-    (offset 0.018 (box :size [0.92 0.09 0.92]))))
+; Draw the wall in section so the chimney is open at both ends.
+(defn chimney [height]
+  (revolve
+    (fill
+      (join
+        (bezier [0.27 0] [0.47 0.36] [0.24 (* height 0.7)] [0.25 height])
+        (polyline [[0.25 height] [0.235 height]])
+        (bezier [0.235 height] [0.225 (* height 0.7)] [0.455 0.36] [0.255 0])))))
 
-(defn post [x z h]
-  (translate [x 0 z]
-    (rotate [quarter-turn 0 0]
-      (extrude h (circle :radius rail-radius)))))
+(defn burner [power]
+  (union
+    (paint brass
+      (revolve (polygon [[-0.01 0] [0.23 0] [0.21 0.09] [0.08 0.13] [0.07 0.2] [-0.01 0.2]])))
+    (paint (material :color [1 0.35 0.015] :emission (* power [1 0.35 0.04]))
+      (wire :radius [[0 0.045] [0.25 0.092] [1 0.004]]
+        (bezier [0 0.21 0] [0.02 0.38 0] [-0.07 0.44 0] [0.025 0.61 0])))))
 
-(defn handle [r]
-  (rotate [0 0 quarter-turn]
-    (revolve (translate [r 0] (circle :radius 0.028)))))
-
-(def rotation 0.55)
-
-(defn lantern [[height :default 1.1] [ring :default 0.16]]
-  (let [top (/ height 2)
-        bottom (- top)
-        lid (+ top 0.055)]
-    (rotate [0 rotation 0]
+(defn lantern [[height :default 1.1 :range [0.8 1.6]]
+               [power :default 4 :range [0 30]]
+               [glass :default false]]
+  (union
+    (paint iron
       (union
-        (cap top)
-        (cap bottom)
-        (translate [0 lid 0] (roof))
-        (translate [0 (+ lid 0.35 ring) 0] (handle ring))
-        (for [x [-0.39 0.39] z [-0.39 0.39]]
-          (post x z height))
-        (offset 0.04 (box :size [0.55 (- height 0.06) 0.55]))
-        (translate [0 (- bottom 0.10) 0]
-          (revolve (rectangle :size [0.77 0.11])))))))
+        (translate [0 height 0] (hood))
+        (translate [0 -0.07 0] (offset 0.02 (cylinder :radius 0.52 :height 0.1)))
+        (ring 4 (cylinder :radius 0.032 :from [0.44 0 0] :to [0.44 height 0]))))
+    (paint brass
+      (translate [0 (+ height 0.5) 0] (rotate [(/ pi 2) 0 0] (torus :radius 0.16 :tube 0.028))))
+    (if glass (paint amber (chimney height)))
+    (burner power)))

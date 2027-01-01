@@ -31,7 +31,7 @@
   (extrude 0.05 :axis [0 1 0]
     (difference (union (circle :radius r) (ring marks (translate [r 0] (rectangle :size [0.05 0.012])))) (circle :radius (- r 0.035)))))
 
-(defn orrery [[days :default 1]]
+(defn orrery [[days :default 1 :range [0 6]]]
   (translate [0 0.15 0]
     (union
       (paint sun (sphere :radius 0.2))

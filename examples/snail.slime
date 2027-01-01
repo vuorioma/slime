@@ -18,7 +18,7 @@
     (paint body (cone :radius 0.05 :top 0.03 :from [1.02 0.32 0.06] :to [x 0.95 z]))
     (paint black (translate [x 0.97 z] (sphere :radius 0.06)))))
 
-(defn snail [[coils :default 34]]
+(defn snail [[coils :default 34 :range [24 48]]]
   (translate [-0.1 -0.6 0]
     (union
       (paint body

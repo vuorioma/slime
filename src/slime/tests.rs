@@ -92,7 +92,7 @@ fn a_range_is_for_the_slider_only() {
         ranges,
         [(3., range(0., 5.)), (2., None), (0., range(0., 10.))]
     );
-    let table = encode_with(source, "table", &[], Path::new("")).unwrap();
+    let table = encode_bare(source, "table", Path::new("")).unwrap();
     assert_eq!(table.params[1].range, range(-1., 10.));
     // It changes nothing about the shape, and a value can lie outside.
     let plain = source.replace(":default 3 :range [0 5]", ":default 3");
@@ -144,7 +144,7 @@ fn chosen_values_replace_defaults_by_name() {
         switch: false,
         range: None,
     }];
-    let p = encode_with(source, "myshape", &chosen, Path::new("")).unwrap();
+    let p = encode_as(source, "myshape", &chosen, Path::new(""), true).unwrap();
     assert_eq!(steps(&p)[0], [TRANSLATE, 0, 3f32.to_bits(), 0]);
     assert_eq!(steps(&p)[1], [SPHERE, 2f32.to_bits(), 0, 0]);
     // The default stays the file's, so a reset goes back to it.
@@ -155,7 +155,7 @@ fn chosen_values_replace_defaults_by_name() {
 fn any_function_of_the_file_can_be_built() {
     let source =
         "(defn ball [[r :default 2]] (sphere :radius r))\n(defn pair [] (union (ball) (box)))";
-    let mut p = encode_with(source, "ball", &[], Path::new("")).unwrap();
+    let mut p = encode_bare(source, "ball", Path::new("")).unwrap();
     // The model is merged into the distance that the interpreter starts with.
     let ball = |r: f32| [[SPHERE, r.to_bits(), 0, 0], simple(UNION)];
     assert_eq!(steps(&p), ball(2.));
@@ -165,7 +165,7 @@ fn any_function_of_the_file_can_be_built() {
     p.refresh().unwrap();
     assert_eq!(steps(&p), ball(3.));
     assert_eq!(
-        encode_with(source, "pair", &[], Path::new(""))
+        encode_bare(source, "pair", Path::new(""))
             .unwrap()
             .ops
             .len(),
@@ -316,7 +316,7 @@ fn math_reaches_into_lists_of_vectors() {
         "(+ [[1 2 3] [4 5 6]] [[1 1 1] [2 2 2]])",
         "[[2 3 4] [6 7 8]]",
     );
-    same("(nth (* [[[1 2 3]] 4] [[[2 2 2]] 1]) 0)", "[[2 4 6]]");
+    same("(pick (* [[[1 2 3]] 4] [[[2 2 2]] 1]) 0)", "[[2 4 6]]");
     // A number goes everywhere, and a vector to every vector, also when
     // there are as many vectors as it has numbers.
     same("(* 2 [[1 2 3] [4 5 6]])", "[[2 4 6] [8 10 12]]");
@@ -386,8 +386,8 @@ fn rotate_turns_points_like_shapes() {
     near(&at("(rotate [0 0 (/ pi 2)] [1 2 3])"), &at("[-2 1 3]"));
     // Lists of points, however deep.
     let deep = "(rotate [(/ pi 2) 0 0] [[[1 2 3] [4 5 6]] [7 8 9]])";
-    near(&at(&format!("(nth (nth {deep} 0) 1)")), &at("[4 -6 5]"));
-    near(&at(&format!("(nth {deep} 1)")), &at("[7 -9 8]"));
+    near(&at(&format!("(pick (pick {deep} 0) 1)")), &at("[4 -6 5]"));
+    near(&at(&format!("(pick {deep} 1)")), &at("[7 -9 8]"));
     for (wrong, why) in [
         ("(rotate 1 [1 2 3])", "three angles"),
         ("(rotate 1 (sphere))", "three angles"),
@@ -653,8 +653,8 @@ fn interpolate_finds_the_values_between() {
     same("(interpolate [[0 1] [0 5]] 0)", "5");
     // Whole lists, however deep.
     let lists = "(interpolate [[0 [[0 0 0] 2]] [1 [[4 8 2] 6]]] 0.5)";
-    same(&format!("(nth (nth {lists} 0) 1)"), "4");
-    same(&format!("(nth {lists} 1)"), "4");
+    same(&format!("(pick (pick {lists} 0) 1)"), "4");
+    same(&format!("(pick {lists} 1)"), "4");
     // A mistake shows at every number, also far from it.
     for (wrong, why) in [
         ("[]", "at least one"),
@@ -881,9 +881,21 @@ fn every_boolean_can_be_smooth() {
             .to_string()
             .contains(&format!("SMOOTH {name}, 0.5 wide")));
         for wrong in ["-0.1", "[1 2]", "(box)"] {
-            let source = format!("({name} :smooth {wrong} (box) (sphere))");
-            assert!(body(&source).is_err(), "{source}");
+            for blend in ["smooth", "bevel"] {
+                let source = format!("({name} :{blend} {wrong} (box) (sphere))");
+                assert!(body(&source).is_err(), "{source}");
+            }
         }
+        // A bevel is the same step with its width below 0.
+        let p = body(&format!("({name} (box) (sphere) (box) :bevel 0.5)")).unwrap();
+        let step = [0, (-0.5f32).to_bits(), a.to_bits(), b.to_bits()];
+        assert_eq!(smooth(&p), [step; 2]);
+        let listing = p.listing().to_string();
+        assert!(listing.contains(&format!("SMOOTH {name} with a bevel, 0.5 wide")));
+        let p = body(&format!("({name} :bevel 0 (box) (sphere))")).unwrap();
+        assert_eq!(p.ops, hard.ops);
+        let both = body(&format!("({name} :bevel 0.1 :smooth 0.1 (box) (sphere))"));
+        assert!(both.unwrap_err().contains("one of them"));
     }
     assert!(body("(smooth-union 0.1 (box) (sphere))").is_err());
 }
@@ -1537,7 +1549,7 @@ fn booleans_are_values_of_their_own() {
         "(and true (< 1 2) (= 1 1))",
         "(or false (> 1 2) true)",
         "(let [on (< 1 2)] on)",
-        "(nth [false true] 1)",
+        "(pick [false true] 1)",
         // Whole values.
         "(= [1 [2 3]] [1 [2 3]])",
         "(not (= [1 2] [1 3]))",
@@ -1546,7 +1558,7 @@ fn booleans_are_values_of_their_own() {
         "(= true (< 1 2))",
         // The rest is not evaluated once it is decided.
         "(not (and false (/ 1 0)))",
-        "(or true (nth [] 0))",
+        "(or true (pick [] 0))",
     ] {
         assert!(holds(test), "{test}");
     }
@@ -1589,7 +1601,7 @@ fn booleans_are_values_of_their_own() {
     );
     // What was chosen for a boolean is not for a number of the same name.
     let number = "(defn myshape [[lit :default 0.5]] (sphere :radius lit))";
-    let q = encode_with(number, "myshape", &p.params, Path::new("")).unwrap();
+    let q = encode_as(number, "myshape", &p.params, Path::new(""), true).unwrap();
     assert_eq!(q.params[0].value, 0.5);
     let error = known("myshape", &q.params, &p.params[..1]).unwrap_err();
     assert!(error.contains("a number, not true"), "{error}");
@@ -1610,14 +1622,20 @@ fn random_numbers_follow_from_their_seed() {
         let moves = ops.iter().filter(|op| op[0] == TRANSLATE);
         moves.map(|op| f32::from_bits(op[1])).collect::<Vec<_>>()
     };
-    let unit = values("(randf i)");
-    assert_eq!(unit, values("(randf i)"));
+    let unit = values("(randf 0 1 i)");
+    assert_eq!(unit, values("(randf 0 1 i)"));
     assert!(unit.iter().all(|x| (0.0..1.0).contains(x)));
     let mean = unit.iter().sum::<f32>() / 500.0;
     assert!((mean - 0.5).abs() < 0.05, "{mean}");
     // A list is a seed too, and another one than its first number.
-    let other = values("(randf [i 1])");
+    let other = values("(randf 0 1 [i 1])");
     assert!(unit.iter().zip(&other).filter(|(a, b)| a == b).count() < 3);
+    // The same numbers between other ends, in any order.
+    for (low, high) in [(2.0, 6.0), (-3.0, -1.0), (1.0, -1.0), (4.0, 4.0)] {
+        let some = values(&format!("(randf {low} {high} i)"));
+        let near = |(x, u): (&f32, &f32)| (x - (low + u * (high - low))).abs() < 1e-5;
+        assert!(some.iter().zip(&unit).all(near), "{low} {high}");
+    }
     // Whole numbers, both ends included, about as many of each.
     let dice = values("(randn 1 6 i)");
     for side in 1..=6 {
@@ -1627,10 +1645,13 @@ fn random_numbers_follow_from_their_seed() {
     assert!(values("(randn -2 -2 i)").iter().all(|x| *x == -2.0));
     for wrong in [
         "(randf)",
+        "(randf 1)",
+        "(randf 0 1)",
+        "(randf [0 0] 1 1)",
         "(randn 1 6)",
         "(randn 6 1 a)",
         "(randn 1.5 3 a)",
-        "(randf \"a\")",
+        "(randf 0 1 \"a\")",
     ] {
         assert!(body(&format!("(box :size {wrong})")).is_err(), "{wrong}");
     }
@@ -1912,10 +1933,10 @@ fn lists_can_be_read_and_unpacked() {
         let ops = |expr: &str| body(expr).unwrap_or_else(|e| panic!("{expr}: {e}")).ops;
         assert_eq!(ops(new), ops(old), "{new}");
     };
-    same("(box :size (nth [3 4 5] 1))", "(box :size 4)");
+    same("(box :size (pick [3 4 5] 1))", "(box :size 4)");
     // An item can be anything.
-    same("(nth [(box) (sphere)] 1)", "(sphere)");
-    same("(box :size (nth (nth [[1 2] [3 4]] 1) 0))", "(box :size 3)");
+    same("(pick [(box) (sphere)] 1)", "(sphere)");
+    same("(box :size (pick (pick [[1 2] [3 4]] 1) 0))", "(box :size 3)");
     same(
         "(union (for [[x r] [[1 2] [3 4]]] (translate [x 0 0] (sphere :radius r))))",
         "(union (translate [1 0 0] (sphere :radius 2)) (translate [3 0 0] (sphere :radius 4)))",
@@ -1930,9 +1951,9 @@ fn lists_can_be_read_and_unpacked() {
         "(union (box :size [1 2 1]) (sphere :radius 5))",
     );
     for (expr, why) in [
-        ("(box :size (nth [1 2] 2))", "no item 2 in a list of 2"),
-        ("(box :size (nth [1 2] -1))", "no item -1"),
-        ("(box :size (nth [1 2] 0.5))", "no item 0.5"),
+        ("(box :size (pick [1 2] 2))", "no item 2 in a list of 2"),
+        ("(box :size (pick [1 2] -1))", "no item -1"),
+        ("(box :size (pick [1 2] 0.5))", "no item 0.5"),
         ("(let [[x y] [1 2 3]] (box))", "3 items into 2 names"),
         ("(let [[x y] 3] (box))", "2 items to unpack"),
         ("(for [[] [[]]] (box))", "names to unpack"),
@@ -2374,7 +2395,7 @@ fn a_curve_is_not_a_list() {
     let arc = "(arc [0 0] [2 0] :radius 1.5)";
     for wrong in [
         format!("(count {arc})"),
-        format!("(nth {arc} 0)"),
+        format!("(pick {arc} 0)"),
         format!("(for [p {arc}] p)"),
         "(let [[a b] (join (polyline [[0 0] [1 0]]))] a)".to_string(),
         format!("(reach [1 1] 1 {arc})"),
@@ -2745,7 +2766,7 @@ fn cards_leave_the_records_and_stand_where_they_are_placed() {
     crate::png::write(&folder.join("leaf.png"), 1, 2, &[9; 6]).unwrap();
     let build = |expr: &str| {
         let source = format!("(defn myshape [] {expr})");
-        encode_with(&source, "myshape", &[], &folder)
+        encode_bare(&source, "myshape", &folder)
     };
     let cards = |expr: &str| build(expr).unwrap_or_else(|e| panic!("{expr}: {e}")).cards;
     let near = |a: [f32; 3], b: [f32; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-5);
@@ -2861,7 +2882,7 @@ fn functions_without_a_name_are_values() {
         (defn wheel [x] (* x 100))";
     for (expression, expected) in [
         ("(let [mysquare (fn [x] (* x x))] [(mysquare 3) (mysquare 4)])", "[9 16]"),
-        ("[((fn [x] (* x x)) 3) ((fn [] 5)) ((nth [triple (fn [x] x)] 1) 4)]", "[9 5 4]"),
+        ("[((fn [x] (* x x)) 3) ((fn [] 5)) ((pick [triple (fn [x] x)] 1) 4)]", "[9 5 4]"),
         ("[(triple 2) (down 3)]", "[6 7]"),
         ("(each (fn [x] (* x k)) [1 2])", "[10 20]"),
         // It keeps the names from where it was made, not from where it is
@@ -2910,7 +2931,7 @@ fn displace_reads_its_image_where_the_shape_is_sampled() {
     }
     let of = |body: &str| {
         let source = format!("(defn myshape [] {body})");
-        encode_with(&source, "myshape", &[], &folder)
+        encode_bare(&source, "myshape", &folder)
     };
     let ground = "(translate [0 -1 0] (box :size [8 2 8]))";
     let hill = format!("(displace \"a.png\" :height 3 :scale 8 {ground})");
@@ -3111,13 +3132,19 @@ fn written_anew() -> Vec<Instruction> {
     })
 }
 
+/// The examples paint what they show. The sources in these tests do not.
+fn is_bare(entry: &str) -> bool {
+    entry == "myshape"
+}
+
 /// Goes over to this source, and compares with a program built from nothing.
 /// Returns the work that was left to do and all there is, or the error.
 fn edited(source: &str, entry: &str, folder: &Path) -> Result<[usize; 2]> {
-    let quick = encode_with(source, entry, &[], folder);
+    let encode = || encode_as(source, entry, &[], folder, is_bare(entry));
+    let quick = encode();
     // On another thread, so that the memory of this one stays.
     let (anew, all) = std::thread::scope(|threads| {
-        let build = || (encode_with(source, entry, &[], folder), last_work());
+        let build = || (encode(), last_work());
         threads.spawn(build).join().unwrap()
     });
     let (quick, anew) = match (quick, anew) {
@@ -3331,6 +3358,33 @@ fn examples() -> (PathBuf, Vec<(String, String)>) {
 }
 
 #[test]
+fn example_controls_work_at_both_ends() {
+    let (folder, files) = examples();
+    for (source, entry) in files {
+        let mut p = encode_with(&source, &entry, &[], &folder).unwrap();
+        assert!(p.missing.is_empty(), "{entry}: {:?}", p.missing);
+        for i in 0..p.params.len() {
+            let param = &p.params[i];
+            let usual = param.value;
+            let ends = if param.switch {
+                [0.0, 1.0]
+            } else {
+                let span = crate::span(param);
+                assert!(span.contains(&usual), "{entry}: {}", param.name);
+                [*span.start(), *span.end()]
+            };
+            for value in ends {
+                p.params[i].value = value;
+                p.refresh()
+                    .unwrap_or_else(|e| panic!("{entry} {}={value}: {e}", p.params[i].name));
+                assert!(p.missing.is_empty(), "{entry}: {:?}", p.missing);
+            }
+            p.params[i].value = usual;
+        }
+    }
+}
+
+#[test]
 fn an_edited_example_is_as_if_built_anew() {
     let (folder, files) = examples();
     let next = std::sync::atomic::AtomicUsize::new(0);
@@ -3361,7 +3415,8 @@ fn an_edited_example_is_as_if_built_anew() {
 /// Moves each parameter there and back, and compares with a program that is
 /// built from nothing.
 fn same_as_anew(source: &str, entry: &str, folder: &Path) {
-    let mut p = encode_with(source, entry, &[], folder).unwrap();
+    let encode = |chosen: &[Parameter]| encode_as(source, entry, chosen, folder, is_bare(entry));
+    let mut p = encode(&[]).unwrap();
     for i in 0..p.params.len() {
         let usual = p.params[i].value;
         for value in [usual * 1.1 + 0.01, usual * 0.9, usual] {
@@ -3369,7 +3424,7 @@ fn same_as_anew(source: &str, entry: &str, folder: &Path) {
             let quick = p.refresh();
             // On another thread, so that the memory of this one stays.
             let anew = std::thread::scope(|threads| {
-                let build = || encode_with(source, entry, &p.params, folder);
+                let build = || encode(&p.params);
                 threads.spawn(build).join().unwrap()
             });
             let Ok(anew) = anew else {
@@ -3664,4 +3719,396 @@ fn a_radius_and_a_height_are_whole_words() {
     let error = |call: &str| encode(&format!("(defn myshape [] {call})")).unwrap_err();
     assert!(error("(sphere :r 1)").ends_with("unexpected argument :r. Write :radius"));
     assert!(error("(cylinder :h 1)").ends_with("unexpected argument :h. Write :height"));
+}
+
+/// The distance of a model at some places.
+fn distances(shape: &str, points: &[[f32; 3]]) -> Vec<f32> {
+    measure::distances(&body(shape).unwrap_or_else(|e| panic!("{shape}: {e}")), points)
+}
+/// Places all over a cube around the origin.
+fn everywhere(reach: f32) -> Vec<[f32; 3]> {
+    let point = |i: u32| [0, 1, 2].map(|k| reach * (2.0 * params::random(&[i as f32, k as f32]) - 1.0));
+    (0..2000).map(point).collect()
+}
+
+#[test]
+fn a_bevel_is_a_plane_between_the_two_surfaces() {
+    // A floor and a wall. What is added goes from 0.4 along one to 0.4 up the other.
+    let floor = "(box :corners [[-9 -9 -9] [9 0 9]]) (box :corners [[-9 -9 -9] [0 9 9]])";
+    let on = [[0.0, 0.4, 0.0], [0.1, 0.3, 0.0], [0.2, 0.2, 1.0], [0.3, 0.1, 2.0], [0.4, 0.0, 0.0]];
+    for d in distances(&format!("(union :bevel 0.4 {floor})"), &on) {
+        assert!(d.abs() < 1e-5, "{d}");
+    }
+    // The edge of a block loses as much.
+    let on = on.map(|p| p.map(|x| -x));
+    for cut in [
+        "(intersection :bevel 0.4 (box :corners [[-9 -9 -9] [9 0 9]]) (box :corners [[-9 -9 -9] [0 9 9]]))",
+        "(difference :bevel 0.4 (box :corners [[-9 -9 -9] [9 0 9]]) (box :corners [[0 -9 -9] [9 9 9]]))",
+    ] {
+        for d in distances(cut, &on) {
+            assert!(d.abs() < 1e-5, "{cut}: {d}");
+        }
+    }
+    // It reaches no farther than a smooth one of the same width does, and no distance
+    // grows faster than the way to the sample, or a ray would go through it.
+    let blend = |blend: &str| format!("(union {blend} (box) (translate [0.8 0.6 0] (sphere)))");
+    let points = everywhere(2.0);
+    let hard = distances(&blend(""), &points);
+    let bevel = distances(&blend(":bevel 0.5"), &points);
+    let smooth = distances(&blend(":smooth 0.5"), &points);
+    for ((hard, bevel), smooth) in hard.iter().zip(&bevel).zip(&smooth) {
+        assert!(bevel <= smooth && *bevel >= hard - 0.2501);
+        assert_eq!(bevel == hard, smooth == hard);
+    }
+    for (a, b) in points.iter().zip(&bevel).zip(points.iter().zip(&bevel).skip(1)).map(|((p, d), (q, e))| {
+        ((d - e).abs(), (0..3).map(|i| (p[i] - q[i]).powi(2)).sum::<f32>().sqrt())
+    }) {
+        assert!(a <= b + 1e-5, "{a} {b}");
+    }
+    for count in [2, 3, 12] {
+        let many = format!("(for [i (range {count})] (box :size [4 0.2 4]))");
+        let p = body(&format!("(union :bevel 0.8 {many})")).unwrap();
+        let top = p.bound.unwrap().half[1];
+        let most = measure::distances(&p, &[[0.0, top, 0.0]])[0];
+        assert!((-1e-5..0.01).contains(&most), "{count}: {most}");
+    }
+}
+
+#[test]
+fn a_solid_without_its_edges_is_no_larger() {
+    let points = everywhere(2.0);
+    for (solid, edges) in [
+        ("box :size [1 2 3]", true),
+        ("box :size 0.8 :from [0 0 0] :to [1 1 0]", true),
+        ("box :corners [[0 0 0] [1 1 1]]", true),
+        ("cylinder", true),
+        ("cylinder :radius 0.4 :from [0 0 0] :to [1 1 0]", true),
+        ("cone :radius 0.8 :top 0.5", true),
+        ("cone :radius 0.5 :top 0.8", true),
+        ("cone", true),
+        ("sphere", false),
+        ("capsule", false),
+        ("torus", false),
+    ] {
+        let plain = body(&format!("({solid})")).unwrap();
+        let hard = measure::distances(&plain, &points);
+        for blend in ["smooth", "bevel"] {
+            // Much too wide only takes off as much as there is.
+            for width in [0.2, 9.0] {
+                let soft = format!("({solid} :{blend} {width})");
+                let p = body(&soft).unwrap();
+                let pairs = measure::distances(&p, &points);
+                assert!(pairs.iter().zip(&hard).all(|(s, h)| *s >= h - 1e-4), "{soft}");
+                assert!(pairs.iter().any(|d| *d < 0.0), "{soft}");
+                assert_eq!(p.ops != plain.ops, edges, "{soft}");
+                // No distance grows faster than the way to the sample.
+                for ((a, d), (b, e)) in points.iter().zip(&pairs).zip(points.iter().zip(&pairs).skip(1)) {
+                    let apart = (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>().sqrt();
+                    assert!((d - e).abs() <= apart + 1e-4, "{soft}");
+                }
+                let whole = solid.starts_with("box :size [") || solid == "cylinder";
+                for (a, b) in p.span.as_flattened().iter().zip(plain.span.as_flattened()) {
+                    assert!(!whole || (a - b).abs() < 1e-5, "{soft}: {:?}", p.span);
+                }
+            }
+        }
+        assert_eq!(body(&format!("({solid} :smooth 0)")).unwrap().ops, plain.ops);
+        assert!(body(&format!("({solid} :smooth -1)")).is_err());
+        assert!(body(&format!("({solid} :smooth 1 :bevel 1)")).is_err());
+    }
+}
+
+#[test]
+fn a_cut_edge_starts_as_far_from_it_on_both_faces() {
+    let on = |shape: &str, points: &[[f32; 3]]| {
+        for (d, p) in distances(shape, points).iter().zip(points) {
+            assert!(d.abs() < 1e-5, "{shape} at {p:?}: {d}");
+        }
+    };
+    let bevel = [[1.0, 1.8, 0.0], [0.9, 1.9, 0.5], [0.8, 2.0, 0.0], [1.0, 0.0, 0.0], [0.0, 2.0, 0.0]];
+    on("(box :size [2 4 6] :bevel 0.2)", &bevel);
+    on("(box :size [2 4 6] :bevel 0.2)", &bevel.map(|[x, y, _]| [-x, 0.0, y + 1.0]));
+    on("(cylinder :radius 1 :height 4 :bevel 0.2)", &bevel.map(|[x, y, _]| [0.6 * x, -y, 0.8 * x]));
+    let r = 1.0 - 0.2 + 0.2 * std::f32::consts::FRAC_1_SQRT_2;
+    let smooth = [[1.0, 1.8, 0.0], [r, r + 1.0, 0.5], [0.8, 2.0, 0.0], [1.0, 0.0, 0.0]];
+    on("(box :size [2 4 6] :smooth 0.2)", &smooth);
+    on("(cylinder :radius 1 :height 4 :smooth 0.2)", &smooth.map(|[x, y, _]| [0.6 * x, -y, 0.8 * x]));
+    // The same solid as its outline turned around, on the same side everywhere.
+    let points = everywhere(1.2);
+    let wall = 0.5f32.hypot(1.4);
+    let down = |r: f32, y: f32, s: f32| [r + s * 0.2 * 0.5 / wall, y - s * 0.2 * 1.4 / wall];
+    let ([a, b], [c, d]) = (down(0.3, 0.7, 1.0), down(0.8, -0.7, -1.0));
+    for (cone, outline) in [
+        ("(cone :radius 0.8 :top 0.3 :height 1.4 :bevel 0.2)", format!("[0 -0.7] [0.6 -0.7] [{c} {d}] [{a} {b}] [0.1 0.7] [0 0.7]")),
+        ("(rotate [pi 0 0] (cone :radius 0.3 :top 0.8 :height 1.4 :bevel 0.2))", format!("[0 -0.7] [0.6 -0.7] [{c} {d}] [{a} {b}] [0.1 0.7] [0 0.7]")),
+    ] {
+        let turned = distances(&format!("(revolve (polygon [{outline}]))"), &points);
+        for ((a, b), p) in distances(cone, &points).iter().zip(&turned).zip(&points) {
+            assert!(b.abs() < 1e-4 || (*a < 0.0) == (*b < 0.0), "{cone} at {p:?}: {a}, not {b}");
+        }
+    }
+    // A tip has no rim to cut, and is made round.
+    on("(cone :radius 1 :height 2 :bevel 0.2)", &[[0.0, 1.0, 0.0], [0.5, 0.0, 0.0], [0.8, -1.0, 0.0]]);
+    let round = distances("(cone :radius 1 :height 2 :smooth 0.2)", &[[0.0, 1.0, 0.0], [0.0, 0.7, 0.0], [0.5, 0.0, 0.0], [0.0, -1.0, 0.0]]);
+    assert!(round[0] > 0.1 && round[1] < 0.0 && round[2].abs() < 1e-5 && round[3].abs() < 1e-5, "{round:?}");
+}
+
+const STAR: &str = "(polygon (for [i (range 10)] (let [r (if (= (mod i 2) 0) 1.1 0.55) turn (* i (/ pi 5))] [(* r (sin turn)) (* r (cos turn))])) CUT)";
+const BENT: &str = "(polyline [[-1 0 0] [-0.9 0.1 0] [-0.5 0.3 0.1] [0 0.4 0.3] [0.6 0.2 0.5] [1 0 0.5]])";
+
+#[test]
+fn what_is_cut_off_an_extrusion_or_a_sweep_is_never_missed() {
+    let points = everywhere(1.8);
+    let star = |cut: &str| STAR.replace("CUT", cut);
+    let shapes = [
+        format!("(extrude 0.7 {} CUT)", star("")),
+        format!("(extrude 0.7 {} CUT)", star(":bevel 0.1")),
+        format!("(extrude :from [0 0 0] :to [0.5 1 0] {} CUT)", star(":smooth 0.1")),
+        "(extrude 1 (rectangle :size [1 2] :bevel 0.2) CUT)".into(),
+        "(extrude 1.5 :taper 0.3 (rectangle :size 2) CUT)".into(),
+        "(extrude 1.5 :taper 0 (circle :radius 1) CUT)".into(),
+        format!("(sweep {BENT} (rectangle :size [0.8 0.5] :smooth 0.1) CUT)"),
+        format!("(sweep {BENT} (circle :radius 0.4) CUT)"),
+        format!("(sweep :taper 0.4 {BENT} (circle :radius 0.5) CUT)"),
+        format!("(sweep :taper 1.8 {BENT} (rectangle :size [0.5 0.6]) CUT)"),
+    ];
+    for shape in shapes {
+        let hard = distances(&shape.replace("CUT", ""), &points);
+        for cut in [":smooth 0.15", ":bevel 0.15", ":smooth 9", ":bevel 9"] {
+            let name = shape.replace("CUT", cut);
+            let soft = distances(&name, &points);
+            let inside: Vec<_> = points.iter().zip(&soft).filter(|(_, d)| **d < 0.0).collect();
+            assert!(!inside.is_empty(), "{name}");
+            let mut less = false;
+            for ((p, s), h) in points.iter().zip(&soft).zip(&hard) {
+                assert!(*s > 0.0 || *h <= 0.0, "{name} is larger at {p:?}: {s}, {h}");
+                less |= *s > 0.0 && *h < 0.0;
+                // A ray that goes as far as it is told never passes through.
+                let near = |q: &[f32; 3]| curve::length(curve::sub(*p, *q));
+                let nearest = inside.iter().map(|(q, _)| near(q)).fold(f32::MAX, f32::min);
+                assert!(*s <= nearest * 1.001 + 1e-4, "{name} at {p:?}: {s}, not {nearest}");
+            }
+            // A narrow edge can lie between the samples.
+            assert!(less || !cut.ends_with('9'), "{name}");
+        }
+    }
+}
+
+#[test]
+fn profiles_and_what_is_made_of_them_lose_the_same_edges() {
+    let points = everywhere(1.5);
+    let same = |a: &str, b: &str, near: f32| {
+        for ((a_, b_), p) in distances(a, &points).iter().zip(distances(b, &points)).zip(&points) {
+            // The two can count a distance to a slope in another way, but not where that is.
+            let fits = if near > 0.0 { (a_ - b_).abs() < near } else { (*a_ < 0.0) == (b_ < 0.0) || b_.abs() < 1e-4 };
+            assert!(fits, "{a} at {p:?}: {a_}, and {b}: {b_}");
+        }
+    };
+    let corners = "[[1 0.5] [-1 0.5] [-1 -0.5] [1 -0.5]]";
+    for (cut, near) in [(":smooth 0.2", 1e-4), (":bevel 0.2", 0.0), (":smooth 0.5", 1e-4), (":bevel 9", 0.0)] {
+        // Whichever way around the corners are given.
+        for corners in [corners, "[[1 0.5] [1 -0.5] [-1 -0.5] [-1 0.5]]", "[[1 0.5] [0 0.5] [-1 0.5] [-1 -0.5] [-1 -0.5] [1 -0.5] [1 0.5]]"] {
+            if cut.ends_with("0.2") || !corners.contains("[0 0.5]") {
+                same(&format!("(extrude 1 (polygon {corners} {cut}))"), &format!("(extrude 1 (rectangle :size [2 1] {cut}))"), near);
+            }
+        }
+    }
+    for cut in [":smooth 0.2", ":bevel 0.2"] {
+        let rod = format!("(rotate [(/ pi 2) 0 0] (cylinder :radius 0.6 :height 1.4 {cut}))");
+        same(&format!("(extrude 1.4 (circle :radius 0.6) {cut})"), &rod, 1e-4);
+        same(&format!("(sweep (polyline [[0 0 -0.7] [0 0 0.7]]) (circle :radius 0.6) {cut})"), &rod, 1e-4);
+        // Many short pieces are as good as one, also where an edge is wider than they are.
+        let steps = "(polyline (for [i (range 21)] [0 0 (- (* 0.07 i) 0.7)]))";
+        same(&format!("(sweep {steps} (circle :radius 0.6) {cut})"), &rod, 0.0);
+        let taper = |path: &str| format!("(sweep :taper 0.5 {path} (rectangle :size 1) {cut})");
+        same(&taper(steps), &taper("(polyline [[0 0 -0.7] [0 0 0.7]])"), 0.0);
+        // The edges of what is spun around are the corners of the outline.
+        let cylinder = format!("(cylinder :radius 1 :height 1 {cut})");
+        same(&format!("(revolve (rectangle :size [2 1] {cut}))"), &cylinder, 1e-4);
+        // One without ends has no rims.
+        let ring = "(sweep (polyline [[-1 0 -1] [1 0 -1] [1 0 1] [-1 0 -1]]) (circle :radius 0.2) CUT)";
+        let [plain, cut] = ["", cut].map(|cut| body(&ring.replace("CUT", cut)).unwrap().ops);
+        assert_eq!(plain, cut);
+    }
+    let rims = body("(sweep (polyline [[0 0 0] [4 0 0]]) (rectangle :size 1) :bevel 0.1)").unwrap();
+    let listing = rims.listing().to_string();
+    for line in ["TRIM cut off by 0.1", "plane of the first end -1 0 0 ", "plane of the last end 1 0 0 -4", "first end up to 0.1 along the path, last end from 3.9", "SWEEP along 2 points"] {
+        assert!(listing.contains(line), "{line} is not in {listing}");
+    }
+    // A corner that points inwards is filled as much as the others are cut.
+    let hook = "(extrude 1 (polygon [[-1 -1] [1 -1] [1 0] [0 0] [0 1] [-1 1]] :bevel 0.4))";
+    for d in distances(hook, &[[0.0, 0.4, 0.0], [0.2, 0.2, 0.0], [0.4, 0.0, 0.0], [0.8, -0.2, 0.0]]) {
+        assert!(d.abs() < 1e-5 , "{d}");
+    }
+    for wrong in ["(rectangle :bevel -1)", "(polygon [[0 0] [1 0] [0 1]] :smooth 1 :bevel 1)"] {
+        assert!(body(&format!("(extrude 1 {wrong})")).is_err());
+    }
+}
+
+#[test]
+fn what_follows_a_cut_solid_stays_in_its_place() {
+    let points = everywhere(2.0);
+    let parts = ["(translate [0.5 0 0] (rotate [0.3 0 0.4] (box :size 1 :bevel 0.2)))", "(translate [-0.6 0.3 0] (cylinder :bevel 0.1))", "(box :size 0.9 :smooth 0.2)"];
+    let all = distances(&format!("(union {})", parts.join(" ")), &points);
+    let each = parts.map(|part| distances(part, &points));
+    for (i, d) in all.iter().enumerate() {
+        let nearest = each.iter().map(|e| e[i]).fold(f32::MAX, f32::min);
+        // Far off, a box that is skipped only says that it is no nearer.
+        assert!((d - nearest).abs() < 1e-5, "{d} {nearest}");
+    }
+    let small = distances("(box :size 2 :bevel 0.4)", &points);
+    let places = points.iter().map(|p| p.map(|x| x * 2.0)).collect::<Vec<_>>();
+    for (large, small) in distances("(scale 2 (box :size 2 :bevel 0.4))", &places).iter().zip(small) {
+        assert!((large - 2.0 * small).abs() < 1e-4);
+    }
+}
+
+#[test]
+fn corners_are_as_good_as_a_size_and_a_place() {
+    let same = |a: &str, b: &str| {
+        assert_eq!(body(a).unwrap().ops, body(b).unwrap().ops, "{a}");
+    };
+    let box_there = "(translate [2.5 3.5 4.5] (box :size [3 3 3]))";
+    same("(box :corners [[1 2 3] [4 5 6]])", box_there);
+    same("(box :corners [[4 2 6] [1 5 3]])", box_there);
+    same("(box :corners [[-1 -1 -1] [1 1 1]])", "(box :size 2)");
+    same(
+        "(extrude 1 (rectangle :corners [[0 0] [2 1]]))",
+        "(extrude 1 (translate [1 0.5] (rectangle :size [2 1])))",
+    );
+    // The two points say where it goes, and a size is then that of its section.
+    same(
+        "(box :corners [[1 2 3] [4 5 6]] :from [0 0 0] :to [1 2 0] :size 0.1)",
+        "(box :from [0 0 0] :to [1 2 0] :size 0.1)",
+    );
+    for (wrong, why) in [
+        ("(box :corners [[0 0 0] [1 1 1]] :size 2)", "Leave :size out"),
+        ("(box :corners [[0 0 0] [1 0 1]])", "one plane"),
+        ("(box :corners [[0 0] [1 1]])", "two opposite corners"),
+        ("(box :corners [[0 0 0]])", "two opposite corners"),
+        ("(box :corners 3)", "two opposite corners"),
+        ("(extrude 1 (rectangle :corners [[0 0 0] [1 1 1]]))", "[[1 2] [3 4]]"),
+        ("(sphere :corners [[0 0 0] [1 1 1]])", "unexpected argument"),
+    ] {
+        let error = body(wrong).unwrap_err();
+        assert!(error.contains(why), "{wrong}: {error}");
+    }
+}
+
+#[test]
+fn x_y_and_z_are_the_first_items() {
+    let same = |a: &str, b: &str| {
+        let size = |x: &str| body(&format!("(box :size {x})")).unwrap().ops;
+        assert_eq!(size(a), size(b), "{a}");
+    };
+    same("[(x [1 2 3]) (y [1 2 3]) (z [1 2 3])]", "[1 2 3]");
+    same("(y [1 2])", "2");
+    same("(x [[1 2 3] 4])", "[1 2 3]");
+    // A number can still have one of these names, also beside a call.
+    same("(let [x [4 5 6] y 2] [(x x) y (z x)])", "[4 2 6]");
+    same("(let [[x y z] [1 2 3]] [(y [x z]) y x])", "[3 2 1]");
+    for (wrong, why) in [
+        ("(box :size (z [1 2]))", "z has no item 2 in a list of 2"),
+        ("(box :size (x 3))", "expected a vector or list"),
+        ("(box :size (x [1 2] 1))", "too many"),
+        ("(box :size (nth [1 2] 1))", "unknown function 'nth'"),
+        ("(let [y (fn [a] a)] (box))", "y is built in"),
+    ] {
+        let error = body(wrong).unwrap_err();
+        assert!(error.contains(why), "{wrong}: {error}");
+    }
+}
+
+const PAINTS: &str = "(def red (material :color [1 0 0])) (def blue (material :color [0 0 1])) ";
+
+#[test]
+fn only_what_is_painted_is_drawn() {
+    let build = |shape: &str| {
+        let source = format!("{PAINTS}(defn f [] {shape})");
+        encode_with(&source, "f", &[], Path::new("")).map_err(|e| format!("{shape}: {e}"))
+    };
+    let ball = "(translate [3 0 0] (sphere))";
+    // What is left is the same as if the rest had never been there.
+    for (shape, left) in [
+        ("(union (paint red (box)) BALL)", "(union (paint red (box)))"),
+        ("(union BALL (paint red (box)) (torus))", "(union (paint red (box)))"),
+        ("(paint blue (union (paint red (box)) BALL))", "(paint blue (union (paint red (box)) BALL))"),
+        ("(union :smooth 0.2 (paint red (box)) (paint red BALL) (torus))", "(union :smooth 0.2 (paint red (box)) (paint red BALL))"),
+        ("(scale 2 (mirror [0 1 0] (union (paint red (box)) BALL)))", "(scale 2 (mirror [0 1 0] (union (paint red (box)))))"),
+        ("(array 3 [0 9 0] (union (paint red (box)) BALL))", "(array 3 [0 9 0] (union (paint red (box))))"),
+        ("(offset 0.1 (union (paint red (box)) BALL))", "(offset 0.1 (union (paint red (box))))"),
+        ("(difference (union (paint red (box)) BALL) (cylinder))", "(difference (union (paint red (box))) (cylinder))"),
+    ] {
+        let [shape, left] = [shape, left].map(|s| s.replace("BALL", ball));
+        let (a, b) = (build(&shape).unwrap(), build(&left).unwrap());
+        assert_eq!(steps(&a), steps(&b), "{shape}");
+        assert_eq!(a.span, b.span, "{shape}");
+    }
+    // What gives a painted shape its form stays, painted or not.
+    for shape in [
+        "(difference (paint red (box)) BALL)",
+        "(intersection (paint red (box :size 9)) BALL)",
+        "(intersection BALL (paint red (box :size 9)))",
+        "(interpolate [[0 (paint red (box))] [1 BALL]] 0.5)",
+        "(align [0 1 0] BALL (paint red (box)))",
+    ] {
+        let shape = shape.replace("BALL", ball);
+        let bare = encode(&format!("{PAINTS}(defn myshape [] {shape})")).unwrap();
+        assert_eq!(build(&shape).unwrap().ops, bare.ops, "{shape}");
+    }
+    // Of a region without another paint around it, only what is in the region is there.
+    let region = "(paint red :region (box :corners [[0 -9 -9] [9 9 9]]) (box :size 2))";
+    let half = build(region).unwrap();
+    assert!((half.span[0][0], half.span[1][0]) == (0.0, 1.0), "{:?}", half.span);
+    let whole = build(&format!("(paint blue {region})")).unwrap();
+    assert_eq!((whole.span[0][0], whole.span[1][0]), (-1.0, 1.0));
+    for shape in [ball.to_owned(), format!("(difference {ball} (paint red (box)))")] {
+        let error = build(&shape).unwrap_err();
+        assert!(error.contains("nothing in f is painted"), "{error}");
+    }
+    // A slider moves what is left, also where something is left out.
+    let source = format!("{PAINTS}(defn f [[r :default 1]] (union (paint red (sphere :radius r)) {ball}))");
+    let mut p = encode_with(&source, "f", &[], Path::new("")).unwrap();
+    p.params[0].value = 2.0;
+    p.refresh().unwrap();
+    assert_eq!((count(&p, SPHERE), p.span[1][0]), (1, 2.0));
+}
+
+#[test]
+fn a_scatter_keeps_its_ground_if_that_is_painted() {
+    let build = |shape: &str| {
+        let source = format!("{PAINTS}(def copy (paint red (sphere :radius 0.01))) (defn f [] {shape})");
+        encode_with(&source, "f", &[], Path::new("")).unwrap()
+    };
+    let paints = |p: &Program| (count(p, BOX), count(p, SPHERE));
+    let scatter = |ground: &str| format!("(scatter :count 20 copy {ground})");
+    assert_eq!(paints(&build(&scatter("(paint blue (box))"))), (1, 20));
+    assert_eq!(paints(&build(&scatter("(box)"))), (0, 20));
+    // Where the copies stand does not depend on the paint.
+    let moves = |ground: &str| {
+        let made = steps(&build(&scatter(ground)));
+        made.into_iter().filter(|op| op[0] == TRANSLATE).collect::<Vec<_>>()
+    };
+    assert_eq!(moves("(paint blue (box))"), moves("(box)"));
+    // A paint around it is for a ground without one.
+    assert_eq!(paints(&build(&format!("(paint blue {})", scatter("(box)")))), (1, 20));
+}
+
+#[test]
+fn parts_without_paint_are_no_parts() {
+    let source = |crate_: &str| {
+        format!(
+            "(def red (material :color [1 0 0]))
+            (defn slab [] (paint red (box :corners [[-9 -1 -9] [9 0 9]])))
+            (defn guide [] (box :size 4))
+            (defn crate [] (translate [0 0.5 0] {crate_}))
+            (defn myshape [] (union (slab) (guide) (crate)))"
+        )
+    };
+    let found = contact(super::overlaps, &source("(paint red (box :size 1.2))"), "");
+    assert!(found.len() == 2 && found[1].starts_with("slab crate"), "{found:?}");
+    let boxes = super::boxes(&source("(paint red (box))"), "myshape", &[], Path::new(""), "").unwrap();
+    assert!(boxes.contains("crate") && !boxes.contains("guide"), "{boxes}");
+    let error = super::boxes(&source("(box)"), "myshape", &[], Path::new(""), "crate").unwrap_err();
+    assert!(error.contains("not painted"), "{error}");
 }

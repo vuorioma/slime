@@ -115,6 +115,21 @@ fn unrotate(p: Point, [x, y, z, w]: [f32; 4]) -> Point {
 fn corner(x: f32, y: f32) -> f32 {
     x.max(0.0).hypot(y.max(0.0)) + x.max(y).min(0.0)
 }
+/// A corner with its edge round, or below 0 cut off this far from it. What that
+/// leaves is never nearer than the sharp one. `safe` is for how fast the
+/// distance to the edge itself can grow.
+fn cut_corner(x: f32, y: f32, [width, safe]: [f32; 2]) -> f32 {
+    let sharp = corner(x, y);
+    if width == 0.0 {
+        return sharp;
+    }
+    let edge = if width < 0.0 {
+        x + y - width
+    } else {
+        corner(x + width, y + width) - width
+    };
+    sharp.max(edge * safe)
+}
 fn boxed(q: Point) -> f32 {
     length(q.map(|x| x.max(0.0))) + q[0].max(q[1]).max(q[2]).min(0.0)
 }
@@ -226,11 +241,21 @@ fn stroke(p: [f32; 2], corners: Corners) -> f32 {
     away.fold(f32::MAX, f32::min).sqrt()
 }
 
-/// Where the sample is across the path of a SWEEP, and how far beyond its
-/// ends.
-fn swept(p: Point, path: &[Instruction], closed: bool) -> ([f32; 2], f32) {
+/// How far a sample is beyond the planes at the ends of a path, if it is near
+/// enough to them along that: both distances, and below and above which place
+/// they count.
+fn beyond_ends([first, last, below, above]: [f32; 4], on: f32) -> f32 {
+    let first = if on < below { first } else { -1e10 };
+    first.max(if on > above { last } else { -1e10 })
+}
+const NO_ENDS: [f32; 4] = [-1e10, -1e10, 0.0, 1e30];
+
+/// Where the sample is across the path of a SWEEP, how far beyond its ends, and
+/// how far along it.
+fn swept(p: Point, path: &[Instruction], closed: bool) -> ([f32; 2], f32, f32) {
     let (mut closest, mut past) = (1e30f32, 1e30f32);
-    let mut out = ([0.0; 2], 0.0);
+    let mut out = ([0.0; 2], 0.0, 0.0);
+    let mut walked = 0.0f32;
     let last = path.len() / 2 - 1;
     for i in 0..=last {
         let [a, side, b] = [0, 1, 2].map(|k| data(&path[2 * i + k]));
@@ -258,8 +283,9 @@ fn swept(p: Point, path: &[Instruction], closed: bool) -> ([f32; 2], f32) {
                 way[2] * side[0] - way[0] * side[2],
                 way[0] * side[1] - way[1] * side[0],
             ];
-            out = ([dot(offset, side), dot(offset, up)], end);
+            out = ([dot(offset, side), dot(offset, up)], end, walked + t);
         }
+        walked += size;
     }
     out
 }
@@ -272,7 +298,7 @@ fn swept_taper(
     path: &[Instruction],
     end_wide: f32,
     extent: f32,
-) -> ([f32; 2], f32, [f32; 2]) {
+) -> ([f32; 2], f32, [f32; 2], f32, bool) {
     let last = path.len() / 2 - 1;
     let point = |i: usize| data(&path[2 * i]);
     let way = |i: usize| {
@@ -287,7 +313,8 @@ fn swept_taper(
     };
     let mut closest = 1e30f32;
     let (mut others, mut depth) = (1e30f32, 0.0f32);
-    let mut out = ([0.0; 2], 0.0, [1.0, 1.0]);
+    let mut walked = 0.0f32;
+    let mut out = ([0.0; 2], 0.0, [1.0, 1.0], 0.0, false);
     let mut before = way(0).0;
     let (mut here, mut size) = way(0);
     for i in 0..=last {
@@ -313,6 +340,7 @@ fn swept_taper(
         let on_wall = left[0].min(left[1]) >= 0.0;
         let inside = end <= 0.0 && outside <= 0.0;
         let mut tip = false;
+        let mut joint = false;
         if inside {
             end = -1e10;
             if i == 0 {
@@ -335,6 +363,7 @@ fn swept_taper(
                 let ends = if outside > 0.0 { left } else { within };
                 let k = (ends[0] >= ends[1]) as usize;
                 (wide, end, slope) = (width(i + k), out_of[k].abs(), 1.0);
+                joint = i + k > 0 && i + k <= last;
                 away = corner(end, line - extent * wide);
                 others = others.min(end.hypot(line - extent * wide));
             }
@@ -349,8 +378,9 @@ fn swept_taper(
                 here[0] * side[1] - here[1] * side[0],
             ];
             let across = [dot(offset, side), dot(offset, up)];
-            out = (if tip { [0.0; 2] } else { across }, end, [wide, slope]);
+            out = (if tip { [0.0; 2] } else { across }, end, [wide, slope], walked + dot(offset, here), joint);
         }
+        walked += size;
         before = here;
         (here, size) = (next, next_size);
     }
@@ -518,6 +548,7 @@ impl Measure {
         distances[0] = LIMIT;
         let (mut sp, mut sd, mut pc) = (0, 1, 0);
         let mut slope = 1.0;
+        let (mut rim, mut ends) = ([0.0, 1.0], NO_ENDS);
         let mut steep = [[LIMIT, 1.0]; LEVELS];
         while pc < self.ops.len() {
             let op = &self.ops[pc];
@@ -567,12 +598,19 @@ impl Measure {
                 SCALE => p = p.map(|x| x / a[0]),
                 BOX => push(boxed([0, 1, 2].map(|i| q[i].abs() - a[i]))),
                 SPHERE => push(length([q[0], q[1] - q[1].clamp(-a[1], a[1]), q[2]]) - a[0]),
-                CYLINDER => push(corner(q[0].hypot(q[2]) - a[0], q[1].abs() - a[1])),
+                CYLINDER => {
+                    let [x, y] = [q[0].hypot(q[2]) - a[0], q[1].abs() - a[1]];
+                    push(corner(x + a[2], y + a[2]) - a[2])
+                }
                 CONE => push(cone(q, a)),
                 WIRE => push(wire::distance(q, own)),
                 TORUS => push((q[0].hypot(q[2]) - a[0]).hypot(q[1]) - a[1]),
                 CIRCLE => push(q[0].hypot(q[1]) - a[0]),
-                RECTANGLE => push(corner(q[0].abs() - a[0], q[1].abs() - a[1])),
+                RECTANGLE => push(cut_corner(
+                    q[0].abs() - a[0],
+                    q[1].abs() - a[1],
+                    [a[2], if a[2] < 0.0 { std::f32::consts::FRAC_1_SQRT_2 } else { 1.0 }],
+                )),
                 POLYGON => push(polygon([q[0], q[1]], corners)),
                 STROKE => push(stroke([q[0], q[1]], corners) - a[1]),
                 SLAB => {
@@ -583,13 +621,17 @@ impl Measure {
                     }
                 }
                 SWEEP => {
-                    let ([x, y], beyond) = swept(p, own, op[2] == 1);
-                    push(beyond);
+                    let ([x, y], beyond, on) = swept(p, own, op[2] == 1);
+                    push(beyond.max(beyond_ends(ends, on)));
                     p = [x, y, 0.0];
                 }
                 TAPERED => {
-                    let ([x, y], beyond, [wide, nearer]) = swept_taper(p, own, a[1], a[2]);
-                    push(beyond);
+                    let ([x, y], beyond, [wide, nearer], on, joint) =
+                        swept_taper(p, own, a[1], a[2]);
+                    if joint {
+                        rim[0] = 0.0;
+                    }
+                    push(beyond.max(beyond_ends(ends, on).min(0.0)));
                     slope = nearer;
                     p = [x / wide, y / wide, wide];
                 }
@@ -602,14 +644,19 @@ impl Measure {
                     } else if a[2] < 0.0 {
                         distances[sd] *= p[2] * a[0].max(a[1] * slope);
                     }
-                    distances[sd - 1] = corner(beyond, distances[sd]);
+                    distances[sd - 1] = cut_corner(beyond, distances[sd], rim);
+                    rim = [0.0, 1.0];
+                    ends = NO_ENDS;
                 }
                 REVOLVE => p = [p[0].hypot(p[2]), p[1], 0.0],
                 SMOOTH => {
                     sd -= 1;
                     let (x, y) = (a[1] * distances[sd - 1], a[2] * distances[sd]);
-                    let h = (a[0] - (x - y).abs()).max(0.0);
-                    distances[sd - 1] = a[1] * (x.min(y) - 0.25 * h * (h / a[0]));
+                    let width = a[0].abs();
+                    let h = (width - (x - y).abs()).max(0.0);
+                    let round = 0.25 * h * (h / width);
+                    let out = if a[0] < 0.0 { 0.5 * h } else { round };
+                    distances[sd - 1] = a[1] * (x.min(y) - out);
                 }
                 MORPH => {
                     sd -= 1;
@@ -618,6 +665,27 @@ impl Measure {
                 OFFSET => {
                     let d = distances[sd - 1];
                     distances[sd - 1] = if op[2] == 1 { d.abs() } else { d } - a[0];
+                }
+                CHAMFER_BOX => {
+                    let [x, y, z] = p.map(f32::abs);
+                    let out = (x + y - a[0]).max(y + z - a[1]).max(z + x - a[2]);
+                    distances[sd - 1] = distances[sd - 1].max(out * std::f32::consts::FRAC_1_SQRT_2);
+                }
+                CHAMFER_CONE => {
+                    let r = p[0].hypot(p[2]);
+                    let out = (r + a[0] * p[1] - a[1]).max(a[0] * r - p[1] - a[2]);
+                    distances[sd - 1] = distances[sd - 1].max(out / 1f32.hypot(a[0]));
+                }
+                TRIM => {
+                    rim = [a[0], a[1]];
+                    if let [first, last, places] = own {
+                        let plane = |plane: &Instruction| {
+                            let [x, y, z, w] = plane.map(f32::from_bits);
+                            dot(p, [x, y, z]) + w
+                        };
+                        let [below, above, ..] = places.map(f32::from_bits);
+                        ends = [plane(first), plane(last), below, above];
+                    }
                 }
                 SCALE_DISTANCE => distances[sd - 1] *= a[0],
                 SEED => {

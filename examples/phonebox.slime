@@ -1,4 +1,4 @@
-; A telephone box. ring turns one glazed side into four; a painted cut lights the sign.
+; Turn one side into four with ring. Cut a recess for each illuminated sign.
 (def red (material :color [0.72 0.05 0.04] :roughness 0.3))
 (def dark (material :color [0.04 0.04 0.045] :roughness 0.3))
 (def steel (material :color [0.75 0.76 0.78] :roughness 0.25 :metallic 1))
@@ -27,10 +27,13 @@
 (defn telephone []
   (translate [0 0.1 0.38]
     (union
+      ; A plate spanning the two uprights supports the telephone.
+      (paint steel (translate [0 0 0.11] (box :size [0.52 0.4 0.14])))
       (paint dark
         (union
           (offset 0.02 (box :size [0.36 0.5 0.12]))
-          (sweep (bezier [-0.13 -0.16 -0.1] [-0.3 -0.7 -0.2] [0.1 -0.7 -0.2] [0.05 -0.24 -0.08]) (circle :radius 0.012))
+          (wire :radius 0.012
+            (bezier [-0.13 -0.16 -0.1] [-0.3 -0.7 -0.2] [0.1 -0.7 -0.2] [0.05 -0.24 -0.08]))
           (translate [-0.13 0 -0.13]
             (union (capsule :radius 0.028 :from [0 -0.14 0] :to [0 0.14 0]) (mirror [0 1 0] (cylinder :radius 0.045 :from [0 0.15 0.02] :to [0 0.15 -0.05]))))))
       (paint steel

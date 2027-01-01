@@ -617,7 +617,7 @@ mod tests {
     #[test]
     fn a_field_makes_a_program_and_a_number_does_not() {
         assert_eq!(fields("(material :color [1 0 0])").unwrap_err(), "it is plain");
-        let height = "(material :color [(nth position 1) 0 0.5])";
+        let height = "(material :color [(pick position 1) 0 0.5])";
         assert_eq!(count(height, Step::Place), 1);
         assert_eq!(count(height, Step::Tint), 1);
         assert!(count("(material :roughness (* 2 (cavity 0.1)))", Step::Rough) == 1);
@@ -667,7 +667,7 @@ mod tests {
     #[test]
     fn a_mix_has_a_layer_for_each_material() {
         let mix = "(interpolate [[0 (material :color [1 0 0])] [1 (material :emission [2 0 0])]
-            [2 (interpolate [[0 (material)] [1 (material :transmission 1 :ior 1.3)]] (edge 0.1))]] (nth normal 1))";
+            [2 (interpolate [[0 (material)] [1 (material :transmission 1 :ior 1.3)]] (edge 0.1))]] (pick normal 1))";
         assert_eq!(count(mix, Step::Lay), 4);
         assert_eq!(count(mix, Step::Ramp), 3);
         let source = format!("(defn f [] (paint {mix} (sphere)))");
@@ -685,7 +685,7 @@ mod tests {
 
     #[test]
     fn a_bump_runs_its_height_again_but_not_its_distances() {
-        let pits = "(nth (image \"no.png\" :mapping \"triplanar\") 0)";
+        let pits = "(pick (image \"no.png\" :mapping \"triplanar\") 0)";
         let bumped = format!("(material :bump (* 0.01 (+ (edge 0.1) {pits})))");
         let steps = fields(&bumped).unwrap().steps;
         let at = |step| {
@@ -699,7 +699,7 @@ mod tests {
         let mix = "(interpolate [[0 (material :bump 0.01)] [1 (material)]] (edge 0.1))";
         assert_eq!(count(mix, Step::Relief), 1);
         assert_eq!(count("(material :roughness (edge 1) :bump 1)", Step::Relief), 0);
-        for wrong in ["(nth uv 0)", "(nth (image \"no.png\") 0)"] {
+        for wrong in ["(pick uv 0)", "(pick (image \"no.png\") 0)"] {
             let err = fields(&format!("(material :bump {wrong})")).unwrap_err();
             assert!(err.contains(":bump"), "{err}");
         }
@@ -717,9 +717,9 @@ mod tests {
             ("(interpolate [[0 (material)] [1 2]] (edge 1))".to_owned(), "same way"),
             ("(material :roughness depth)".to_owned(), "depth is for a volume"),
             ("(volume :density (edge 1))".to_owned(), "use depth"),
-            ("(volume :density (nth normal 1))".to_owned(), "no normal"),
-            ("(volume :density (nth uv 1))".to_owned(), "no uv"),
-            ("(volume :density (nth (image \"no.png\") 0))".to_owned(), "needs an :at"),
+            ("(volume :density (pick normal 1))".to_owned(), "no normal"),
+            ("(volume :density (pick uv 1))".to_owned(), "no uv"),
+            ("(volume :density (pick (image \"no.png\") 0))".to_owned(), "needs an :at"),
             ("(volume :density -1)".to_owned(), "0 or more"),
             ("(interpolate [[0 (material)] [1 (volume)]] (noise 1))".to_owned(), "mixes only"),
             ("(material :roughness (noise 0))".to_owned(), "positive"),

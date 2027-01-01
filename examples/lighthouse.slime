@@ -20,18 +20,18 @@
     (for [y [0.08 0.16]] (translate [0 y 0] (torus :radius r :tube 0.01)))))
 
 (defn boulder [i]
-  (let [turn (* 2.4 i) far (+ 0.45 (* 0.5 (randf [i 1]))) size (+ 0.16 (* 0.2 (randf [i 2])))]
+  (let [turn (* 2.4 i) far (randf 0.45 0.95 [i 1]) size (randf 0.16 0.36 [i 2])]
     (translate [(* far (cos turn)) (- 0.05 (* 0.15 far)) (* far (sin turn))]
-      (rotate [(* 3 (randf [i 3])) (* 3 (randf [i 4])) 0]
+      (rotate [(randf 0 3 [i 3]) (randf 0 3 [i 4]) 0]
         (offset 0.05 (intersection (box :size (* 1.5 size)) (rotate [0.7 0.7 0] (box :size (* 1.5 size)))))))))
 
-(defn lighthouse [[bands :default 7] [tall :default 2]]
+(defn lighthouse [[bands :default 7 :range [3 12]] [tall :default 2 :range [1.4 3]]]
   (translate [0 -1.5 0]
     (union
       (paint sea (translate [0 -0.2 0] (cylinder :radius 1.7 :height 0.2)))
       (paint rock (for [i (range 16)] (boulder i)))
       (difference
-        (for [i (range bands)] (band i bands tall))
+        (for [i (range (floor bands))] (band i (floor bands) tall))
         ; a door, and windows that climb around the tower
         (paint dark (translate [0 0.24 -0.5] (extrude 0.4 (fill (join (polyline [[-0.09 -0.2] [-0.09 0.06]]) (arc [-0.09 0.06] [0.09 0.06] :radius 0.09) (polyline [[0.09 0.06] [0.09 -0.2]]))))))
         (paint dark

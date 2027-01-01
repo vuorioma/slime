@@ -257,7 +257,7 @@ pub fn of(dim: u8, radius: f32, kind: &Kind, tight: bool) -> Aabb {
         Kind::Modifier(op, s) => match op[0] {
             OFFSET => bound(s).grow(n(op, 1).max(0.0)),
             SHELL => bound(s).grow(n(op, 1) / 2.0),
-            PAINT => bound(s),
+            PAINT | CHAMFER_BOX | CHAMFER_CONE | TRIM => bound(s),
             DISPLACE if tight => bound(s).grow(n(op, 2)),
             // How far the shape is says little about the distance, so no box
             // is sure to be nearer.
@@ -348,7 +348,7 @@ pub fn of(dim: u8, radius: f32, kind: &Kind, tight: bool) -> Aabb {
             let whole = match op[0] {
                 // What is in a morph is in one of its shapes.
                 UNION | MORPH => all(&mut boxes),
-                SMOOTH => all(&mut boxes).map(|b| b.grow(n(op, 1) * bulge(ss.len()))),
+                SMOOTH => all(&mut boxes).map(|b| b.grow(n(op, 1) * bulge(ss.len(), bevels(op)))),
                 DIFFERENCE => boxes.next(),
                 _ => overlap(boxes, dim, tight),
             };
@@ -358,10 +358,14 @@ pub fn of(dim: u8, radius: f32, kind: &Kind, tight: bool) -> Aabb {
 }
 
 /// How far a smooth union of this many shapes can bulge past them all, as a
-/// part of its width. Two add a quarter. Each one more adds to the bulge of
-/// those before it, most where all of them are equally far away.
-fn bulge(shapes: usize) -> f32 {
-    (1..shapes).fold(0.0, |b: f32, _| b + 0.25 * (1.0 - b) * (1.0 - b))
+/// part of its width. Two add a quarter, or a half with a bevel. Each one more
+/// adds to the bulge of those before it, most where all of them are equally
+/// far away.
+pub fn bulge(shapes: usize, bevel: bool) -> f32 {
+    (1..shapes).fold(0.0, |b: f32, _| {
+        let left = 1.0 - b;
+        b + if bevel { 0.5 * left } else { 0.25 * left * left }
+    })
 }
 
 /// The box of an intersection from those of its shapes: what they share, or
@@ -508,7 +512,10 @@ pub fn placed(s: &Shape, at: &Placement, tight: bool, budget: &mut usize) -> Aab
                 .take(if op[0] == DIFFERENCE { 1 } else { shapes.len() })
                 .map(|s| down(s, at))
                 .collect();
-            let blend = if op[0] == SMOOTH { n(op, 1) * bulge(shapes.len()) } else { 0.0 };
+            let blend = match op[0] {
+                SMOOTH => n(op, 1) * bulge(shapes.len(), bevels(op)),
+                _ => 0.0,
+            };
             let more = AXES.map(|i| blend * size(row(i)));
             let all = if op[0] == INTERSECTION {
                 overlap(parts.into_iter(), s.dim, tight)

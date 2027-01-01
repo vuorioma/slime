@@ -1,0 +1,37 @@
+; A glazed mug. Coordinates on the top of the coffee move with the cup.
+(def glaze (material :color [0.58 0.055 0.025] :roughness 0.16))
+(def cream (material :color [0.96 0.87 0.72] :roughness 0.18))
+
+; The surface is one disc. Noise breaks up a ring of foam around its rim.
+(defn coffee [froth]
+  (let [[u v] uv
+        radius (length uv)
+        swirl (noise 0.19 :detail 3 :at [u v 0])
+        foam (interpolate [[0 0] [0.06 1]]
+               (+ (- radius 0.64) (* froth 0.22 swirl)) :ease "smooth")]
+    (material :color (interpolate [[0 [0.045 0.017 0.006]] [1 [0.57 0.29 0.12]]] foam)
+              :roughness (+ 0.06 (* 0.5 foam)))))
+
+; A thicker foot and a rolled lip, all in one turned profile.
+(defn cup []
+  (revolve
+    (fill
+      (join
+        (polyline [[-0.01 0.04] [0.44 0.04] [0.48 0] [0.54 0]])
+        (bezier [0.54 0] [0.7 0] [0.69 0.4] [0.72 1.48])
+        (arc [0.72 1.48] [0.64 1.48] :through [0.68 1.52])
+        (bezier [0.64 1.48] [0.61 0.28] [0.63 0.14] [0.38 0.14])
+        (polyline [[0.38 0.14] [-0.01 0.14]])))))
+
+(defn handle []
+  (wire :radius [[0 0.14] [0.25 0.09] [0.75 0.09] [1 0.13]]
+    (path [[0.66 1.26 0] [1.04 1.3 0] [1.22 1.09 0]
+           [1.16 0.76 0] [0.92 0.48 0] [0.63 0.36 0]])))
+
+(defn mug [[level :default 1.27 :range [0.65 1.4]] [froth :default 0.75 :range [0 1]]]
+  (union
+    (paint glaze
+      (paint cream :region (cylinder :radius 0.66 :from [0 0.4 0] :to [0 1.6 0])
+        (union :smooth 0.045 (cup) (handle))))
+    (paint (coffee froth)
+      (cylinder :radius 0.645 :from [0 0.45 0] :to [0 level 0]))))

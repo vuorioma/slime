@@ -1,4 +1,4 @@
-Textures of the examples, resized to 1024x1024. All are CC0 except hills.png, peak.png and corrosion.png.
+The Poly Haven and 3DTextures images are CC0. The remaining images are described below.
 
 oak.png       Poly Haven, Oak Wood Planks
 pine.png      Poly Haven, Coated Pine
@@ -11,6 +11,8 @@ rock.png      3DTextures, Rock 043            https://3dtextures.me/2022/02/23/r
 needles.png   A spray of spruce needles, drawn by a script. Its alpha cuts out the cards of spruce.slime.
 grass.png     Poly Haven, Grass Medium 02     https://polyhaven.com/a/grass_medium_02   Single blades arranged into a tuft and tinted by a script. A card of grass.slime.
 stalk.png     Poly Haven, Grass Bermuda 01    https://polyhaven.com/a/grass_bermuda_01  One stalk, cut out and brightened. A card of grass.slime.
-hills.png     Fractal clouds made with the grunge tool, 512x512 and 16 bits. The height map of landscape.slime.
+hills.png     Fractal clouds made with the grunge tool, 512x512 and 16 bits. The height map of alpine_lake.slime.
 peak.png      Two smooth peaks with ridges, drawn by a script, 512x512 and 16 bits. The height map of mountain.slime.
-corrosion.png Pits and eaten patches, from the grunge tool. Red is how deep, green the same spread out and blurred by a script, and blue a plain noise. For metal.slime.
+corrosion.png Pits and eaten patches, from the grunge tool. Red is how deep, green the same spread out and blurred by a script, and blue a plain noise. For shader_ball.slime.
+flagstones.png, flagstones_orm.png  Procedural flagstones made with grunge samples. Red holds occlusion, green roughness and blue metalness for the hearth in fireplace.slime.
+oat_milk.png  A repeating 512x512 label. The lettering wraps over the edges of the tile for shop_shelves.slime.

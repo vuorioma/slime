@@ -1,5 +1,4 @@
-; A hot-air balloon. The envelope is one Bezier outline spun around y, and thin
-; wedges cut it into gores: the outer paint colours what the inner leaves.
+; Spin one Bezier outline, then paint alternating stripes through it with radial wedges.
 (def red (material :color [0.75 0.08 0.06] :roughness 0.6))
 (def yellow (material :color [0.95 0.75 0.1] :roughness 0.6))
 (def wicker (material :color [0.62 0.45 0.25] :roughness 0.85))
@@ -18,13 +17,17 @@
     (extrude 4 :axis [0 1 0]
       (polygon [[0 0] [3 (* -3 half)] [3 (* 3 half)]]))))
 
-(defn balloon [[gores :default 8]]
+(defn balloon [[gores :default 8 :range [4 16]]]
   (union
-    (paint yellow (intersection (envelope) (translate [0 1 0] (ring gores (wedge gores)))))
-    (paint red (offset -0.004 (envelope)))
+    (paint red
+      (paint yellow :region (translate [0 1 0] (ring gores (wedge (floor gores))))
+        (envelope)))
     (paint steel
       (union
-        (ring 4 (cylinder :radius 0.008 :from [0.27 -0.75 0] :to [0.17 -1.5 0]))
+        (ring 4
+          (union
+            (cylinder :radius 0.008 :from [0.27 -0.75 0] :to [0.17 -1.5 0])
+            (cylinder :radius 0.009 :from [0 -1.12 0] :to [0.22 -1.12 0])))
         (translate [0 -1.12 0] (cylinder :radius 0.09 :height 0.08))))
     (paint flame (cone :radius 0.06 :top 0.005 :from [0 -1.08 0] :to [0 -0.8 0]))
     (paint wicker

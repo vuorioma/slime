@@ -20,7 +20,7 @@
     (paint (if (= (mod i 2) 0) red white)
       (translate [0 (* 1.3 tube i) 0] (torus :radius (- r (* 0.016 i i)) :tube tube)))))
 
-(defn snowman [[tilt :default 0.08]]
+(defn snowman [[tilt :default 0.08 :range [-0.25 0.25]]]
   (translate [0 -0.75 0]
     (union
       (paint snow

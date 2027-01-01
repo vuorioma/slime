@@ -1,0 +1,39 @@
+; Each leaf starts as a flat outline. Cut it from a curved sheet to give it a droop.
+(def clay (material :color [0.66 0.23 0.1] :roughness 0.75))
+(def soil (material :color [0.095 0.055 0.027] :roughness 1))
+(def green (material :color [0.055 0.28 0.09] :roughness 0.38))
+(def young (material :color [0.35 0.57 0.085] :roughness 0.4))
+
+(defn pot []
+  (revolve
+    (polygon [[-0.01 0] [0.36 0] [0.5 0.63] [0.55 0.63] [0.55 0.77]
+              [0.46 0.77] [0.46 0.7] [0.33 0.08] [-0.01 0.08]])))
+
+; A leaf grows along x. The two sides of the outline share one curve.
+(defn leaf []
+  (let [half (fill (bezier [0 0] [0.16 0.31] [0.62 0.27] [1 0]))
+        outline (mirror [0 1] half)
+        ; Put the start of the leaf on the stem, at the origin.
+        r 0.95
+        y (- (sqrt (- (* r r) (* 0.3 0.3))))
+        sheet (shell 0.012 (cylinder :radius r :from [0.3 y -0.4] :to [0.3 y 0.4]))]
+    (intersection sheet (extrude 1 :axis [0 1 0] outline))))
+
+; Tilt the young leaves up. Each successive leaf turns through the golden angle.
+(defn stem [n height]
+  (union
+    (paint green (cone :radius 0.036 :top 0.012 :from [0 0 0] :to [0 height 0]))
+    (for [i (range n)]
+      (let [u (/ i (- n 1))
+            size (* (- 1 (* 0.43 u)) (randf 0.9 1.1 i))
+            at [0 (* height (+ 0.13 (* 0.87 u))) 0]]
+        (translate at
+          (rotate [0 (* i 2.4) 0]
+            (rotate [0 0 (+ 0.04 (* 0.94 u u))]
+              (paint (if (> u 0.8) young green) (scale size (leaf))))))))))
+
+(defn potted-plant [[leaves :default 13 :range [6 18]] [height :default 1.5 :range [1.1 2.1]]]
+  (union
+    (paint clay (pot))
+    (paint soil (cylinder :radius 0.459 :from [0 0.61 0] :to [0 0.71 0]))
+    (translate [0 0.69 0] (stem (floor leaves) height))))

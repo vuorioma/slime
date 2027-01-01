@@ -27,8 +27,9 @@
 (defn roof-side [ridge eave lift thick]
   (box :size [2.7 thick] :from (+ ridge [0 lift 0]) :to (+ eave [0 lift 0])))
 
-(defn cabin [[rows :default 6] [snowfall :default 0.09]]
-  (let [top (* 2.02 r rows)
+(defn cabin [[rows :default 6 :range [6 10]] [snowfall :default 0.09 :range [0 0.16]]]
+  (let [rows (floor rows)
+        top (* 2.02 r rows)
         ridge [0 (+ top 0.75) 0]
         eave [0 (- top 0.12) -1.05]]
     (translate [0 -0.8 0]

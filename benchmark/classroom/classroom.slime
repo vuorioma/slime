@@ -259,11 +259,11 @@
   (scale h
     (for [i (range n)]
       (translate [(- (* pitch (- i (/ n 2))) -0.06) -0.5]
-        (for [line (nth k-font (nth letters i))] (stroke :width pen (polyline line)))))))
+        (for [line (pick k-font (pick letters i))] (stroke :width pen (polyline line)))))))
 ; Lines of handwriting too small to read: PROFILE of n rows w wide, step apart, from the top down.
 (defn k-scribble [w n step [seed :default 1]]
   (for [i (range n)]
-    (let [len (* w (- 1 (* 0.45 (randf [seed i]))))]
+    (let [len (* w (- 1 (* 0.45 (randf 0 1 [seed i]))))]
       (translate [(/ (- len w) 2) (* step (- (/ (- n 1) 2) i))]
         (rectangle :size [len (* 0.22 step)])))))
 
@@ -664,8 +664,8 @@
 ; Straight veneer grain: long thin streaks that waver, with short pores between.
 (defn room-grain [cx cy w h mg seed]
   (room-on cx cy (k-layer 0 mg (for [i (range 9)]
-    (let [x (* w (- (/ (+ i (randf [seed i])) 9) 0.5)) len (* h (+ 0.25 (* 0.6 (randf [seed i 1]))))
-          y (* (- h len) (- (randf [seed i 2]) 0.5)) d (* 0.006 (- (randf [seed i 3]) 0.5))]
+    (let [x (* w (- (/ (+ i (randf 0 1 [seed i])) 9) 0.5)) len (* h (+ 0.25 (* 0.6 (randf 0 1 [seed i 1]))))
+          y (* (- h len) (- (randf 0 1 [seed i 2]) 0.5)) d (* 0.006 (- (randf 0 1 [seed i 3]) 0.5))]
       (stroke :width 0.003 (polyline [[x (- y (* 0.5 len))] [(+ x d) y] [x (+ y (* 0.5 len))]])))))))
 ; fittings
 ; Door hinge of dark iron: barrel in three knuckles with a ball at both ends. The leaves lie in the gap.
@@ -887,7 +887,7 @@
     (room-binder-cards w seed)))
 ; Blue strip with the letter, a dash and the word Kartei.
 (defn room-binder-label [c seed]
-  (translate [(* 0.006 (- (randf seed) 0.5)) 0.205 0] (rotate [0 0 (* 0.02 (- (randf [seed 2]) 0.5))] (union
+  (translate [(* 0.006 (- (randf 0 1 seed) 0.5)) 0.205 0] (rotate [0 0 (* 0.02 (- (randf 0 1 [seed 2]) 0.5))] (union
     (k-layer 0 room-m-label (rectangle :size [0.05 0.18]))
     (k-layer 1 m-black (translate [0 0.043] (k-text 1 [c] 0.036 :pen 0.15)))
     (k-layer 1 m-black (translate [0 0.002] (rectangle :size [0.007 0.003])))
@@ -896,11 +896,11 @@
 ; The cards behind: a run of stiff sheets of uneven height with coloured dividers between.
 (defn room-binder-cards [w seed]
   (for [i (range 6)]
-    (paint (nth [m-charcoal m-cream m-aqua m-paper m-yellow-pale m-pink-pale] i)
-      (translate [0 (+ 0.1 (* 0.012 (randf [seed i]))) (+ 0.022 (* i 0.034))]
-        (rotate [(* 0.12 (randf [seed i 5])) 0 0]
-          (box :size [(- w 0.016) (+ 0.17 (* 0.03 (randf [seed i 3])))
-            (+ 0.008 (* 0.012 (randf [seed i 4])))]))))))
+    (paint (pick [m-charcoal m-cream m-aqua m-paper m-yellow-pale m-pink-pale] i)
+      (translate [0 (+ 0.1 (* 0.012 (randf 0 1 [seed i]))) (+ 0.022 (* i 0.034))]
+        (rotate [(* 0.12 (randf 0 1 [seed i 5])) 0 0]
+          (box :size [(- w 0.016) (+ 0.17 (* 0.03 (randf 0 1 [seed i 3])))
+            (+ 0.008 (* 0.012 (randf 0 1 [seed i 4])))]))))))
 (defn room-binders []
   (union
     (for [[x w c z] [[-1.907 0.08 u-a 9.53] [-1.817 0.098 u-b 9.505] [-1.72 0.092 u-c 9.512]
@@ -916,8 +916,8 @@
   (translate [-1.856 1.379 9.49] (union
     (k-layer 0 room-m-sun (union (circle :radius 0.036)
       (for [i (range 14)] (rotate (* i (/ tau 14))
-        (polygon [[-0.0085 0.033] [0.0085 0.033] [(* 0.004 (- (randf i) 0.5))
-          (+ 0.054 (* 0.01 (randf [i 1])))]])))))
+        (polygon [[-0.0085 0.033] [0.0085 0.033] [(* 0.004 (- (randf 0 1 i) 0.5))
+          (+ 0.054 (* 0.01 (randf 0 1 [i 1])))]])))))
     ; ink outline of the face
     (k-layer 1 m-yellow-deep (difference (circle :radius 0.037) (circle :radius 0.034)))
     (k-layer 1 m-brown-dark (union
@@ -985,9 +985,9 @@
     (paint m-slate (translate [0 0.0095 0] (box :size [0.078 0.003 0.063])))
     ; catch of the lid, and the label at the front
     (paint m-ash (translate [0.03 0.004 -0.031] (box :size [0.01 0.009 0.003])))
-    (translate [(* 0.012 (- (randf [seed 7]) 0.6)) -0.001 -0.03] (union
-      (k-layer 0 m-white (rectangle :size [(+ 0.026 (* 0.014 (randf seed))) 0.013]))
-      (k-layer 1 m-ash (rectangle :size [(+ 0.012 (* 0.012 (randf seed))) 0.003]))))
+    (translate [(* 0.012 (- (randf 0 1 [seed 7]) 0.6)) -0.001 -0.03] (union
+      (k-layer 0 m-white (rectangle :size [(+ 0.026 (* 0.014 (randf 0 1 seed))) 0.013]))
+      (k-layer 1 m-ash (rectangle :size [(+ 0.012 (* 0.012 (randf 0 1 seed))) 0.003]))))
     ; word cards inside
     (paint m-paper (translate [0 -0.004 0] (box :size [0.066 0.01 0.045])))))
 ; Seven piles of three. Each row gives x and turn of the lowest, middle and top box of a pile.
@@ -1001,9 +1001,9 @@
   [[-1.108 0.04] [-1.109 0.0] [-1.107 0.05]]])
 (defn room-trays []
   (for [i (range 7)] (for [j (range 3)]
-    (let [p (nth (nth room-piles i) j)]
-      (translate [(nth p 0) (+ 1.104 (* j 0.0235)) 9.5]
-        (rotate [0 (nth p 1) 0] (room-tray (+ 100 (* 3 i) j))))))))
+    (let [p (pick (pick room-piles i) j)]
+      (translate [(pick p 0) (+ 1.104 (* j 0.0235)) 9.5]
+        (rotate [0 (pick p 1) 0] (room-tray (+ 100 (* 3 i) j))))))))
 
 ; drawers
 ; Turned brass knob on a rose, facing -z.
@@ -1024,9 +1024,9 @@
       (paint m-oak-light (k-block -1.94 -1.042 (- y1 0.007) (- y1 0.004) 9.479 9.49))
       ; side grain of a front cut the long way
       (translate [-1.491 y 9.472] (k-layer 0 room-m-grain (for [i (range 5)]
-        (let [v (* (- h 0.04) (- (/ (+ i (randf [seed i])) 5) 0.5)) u (* 0.5 (- (randf [seed i 1]) 0.5))
-              l (+ 0.1 (* 0.2 (randf [seed i 2])))]
-          (stroke :width 0.0025 (polyline [[(- u l) v] [u (+ v (* 0.006 (randf [seed i 3])))] [(+ u l) v]]))))))
+        (let [v (* (- h 0.04) (- (/ (+ i (randf 0 1 [seed i])) 5) 0.5)) u (* 0.5 (- (randf 0 1 [seed i 1]) 0.5))
+              l (+ 0.1 (* 0.2 (randf 0 1 [seed i 2])))]
+          (stroke :width 0.0025 (polyline [[(- u l) v] [u (+ v (* 0.006 (randf 0 1 [seed i 3])))] [(+ u l) v]]))))))
       (paint m-beech-dark (union
         (for [x [-1.925 -1.057]] (translate [x y 9.625] (box :size [0.012 (- h 0.04) 0.25])))
         (translate [-1.491 y 9.745] (box :size [0.87 (- h 0.05) 0.012]))
@@ -1061,9 +1061,9 @@
 ; First drawer: coloured paper and card in piles, squared and torn.
 (defn room-paper-pile [x z n w d ms seed]
   (translate [x 0 z] (for [i (range n)]
-    (paint (nth ms (mod i 6)) (translate [(* 0.012 (- (randf [seed i]) 0.5)) (+ 0.003 (* i 0.0062))
-      (* 0.01 (- (randf [seed i 1]) 0.5))]
-      (rotate [0 (* 0.08 (- (randf [seed i 2]) 0.5)) 0] (box :size [w 0.0055 d])))))))
+    (paint (pick ms (mod i 6)) (translate [(* 0.012 (- (randf 0 1 [seed i]) 0.5)) (+ 0.003 (* i 0.0062))
+      (* 0.01 (- (randf 0 1 [seed i 1]) 0.5))]
+      (rotate [0 (* 0.08 (- (randf 0 1 [seed i 2]) 0.5)) 0] (box :size [w 0.0055 d])))))))
 (defn room-drawer-paper []
   (translate [0 0.815 9.62] (union
     (room-paper-pile -1.76 0 9 0.297 0.21 [m-red m-orange m-yellow m-green m-blue m-purple] 31)
@@ -1123,7 +1123,7 @@
     (paint m-black (difference (box :size [0.22 0.02 0.1])
       (translate [0 0.006 0] (box :size [0.212 0.02 0.092]))))
     (for [i (range 12)]
-      (paint (nth [m-yellow m-orange m-red m-magenta m-purple m-blue m-sky m-teal m-green m-green-leaf m-tan m-brown-dark] i)
+      (paint (pick [m-yellow m-orange m-red m-magenta m-purple m-blue m-sky m-teal m-green m-green-leaf m-tan m-brown-dark] i)
         (translate [(- (* 0.03 (mod i 6)) 0.088) 0 (- (* 0.034 (floor (/ i 6))) 0.026)]
           (cylinder :radius 0.0125 :height 0.012))))
     (paint m-white (translate [0.093 0.002 -0.01] (capsule :radius 0.007 :from [0 0 -0.02] :to [0 0 0.02])))
@@ -1205,9 +1205,9 @@
       (translate [0.52 0.5 9.765] (box :size [0.94 0.98 0.008]))))
     (paint m-beech-dark (translate [0.52 0.025 9.45] (box :size [0.9 0.05 0.01])))
     ; reading books, spines out
-    (for [i (range 11)] (let [h (+ 0.19 (* 0.06 (randf [51 i])))]
+    (for [i (range 11)] (let [h (+ 0.19 (* 0.06 (randf 0 1 [51 i])))]
       (translate [(+ 0.095 (* i 0.036)) (+ 0.7 (/ h 2)) 9.56] (union
-        (paint (nth [m-red m-blue m-yellow m-teal m-white m-green m-orange m-purple m-sky m-cream m-magenta] i)
+        (paint (pick [m-red m-blue m-yellow m-teal m-white m-green m-orange m-purple m-sky m-cream m-magenta] i)
           (box :size [0.029 h 0.17]))
         (paint m-paper (translate [0 (* 0.2 h) -0.085] (box :size [0.02 0.03 0.003])))))))
     ; three games lying on each other: lid, box and a stripe on the lid's edge
@@ -1221,10 +1221,10 @@
       (paint m-aqua (difference (box :size [0.32 0.12 0.24])
         (translate [0 0.01 0] (box :size [0.31 0.12 0.23]))))
       (for [i (range 24)]
-        (paint (nth [m-red m-yellow m-blue m-green] (mod i 4))
-          (translate [(* 0.27 (- (randf [61 i]) 0.5)) (+ 0.02 (* 0.04 (randf [62 i])))
-            (* 0.19 (- (randf [63 i]) 0.5))]
-            (rotate [0 (* 3 (randf [64 i])) (* 0.5 (randf [65 i]))] (box :size [0.032 0.02 0.016])))))))
+        (paint (pick [m-red m-yellow m-blue m-green] (mod i 4))
+          (translate [(* 0.27 (- (randf 0 1 [61 i]) 0.5)) (+ 0.02 (* 0.04 (randf 0 1 [62 i])))
+            (* 0.19 (- (randf 0 1 [63 i]) 0.5))]
+            (rotate [0 (* 3 (randf 0 1 [64 i])) (* 0.5 (randf 0 1 [65 i]))] (box :size [0.032 0.02 0.016])))))))
     ; rolled wall maps on top, tied with tape
     (for [[z r m] [[9.52 0.03 m-cream] [9.585 0.032 m-paper] [9.65 0.028 m-ivory]]]
       (union
@@ -1381,16 +1381,16 @@
     (board-chalk 2.84 0.05 0.05 -0.1 m-green-pale)
     (board-chalk 2.76 0.04 0.035 0.3 m-pink-pale)
     (paint m-chalk (for [i (range 9)]
-      (translate [(+ 3.88 (* 0.24 (randf [i 1]))) 1.069 (- -0.03 (* 0.03 (randf [i 2])))] (sphere :radius (+ 0.0014
-        (* 0.0014 (randf [i 3])))))))))
+      (translate [(+ 3.88 (* 0.24 (randf 0 1 [i 1]))) 1.069 (- -0.03 (* 0.03 (randf 0 1 [i 2])))] (sphere :radius (+ 0.0014
+        (* 0.0014 (randf 0 1 [i 3])))))))))
 ; Sponge with rounded corners, pores in its face, a scouring pad and a dusting of chalk; left of the picture.
 (defn board-sponge []
   (translate [2.45 1.092 -0.036] (rotate [0 0.12 0]
     (union
       (difference (paint m-yellow-deep (rotate [(/ pi 2) 0 0] (extrude 0.034 (k-round 0.13 0.058 0.012))))
         (paint m-oak (for [i (range 14)]
-          (translate [(- (* 0.112 (randf [i 4])) 0.056) (- (* 0.026 (randf [i 5])) 0.013) -0.029] (sphere :radius
-            (+ 0.0016 (* 0.002 (randf [i 6]))))))))
+          (translate [(- (* 0.112 (randf 0 1 [i 4])) 0.056) (- (* 0.026 (randf 0 1 [i 5])) 0.013) -0.029] (sphere :radius
+            (+ 0.0016 (* 0.002 (randf 0 1 [i 6]))))))))
       (paint m-green-deep (translate [0 0.02 0] (rotate [(/ pi 2) 0 0] (extrude 0.008
         (k-round 0.128 0.056 0.011)))))
       (paint m-chalk (translate [0 -0.0165 0] (box :size [0.11 0.003 0.05])))))))
@@ -1398,7 +1398,7 @@
 (defn board-eraser []
   (translate [2.18 1.07 -0.036]
     (union
-      (for [i (range 5)] (paint (nth [m-slate m-ash m-slate m-ash m-slate] i)
+      (for [i (range 5)] (paint (pick [m-slate m-ash m-slate m-ash m-slate] i)
         (k-block (- (* 0.026 i) 0.065) (- (* 0.026 i) 0.0405) 0 0.022 -0.024 0.024)))
       (paint m-beech (k-block -0.068 0.068 0.021 0.031 -0.026 0.026))
       (paint m-beech-dark (translate [0 0.036 0] (rotate [(/ pi 2) 0 0] (extrude 0.012
@@ -1471,7 +1471,7 @@
   (translate [x y 0] (rotate [0 0 turn]
     (union (board-spot 1 m 0 0 a b)
       (board-pens 2 mr 1.7 (for [f [1 0.62]] (for [i (range 8)]
-        [(* r2 f (cos (* i (/ tau 7)))) (* r2 f (+ 0.85 (* 0.18 (randf [i x]))) (sin (* i (/ tau 7))))])))))))
+        [(* r2 f (cos (* i (/ tau 7)))) (* r2 f (+ 0.85 (* 0.18 (randf 0 1 [i x]))) (sin (* i (/ tau 7))))])))))))
 (defn board-buttons []
   (union
     (board-button board-lemon -99 -4 24 21 board-lime 11 0.2)
@@ -1499,9 +1499,9 @@
   (translate [x y 0]
     (board-level n m (scale h
       (for [i (range count)]
-        (if (= (nth letters i) s-blank) []
+        (if (= (pick letters i) s-blank) []
           (translate [(- (* 0.68 (- i (/ count 2))) -0.06) -0.5]
-            (for [line (nth k-font (nth letters i))] (stroke :width pen (polyline line))))))))))
+            (for [line (pick k-font (pick letters i))] (stroke :width pen (polyline line))))))))))
 ; "Wir gehören zusammen": lines of print in orange and green, and a yellow smiling face.
 (defn board-together []
   (union
@@ -1610,7 +1610,7 @@
     ; bowl of milk with cereal, and the spoon
     (board-cut 5 m-aqua [[-50 -34] [-11 -34] [-14 -43] [-22 -47] [-38 -47] [-46 -43]])
     (board-spot 6 m-white -30 -33 38 7)
-    (for [p [[-40 -33] [-33 -35] [-27 -32] [-20 -34]]] (board-dot 7 m-tan (nth p 0) (nth p 1) 1.8))
+    (for [p [[-40 -33] [-33 -35] [-27 -32] [-20 -34]]] (board-dot 7 m-tan (pick p 0) (pick p 1) 1.8))
     (board-pen 7 m-steel-paint 2.2 [[-46 -31] [-60 -22]])
     (translate [-40 50 0] (board-magnet 11.5 m-red-deep))))
 ; Red picture with five children who sing, clap and dance. Traced about (3.34, 1.27).
@@ -2054,7 +2054,7 @@
     (board-pens 3 m-blue-deep 1.3 [[[-36 46] [-32 38] [-28 42] [-22 38] [-14 45]] [[-28 38] [-28 28]] [[-34 1]
       [-36 -16] [-37 -34]] [[-50 28] [-46 34]] [[-6 28] [-12 36]] [[-62 -24] [-44 -31] [-20 -31] [2 -25]]
       [[-10 0] [-8 -14]] [[-54 -4] [-50 -14]]])
-    (for [p [[-29 33] [-36 -4] [-37 -14] [-38 -25]]] (board-dot 4 m-aqua (nth p 0) (nth p 1) 1.5))))
+    (for [p [[-29 33] [-36 -4] [-37 -14] [-38 -25]]] (board-dot 4 m-aqua (pick p 0) (pick p 1) 1.5))))
 (defn board-whisper-boy-arms []
   (union
     (board-cels [[4 m-tan [[-61 26] [-69 16] [-66 8] [-54 4] [-38 2] [-28 8] [-34 15] [-50 19] [-56 26]]]])
@@ -2650,12 +2650,12 @@
         [4 -0.01 1 [n-5]]
           [10 0.01 2 [n-1 n-1]] [11 -0.01 2 [n-1 n-2]] [12 0.02 2 [n-1 n-3]] [13 0 2 [n-1 n-4]] [14 -0.02 2
             [n-1 n-5]]]]
-        (board-line-slip (nth board-line-marks i) tilt count digits m-slate))
+        (board-line-slip (pick board-line-marks i) tilt count digits m-slate))
       (for [[i tilt count digits] [[5 0.01 1 [n-6]] [6 -0.01 1 [n-7]] [7 0.02 1 [n-8]] [8 0 1 [n-9]]
         [9 -0.01 2 [n-1 n-0]]
           [15 0.01 2 [n-1 n-6]] [16 0 2 [n-1 n-7]] [17 -0.01 2 [n-1 n-8]] [18 0.02 2 [n-1 n-9]] [19 0 2
             [n-2 n-0]]]]
-        (board-line-slip (nth board-line-marks i) tilt count digits m-hair-red)))))
+        (board-line-slip (pick board-line-marks i) tilt count digits m-hair-red)))))
 
 (defn board-pinned []
   (union
@@ -2743,7 +2743,7 @@
 ])
 ; Ink of the first n letters together.
 (defn cork-ink-width [n letters]
-  (if (> n 0) (+ (cork-ink-width (- n 1) letters) (nth (nth cork-glyphs (nth letters (- n 1))) 1)) 0))
+  (if (> n 0) (+ (cork-ink-width (- n 1) letters) (pick (pick cork-glyphs (pick letters (- n 1))) 1)) 0))
 ; Printed word as level n, its middle at x, y: count letters h high, each as wide as it is, spaced so that the
 ; word is w wide.
 ; The points are moved, not the strokes, which saves a transform for each letter.
@@ -2752,8 +2752,8 @@
         left (- x (/ w 2)) foot (- y (/ h 2))]
     (k-layer n m
       (for [i (range count)]
-        (let [g (nth letters i) from (- (+ (cork-ink-width i letters) (* gap i)) (nth (nth cork-glyphs g) 0))]
-          (for [line (nth k-font g)]
+        (let [g (pick letters i) from (- (+ (cork-ink-width i letters) (* gap i)) (pick (pick cork-glyphs g) 0))]
+          (for [line (pick k-font g)]
             (stroke :width (* pen h) (polyline (for [p line] (+ [left foot] (* h (+ [from 0] p))))))))))))
 ; Pin with a grip like a bobbin, stuck through a sheet on level n. It stands 2 cm off the board.
 (defn cork-pin [x y m [n :default 0]]
@@ -2800,11 +2800,11 @@
 ; letter of the week
 ; Frame of the letter cards: a red brown line with light flecks, through its four corners.
 (defn cork-letter-frame [corners]
-  (let [line [(nth corners 0) (nth corners 1) (nth corners 2) (nth corners 3) (nth corners 0)]]
+  (let [line [(pick corners 0) (pick corners 1) (pick corners 2) (pick corners 3) (pick corners 0)]]
     (union
       (k-layer 1 m-brown (stroke :width 0.006 (polyline line)))
       (k-layer 2 m-tan (for [i (range 4)]
-        (populate :count 10 (rectangle :size [0.004 0.0022]) (polyline [(nth line i) (nth line (+ i 1))])))))))
+        (populate :count 10 (rectangle :size [0.004 0.0022]) (polyline [(pick line i) (pick line (+ i 1))])))))))
 ; Crown with five points, a jewelled band and two points behind.
 (defn cork-crown []
   (union
@@ -2889,10 +2889,10 @@
     ; single leaves, in both greens
     (cork-ink 6 m-green-deep (for [p [[-2.6 1.4] [-2.8 2.6] [-1.9 3.6] [-3.7 4.9] [-2.6 5.3] [0.5 5.9]
       [1.4 5.6] [-5 0.8] [-4.4 0.2] [-5.2 2.9]]]
-      (stroke :width 0.32 (polyline [p (+ p [(* 0.4 (cos (* 3 (randf p)))) (* 0.4 (sin (* 3 (randf p))))])]))))
+      (stroke :width 0.32 (polyline [p (+ p [(* 0.4 (cos (* 3 (randf 0 1 p)))) (* 0.4 (sin (* 3 (randf 0 1 p))))])]))))
     (cork-ink 6 m-green-pale (for [p [[4.2 3.2] [4.8 2.4] [4.3 1.9] [-2.4 0.3] [-1.8 1.7] [1.9 1.8] [1.5 2.9]
       [-4 -1.7]]]
-      (stroke :width 0.28 (polyline [p (+ p [(* 0.35 (cos (* 3 (randf p)))) (* 0.35 (sin (* 3 (randf p))))])]))))))
+      (stroke :width 0.28 (polyline [p (+ p [(* 0.35 (cos (* 3 (randf 0 1 p)))) (* 0.35 (sin (* 3 (randf 0 1 p))))])]))))))
 ; Z: a circus tent. The roof stripes run up to the ring under the flag.
 (defn cork-tent []
   (union
@@ -3591,7 +3591,7 @@
     (cork-quad 0 m-aqua corners)
     (k-layer 1 cork-lagoon (translate [x (- y 0.006)] (difference (circle :radius 0.0505) (circle :radius 0.0485))))
     (cork-print 1 m-navy x (- y 0.004) 1 [digit] 0.039 0.021 :pen 0.08)
-    (cork-pin (nth pin 0) (nth pin 1) m-blue-deep)))
+    (cork-pin (pick pin 0) (pick pin 1) m-blue-deep)))
 (defn cork-blue-cards []
   (union
     (cork-blue-card [[6.166 1.135] [6.283 1.134] [6.284 1.013] [6.166 1.013]] 6.225 1.08 n-1 [6.213 1.128])
@@ -3726,8 +3726,8 @@
   (let [q (+ p [(* len (cos angle)) (* len (sin angle))])]
     (if (> n 0)
       [(stroke :width (* 0.1 (+ n 0.6)) (polyline [p q]))
-       (cork-limb q (+ angle 0.2 (* 0.35 (randf [n angle]))) (* 0.78 len) (- n 1))
-       (cork-limb q (- angle 0.25 (* 0.35 (randf [angle n]))) (* 0.74 len) (- n 1))])))
+       (cork-limb q (+ angle 0.2 (* 0.35 (randf 0 1 [n angle]))) (* 0.78 len) (- n 1))
+       (cork-limb q (- angle 0.25 (* 0.35 (randf 0 1 [angle n]))) (* 0.74 len) (- n 1))])))
 (defn cork-winter []
   (union
     (cork-photo cork-winter-sky)
@@ -3778,8 +3778,8 @@
       (k-layer 2 cork-lagoon (polygon [[0 -0.066] [0.018 -0.09] [0 -0.085] [-0.018 -0.09]]))
       (k-layer 3 m-teal (translate [-0.026 0.03] (rotate -0.5 (k-oval 0.014 0.036)))) ; shine
       (k-layer 3 m-navy (for [i (range 4) j (range 3)] ; handwriting
-        (translate [(+ -0.026 (* 0.025 j)) (- 0.026 (* 0.017 i) (* 0.004 (randf [seed i j])))]
-          (rectangle :size [(+ 0.012 (* 0.011 (randf [seed j i]))) 0.0035]))))
+        (translate [(+ -0.026 (* 0.025 j)) (- 0.026 (* 0.017 i) (* 0.004 (randf 0 1 [seed i j])))]
+          (rectangle :size [(+ 0.012 (* 0.011 (randf 0 1 [seed j i]))) 0.0035]))))
       (cork-pin 0.004 0.058 m-blue-deep :n 2))))
     (k-layer 3 m-black (stroke :width 0.0025 (polyline string)))))
 (defn cork-balloons []
@@ -4190,9 +4190,9 @@
 ; Loose sheets of paper, n of them, each in the next material of mats.
 (defn shelf-loose [n w d t mats k [seed :default 1]]
   (for [i (range n)]
-    (paint (nth mats (mod i k))
-      (shelf-put (* 0.02 (- (randf [seed i 1]) 0.5)) (* t (+ i 0.5)) (* 0.02 (- (randf [seed i 2]) 0.5))
-        (* 0.12 (- (randf [seed i 3]) 0.5)) (box :size [w (* 1.04 t) d])))))
+    (paint (pick mats (mod i k))
+      (shelf-put (* 0.02 (- (randf 0 1 [seed i 1]) 0.5)) (* t (+ i 0.5)) (* 0.02 (- (randf 0 1 [seed i 2]) 0.5))
+        (* 0.12 (- (randf 0 1 [seed i 3]) 0.5)) (box :size [w (* 1.04 t) d])))))
 ; Box of beech plywood, open on top, with finger joints on the front corners. w wide, h high, d deep, foot at
 ; the origin.
 (defn shelf-crate [w h d]
@@ -4338,7 +4338,7 @@
     (k-layer 1 m-aqua (translate [(* -0.04 w) (* 0.02 h)] (k-round (* 0.8 w) (* 0.72 h) (* 0.14 w))))
     (k-layer 2 m-white (translate [(* -0.04 w) (* 0.02 h)] (k-round (* 0.74 w) (* 0.67 h) (* 0.12 w))))
     (k-layer 3 m-blue-deep (translate [(* -0.04 w) (* 0.23 h)] (k-scribble (* 0.5 w) 1 (* 0.2 h))))
-    (for [i (range 4)] (k-layer 3 (nth [m-red m-yellow m-green m-sky] i)
+    (for [i (range 4)] (k-layer 3 (pick [m-red m-yellow m-green m-sky] i)
       (translate [(* w (- (* 0.17 i) 0.3)) (* h (- (* 0.05 (mod i 2)) 0.02))] (circle :radius (* 0.075 w)))))
     (k-layer 3 m-ash (translate [(* -0.04 w) (* -0.18 h)] (k-scribble (* 0.55 w) 3 (* 0.045 h))))
     (k-layer 1 m-yellow (translate [(* 0.36 w) (* -0.42 h)] (circle :radius (* 0.05 w))))))
@@ -4347,15 +4347,15 @@
   (union (k-sheet w h m-board-dark)
     (k-layer 1 m-brown-dark (union (for [i (range 4)]
       (translate [(* w (- (* 0.24 i) 0.36)) (* 0.08 h)]
-        (rectangle :size [(* w (+ 0.03 (* 0.04 (randf [seed i])))) (* 0.8 h)])))))
+        (rectangle :size [(* w (+ 0.03 (* 0.04 (randf 0 1 [seed i])))) (* 0.8 h)])))))
     (k-layer 2 m-green-deep (union (for [i (range 5)]
-      (translate [(* w (- (randf [seed i 4]) 0.5) 0.8) (* h (- (randf [seed i 5]) 0.42) 0.8)]
-        (rotate (* 3 (randf [seed i 6])) (shelf-oval (* 0.3 w) (* 0.12 w)))))))
+      (translate [(* w (- (randf 0 1 [seed i 4]) 0.5) 0.8) (* h (- (randf 0 1 [seed i 5]) 0.42) 0.8)]
+        (rotate (* 3 (randf 0 1 [seed i 6])) (shelf-oval (* 0.3 w) (* 0.12 w)))))))
     (k-layer 3 m-green-leaf (union (for [i (range 4)]
-      (translate [(* w (- (* 0.24 i) 0.36)) (* -0.36 h)] (rotate (- (* 0.5 (randf [seed i 8])) 0.25)
+      (translate [(* w (- (* 0.24 i) 0.36)) (* -0.36 h)] (rotate (- (* 0.5 (randf 0 1 [seed i 8])) 0.25)
         (polygon [[(* -0.03 w) 0] [(* 0.03 w) 0] [0 (* 0.16 h)]]))))))
     (k-layer 3 m-green-pale (union (for [i (range 3)]
-      (translate [(* w (- (randf [seed i 11]) 0.5) 0.85) (* h (randf [seed i 12]) 0.42)]
+      (translate [(* w (- (randf 0 1 [seed i 11]) 0.5) 0.85) (* h (randf 0 1 [seed i 12]) 0.42)]
         (circle :radius (* 0.014 w))))))
     (k-layer 4 m-white (translate [(* 0.2 w) (* -0.02 h)] (rectangle :size [(* 0.3 w) (* 0.07 h)])))
     (k-layer 5 m-charcoal (translate [(* 0.2 w) (* -0.02 h)] (k-scribble (* 0.24 w) 1 (* 0.08 h))))))
@@ -4376,7 +4376,7 @@
     (k-layer 2 m-purple (union (translate [0 (* 0.37 h)] (rectangle :size [(* 0.84 w) (* 0.014 h)]))
                           (translate [(* -0.36 w) (* 0.37 h)] (circle :radius (* 0.022 w)))))
     (k-layer 2 m-blue-deep (translate [(* 0.03 w) (* 0.24 h)] (k-text 5 [u-n l-o l-m l-e l-n] (* 0.055 w))))
-    (for [i (range 3)] (k-layer 2 (nth [m-blue m-yellow m-red] i)
+    (for [i (range 3)] (k-layer 2 (pick [m-blue m-yellow m-red] i)
                          (translate [(* w (- (* 0.09 i) 0.06)) (* 0.13 h)] (circle :radius (* 0.032 w)))))
     (for [x [-0.24 0.24]] (k-layer 2 m-paper (translate [(* x w) (* -0.2 h)]
                                                (rectangle :size [(* 0.42 w) (* 0.42 h)]))))
@@ -4417,7 +4417,7 @@
     (k-layer 1 m-white (k-round (* 0.88 w) (* 0.9 h) (* 0.05 w)))
     (k-layer 2 m-brown (for [r (range 3) c (range 2)]
                          (translate [(* w (- (* 0.36 c) 0.2)) (* h (- 0.33 (* 0.2 r)))]
-      (k-text 2 [(nth [l-f l-m l-l] r) (nth [l-a l-i] c)] (* 0.12 w)))))
+      (k-text 2 [(pick [l-f l-m l-l] r) (pick [l-a l-i] c)] (* 0.12 w)))))
     (k-layer 2 m-aqua (translate [0 (* -0.41 h)] (rectangle :size [(* 0.7 w) (* 0.03 h)])))))
 ; Cover of the green exercise books: a meadow, a hedgehog, a flower and a leaf round a name plate.
 (defn shelf-art-meadow [w h]
@@ -4456,9 +4456,9 @@
   (union
     (paint shelf-m-wood (k-block 0.05 0.09 0 0.12 0.06 0.2))
     (for [i (range 9)]
-      (paint (nth [m-red m-teal m-yellow-deep m-blue m-green-leaf m-orange m-purple m-sky m-magenta] i)
-        (k-block (+ 0.092 (* 0.009 i)) (+ 0.1 (* 0.009 i)) 0 (+ 0.2 (* 0.02 (randf [i 31])))
-          0.05 (+ 0.2 (* 0.02 (randf [i 32]))))))
+      (paint (pick [m-red m-teal m-yellow-deep m-blue m-green-leaf m-orange m-purple m-sky m-magenta] i)
+        (k-block (+ 0.092 (* 0.009 i)) (+ 0.1 (* 0.009 i)) 0 (+ 0.2 (* 0.02 (randf 0 1 [i 31])))
+          0.05 (+ 0.2 (* 0.02 (randf 0 1 [i 32]))))))
     (paint m-white (k-block 0.093 0.172 0.005 0.194 0.053 0.19))
     (translate [0.178 0 0.05] (rotate [0 0 -0.16] (paint m-steel-paint (k-block 0 0.003 0 0.15 0 0.1))))
     (paint m-steel-paint (k-block 0.17 0.27 0 0.003 0.05 0.15))))
@@ -4496,7 +4496,7 @@
                                   (translate [(- (* 0.09 (mod i 2)) 0.045) (- 0.04 (* 0.09 (floor (/ i 2))))
                                               0]
         (union (k-layer 0 m-cream (k-round 0.075 0.075 0.005))
-          (k-layer 1 (nth [m-red m-sky m-yellow m-magenta] i) (circle :radius 0.026))))))))
+          (k-layer 1 (pick [m-red m-sky m-yellow m-magenta] i) (circle :radius 0.026))))))))
     (shelf-put 0.24 0.063 0.06 -0.1 (union
       (paint shelf-m-wood (k-block 0 0.07 0 0.035 0 0.16))
       (paint shelf-m-wood-dark (k-block 0.004 0.066 0.034 0.037 0.008 0.16))
@@ -4505,8 +4505,8 @@
 (defn shelf-green-pile []
   (union
     (for [i (range 18)]
-      (shelf-put (* 0.012 (- (randf [i 41]) 0.5)) (* 0.0054 i) (* 0.01 (- (randf [i 42]) 0.5))
-        (* 0.08 (- (randf [i 43]) 0.5))
+      (shelf-put (* 0.012 (- (randf 0 1 [i 41]) 0.5)) (* 0.0054 i) (* 0.01 (- (randf 0 1 [i 42]) 0.5))
+        (* 0.08 (- (randf 0 1 [i 43]) 0.5))
         (union (paint (if (= (mod i 5) 3) m-lime-dark shelf-m-book)
                  (k-block -0.104 0.104 0.002 0.0054 -0.142 0.142))
           (paint m-white (k-block -0.103 0.103 0 0.0022 -0.1405 0.1405)))))
@@ -4536,7 +4536,7 @@
 ; Dark blue notebooks, four of them, with white page edges to the front.
 (defn shelf-navy-books []
   (union
-    (for [i (range 4)] (shelf-put (* 0.004 (- (randf [i 51]) 0.5)) (* 0.0062 i) (* 0.006 (randf [i 52]))
+    (for [i (range 4)] (shelf-put (* 0.004 (- (randf 0 1 [i 51]) 0.5)) (* 0.0062 i) (* 0.006 (randf 0 1 [i 52]))
                          (- (* 0.03 i) 0.05)
       (shelf-book 0.145 0.205 0.0064 m-blue-deep)))
     (shelf-lay 0 0.0245 0 0.04 (union (k-layer 0 m-blue-deep (rectangle :size [0.14 0.2]))
@@ -4621,7 +4621,7 @@
     (paint m-steel-paint (k-block -0.1155 0.1155 0.0005 0.003 -0.121 0.119))
     (paint m-ash (k-block -0.1 0.085 0.01 0.0122 -0.09 0.11))
     (paint m-steel (cylinder :radius 0.0015 :from [-0.112 0.009 -0.111] :to [0.112 0.009 -0.111]))
-    (for [i (range 10)] (paint (nth [m-orange m-red m-yellow m-green m-blue] (nth row i))
+    (for [i (range 10)] (paint (pick [m-orange m-red m-yellow m-green m-blue] (pick row i))
       (cylinder :radius 0.0052 :from [(- (* 0.021 i) 0.1025) 0.0085 -0.116]
         :to [(- (* 0.021 i) 0.0875) 0.0085 -0.116])))))
 (defn shelf-bead-boards []
@@ -4658,7 +4658,7 @@
     ; glue sticks lying in it
     (for [i (range 6)] (translate [0.02 (+ 0.02 (* 0.018 (mod i 3))) (+ 0.04 (* 0.032 i))]
       (union (paint m-white (cylinder :radius 0.012 :from [0 0 0] :to [0.08 0 0]))
-        (paint (nth [m-red m-yellow m-green] (mod i 3))
+        (paint (pick [m-red m-yellow m-green] (mod i 3))
           (cylinder :radius 0.0125 :from [0.075 0 0] :to [0.11 0 0])))))))
 ; The three low units with what they hold.
 (defn shelf-low-units []
@@ -4734,10 +4734,10 @@
                                    (translate [0 0.135 0] (shelf-art-grammar 0.165 0.145))))
     (translate [0.113 -0.02 0.145] (rotate [0.33 0.02 -0.02]
                                      (translate [0 0.09 0] (union (k-sheet 0.16 0.18 m-white)
-      (for [i (range 5)] (k-layer 0 (nth [m-orange m-red m-green m-yellow m-sky] i)
+      (for [i (range 5)] (k-layer 0 (pick [m-orange m-red m-green m-yellow m-sky] i)
                            (translate [0.082 (- 0.06 (* 0.027 i))] (circle :radius 0.009))))))))
     (for [i (range 5)] (translate [0.095 0.008 (+ 0.02 (* 0.011 i))]
-                         (rotate [0.12 0 0] (paint (nth [m-cream m-white m-pink-pale m-white m-green-pale] i)
+                         (rotate [0.12 0 0] (paint (pick [m-cream m-white m-pink-pale m-white m-green-pale] i)
       (k-block -0.08 0.08 0 (+ 0.07 (* 0.003 (mod i 2))) 0 0.004)))))))
 ; Slates in red frames with a clear cover, two of them one on the other.
 (defn shelf-red-slates []
@@ -4894,7 +4894,7 @@
     (paint m-ash (k-block (* 0.77 w) (* 0.97 w) 0.007 0.018 -0.0075 -0.005))))
 ; Upright things in a file, from x on, each [thickness height depth material], standing from z on.
 (defn shelf-upright [x z things]
-  (for [i (range 3)] (let [[t h d m] (nth things i) a (+ x (* 0.017 i))]
+  (for [i (range 3)] (let [[t h d m] (pick things i) a (+ x (* 0.017 i))]
                        (paint m (k-block a (+ a t) 0.003 h z (+ z d))))))
 ; Kraft envelope seen from its left side: flap, seam and a stamp of ink. w by h.
 (defn shelf-envelope [w h]
@@ -4938,7 +4938,7 @@
     (paint m-white (translate [0.262 0.1 0.045] (sphere :radius 0.007)))
     ; three strings of beads
     (for [k (range 3)] (for [i (range 8)]
-      (paint (nth [m-red m-green m-orange m-charcoal m-yellow] (mod (+ i k k) 5))
+      (paint (pick [m-red m-green m-orange m-charcoal m-yellow] (mod (+ i k k) 5))
         (translate [(+ 0.05 (* 0.026 i)) (+ 0.017 (* 0.004 (mod i 2)))
                     (+ 0.035 (* 0.03 k) (* 0.012 (sin (* 1.3 i))))] (box :size 0.013)))))))
 ; Tub of street chalk: clear walls, a lid that clips over them, and two layers of coloured sticks with their
@@ -4947,7 +4947,7 @@
   (union
     (paint m-ash (union (k-block -0.002 0.132 -0.001 0.003 0 0.09) (k-block 0 0.13 0 0.045 0.086 0.09)))
     (for [r (range 2) i (range 6)]
-      (paint (nth [m-red m-sky m-magenta m-pink m-brown m-purple-pale m-green-pale m-green-leaf m-white m-blue
+      (paint (pick [m-red m-sky m-magenta m-pink m-brown m-purple-pale m-green-pale m-green-leaf m-white m-blue
                    m-orange] (mod (+ i (* 5 r)) 11))
         (k-block (+ 0.003 (* 0.021 i)) (+ 0.021 (* 0.021 i)) (+ 0.003 (* 0.021 (- 1 r)))
           (+ 0.022 (* 0.021 (- 1 r))) 0.002 0.082)))
@@ -4985,7 +4985,7 @@
     (shelf-lay 0.12 0.023 0.17 0.02 (shelf-art-reader 0.12 0.17 m-sky m-blue u-a))
     (translate [0.05 0.06 0.03] (union (paint m-green (k-block 0 0.14 0 0.022 0 0.09))
                                   (paint m-white (k-block 0.01 0.13 0.004 0.018 -0.002 0.002))
-      (for [i (range 8)] (paint (nth [m-red m-orange m-yellow m-green-leaf m-sky m-blue m-purple m-brown] i)
+      (for [i (range 8)] (paint (pick [m-red m-orange m-yellow m-green-leaf m-sky m-blue m-purple m-brown] i)
         (k-block (+ 0.013 (* 0.0145 i)) (+ 0.0245 (* 0.0145 i)) 0.006 0.016 -0.004 0.001)))))))
 ; Red file with a dark green album and an envelope; beside it a bundle of rulers held by a rubber band.
 (defn shelf-high-1e []
@@ -4996,7 +4996,7 @@
       (shelf-upright 0.016 0.012 [[0.004 0.23 0.22 m-tan] [0.026 0.303 0.22 m-board-dark]
                                   [0.02 0.295 0.21 m-green-deep]])))
     (translate [0.05 0 0.06] (union
-      (for [i (range 5)] (paint (nth [m-beech-light m-yellow m-beech-light m-sky m-tan] i)
+      (for [i (range 5)] (paint (pick [m-beech-light m-yellow m-beech-light m-sky m-tan] i)
         (k-block 0 0.034 (+ 0.001 (* 0.0045 i)) (+ 0.005 (* 0.0045 i)) (* 0.003 (mod (* 2 i) 5))
           (+ 0.24 (* 0.003 (mod (* 2 i) 5))))))
       (paint m-red (for [z [0.06 0.18]] (k-block -0.0015 0.0355 -0.001 0.025 z (+ z 0.004))))
@@ -5103,7 +5103,7 @@
   (union
     (translate [0.17 0.003 0.3] (rotate [0 (+ pi 0.12) 0]
                                   (union (shelf-file 0.085 0.29 0.25 shelf-m-yellow shelf-m-yellow-side)
-      (for [i (range 6)] (paint (nth [m-red m-white m-teal m-orange m-blue m-lime] i)
+      (for [i (range 6)] (paint (pick [m-red m-white m-teal m-orange m-blue m-lime] i)
         (k-block (+ 0.006 (* 0.0125 i)) (+ 0.0175 (* 0.0125 i)) 0.003 (- 0.24 (* 0.011 (mod (* 3 i) 5)))
           0.01 0.2))))))
     (translate [0.2 0 0.04] (union (shelf-carton 0.13 0.045 0.18 m-white m-sky)
@@ -5260,7 +5260,7 @@
       (extrude 0.002 (polygon [[-0.022 -0.012] [0.03 -0.014] [0.016 0.008] [-0.022 0.012]]))))
     (for [i (range 7)]
       (translate [0.075 (+ 0.02 (* 0.011 (mod i 2))) (+ 0.02 (* 0.015 i))]
-        (paint (nth [m-yellow m-orange m-green-leaf m-blue m-magenta m-white m-brown] i)
+        (paint (pick [m-yellow m-orange m-green-leaf m-blue m-magenta m-white m-brown] i)
           (box :size [(+ 0.05 (* 0.01 i)) 0.01 0.01]))))))
 ; Sheets of red film, crumpled a little, lying at the front of the board.
 (defn shelf-film []
@@ -5312,7 +5312,7 @@
 (defn shelf-blue-row []
   (union
     (for [i (range 5)]
-      (translate [(* 0.264 i) 0 (* 0.006 (mod (* 2 i) 3))] (rotate [0 (* 0.05 (- (randf [i 61]) 0.5)) 0]
+      (translate [(* 0.264 i) 0 (* 0.006 (mod (* 2 i) 3))] (rotate [0 (* 0.05 (- (randf 0 1 [i 61]) 0.5)) 0]
         (shelf-tray 0.258 0.245 shelf-m-tray-blue :edge m-blue-deep))))
     (translate [0.13 0.01 0.11] (shelf-loose 3 0.19 0.16 0.003 [m-sky m-white m-aqua] 3 :seed 33))
     ; set square and ruler of clear plastic
@@ -5326,8 +5326,8 @@
     (for [i (range 4)]
       (shelf-lay (+ 0.6 (* 0.035 (mod (* 2 i) 5))) (+ 0.01 (* 0.0022 i)) (+ 0.06 (* 0.05 (mod i 3)))
         (- (* 0.4 i) 1)
-        (union (k-layer 0 (nth [m-white m-cream m-aqua] (mod i 3)) (rectangle :size [0.045 0.06]))
-          (k-layer 1 m-blue-deep (k-text 1 [(nth [u-m u-i u-l u-a] i)] 0.034)))))
+        (union (k-layer 0 (pick [m-white m-cream m-aqua] (mod i 3)) (rectangle :size [0.045 0.06]))
+          (k-layer 1 m-blue-deep (k-text 1 [(pick [u-m u-i u-l u-a] i)] 0.034)))))
     ; blue film with one corner up, and a compass
     (paint shelf-m-tray-blue (translate [0.92 0.022 0.11]
                                (rotate [0.12 0.3 -0.06] (box :size [0.18 0.003 0.14]))))
@@ -5341,7 +5341,7 @@
 (defn shelf-fan-pile []
   (union
     (for [i (range 9)]
-      (let [m (nth [m-green-deep m-teal m-green-deep m-red-deep] (mod i 4)) a (* 0.003 (mod (* 3 i) 5))]
+      (let [m (pick [m-green-deep m-teal m-green-deep m-red-deep] (mod i 4)) a (* 0.003 (mod (* 3 i) 5))]
         (shelf-put a (* 0.0074 i) 0 (- (* 0.02 (mod (* 2 i) 5)) 0.04)
           (union
             (paint m (k-block -0.16 0.02 0.004 0.0076 -0.12 0.12))
@@ -5426,7 +5426,7 @@
     (paint shelf-m-gleam (k-block 0 0.13 0.067 0.07 0 0.02))
     (paint m-yellow (translate [0.03 0.036 0.012] (sphere :radius 0.012)))
     (for [i (range 6)]
-      (paint (nth [m-red m-blue m-pink m-purple m-blue-deep m-red-clear] i)
+      (paint (pick [m-red m-blue m-pink m-purple m-blue-deep m-red-clear] i)
         (translate [(+ 0.05 (* 0.013 i)) (+ 0.028 (* 0.012 (mod i 2))) 0.014]
           (rotate [0 0 (* 0.7 i)] (box :size [0.016 0.011 0.02])))))))
 ; Upper left: two orange trays with stickers, folders in the lower one and the ladybird on the upper one.
@@ -5465,7 +5465,7 @@
     (translate [0.22 0.076 0.078] (union (k-layer 0 m-white (k-round 0.12 0.036 0.006))
                                     (k-layer 1 m-magenta (k-text 5 [u-w l-o l-l l-l l-e] 0.022))))
     (for [i (range 3)] (translate [0.06 (+ 0.016 (* 0.03 i)) 0.14]
-      (paint (nth [m-teal m-orange m-purple-pale] i) (extrude 0.03 :axis [0 1 0] (k-round 0.1 0.18 0.03)))))))
+      (paint (pick [m-teal m-orange m-purple-pale] i) (extrude 0.03 :axis [0 1 0] (k-round 0.1 0.18 0.03)))))))
 ; Lower middle, behind the chair: abacus frame with ten beads on each of five wires.
 (defn shelf-small-e []
   (union
@@ -5474,7 +5474,7 @@
       (paint m-steel (for [i (range 5)] (cylinder :radius 0.0015 :from [-0.128 (- 0.08 (* 0.04 i)) 0]
                                           :to [0.128 (- 0.08 (* 0.04 i)) 0])))
       (for [i (range 5) s [0 1]]
-        (paint (nth [m-red m-blue] s) (translate [(+ -0.115 (* 0.125 s) (* 0.004 i)) (- 0.08 (* 0.04 i)) 0]
+        (paint (pick [m-red m-blue] s) (translate [(+ -0.115 (* 0.125 s) (* 0.004 i)) (- 0.08 (* 0.04 i)) 0]
           (array :count 5 :axis [0.021 0 0] (sphere :radius 0.0098)))))))
     (paint m-beech-dark (for [x [0.05 0.3]] (k-block (- x 0.01) (+ x 0.01) 0 0.012 0.13 0.27)))))
 ; Clear double tray: two floors on posts, orange scissors and pencils below, folded paper stars above.
@@ -5738,7 +5738,7 @@
     (let [k (+ 7 (randn 0 3 [seed r]))]
       (stroke :width pen (polyline (for [i (range k)]
         [(- (* i (/ w 10)) (/ w 2)) (+ (* step (- (/ (- rows 1) 2) r))
-          (* h (- (randf [seed r i]) 0.5)))]))))))))
+          (* h (- (randf 0 1 [seed r i]) 0.5)))]))))))))
 ; Clear mat w by h: a sheet of plastic with a welded seam all around.
 (defn desk-mat [m seam w h]
   (union (k-layer 0 seam (k-round (* 0.01 w) (* 0.01 h) 0.012))
@@ -7236,7 +7236,7 @@
     (paint m-slate (translate [0 0 -0.002] (extrude 0.003 (stroke :width 0.0045 (polyline points)))))
     (paint m-black (translate [0 0 -0.003] (extrude 0.0025
       (for [i (range n)]
-        (let [a (nth points i) d (- (nth points (+ i 1)) a) l (length d)]
+        (let [a (pick points i) d (- (pick points (+ i 1)) a) l (length d)]
           (translate a (array :count (max 1 (floor (/ l 0.007))) :axis (* d (/ 0.007 l))
             (circle :radius 0.0024))))))))))
 ; Slider of a zip with a ring puller, hanging down from the origin.
@@ -7582,9 +7582,9 @@
 ; The sea cloth of the body: light ripples, a barrel adrift and a skull in the waves.
 (defn bag-palm-ripples [n seed]
   (for [i (range n)]
-    (let [y (+ 0.018 (* i 0.017)) x (* 0.018 (- (randf [seed i]) 0.5)) l
-      (+ 0.016 (* 0.014 (randf [i seed])))]
-      (translate [x y] (stroke :width (+ 0.0018 (* 0.002 (randf [seed i 2])))
+    (let [y (+ 0.018 (* i 0.017)) x (* 0.018 (- (randf 0 1 [seed i]) 0.5)) l
+      (+ 0.016 (* 0.014 (randf 0 1 [i seed])))]
+      (translate [x y] (stroke :width (+ 0.0018 (* 0.002 (randf 0 1 [seed i 2])))
         (polyline [[(- l) 0] [(* -0.3 l) 0.006] [(* 0.3 l) 0.001] [l 0.007]]))))))
 (defn bag-palm-skull []
   (difference (union (circle :radius 0.011) (translate [0 -0.011] (rectangle :size [0.012 0.009]))
@@ -7822,7 +7822,7 @@
 ; Mane: nine locks, blown back from the crest.
 (defn bag-horse-mane []
   (for [i (range 9)]
-    (let [q (/ i 8) x (+ -0.024 (* 0.062 q)) y (- 0.038 (* 0.062 q q)) l (+ 0.011 (* 0.01 (randf [i 4])))]
+    (let [q (/ i 8) x (+ -0.024 (* 0.062 q)) y (- 0.038 (* 0.062 q q)) l (+ 0.011 (* 0.01 (randf 0 1 [i 4])))]
       (translate [x y] (rotate (- 0.35 (* 1.1 q))
         (polygon [[-0.006 -0.006] [0 0.005] [(* 0.5 l) 0.007] [l 0.001] [(* 0.6 l) 0]
         [(* 0.4 l) -0.006]]))))))
@@ -8565,9 +8565,9 @@
 ; Sparks in the black cloth: many small flecks in the colours of the lid.
 (defn bag-race-sparks []
   (for [[m q] [[bag-foam 1] [m-orange 2] [m-white 3]]]
-    (paint m (for [i (range 9)] (translate [(* 0.2 (- (randf [i q]) 0.5))
-      (+ 0.17 (* 0.06 (randf [q i]))) -0.084]
-      (rotate [0 0 (* pi (randf [i q 5]))] (box :size [0.008 0.003 0.003])))))))
+    (paint m (for [i (range 9)] (translate [(* 0.2 (- (randf 0 1 [i q]) 0.5))
+      (+ 0.17 (* 0.06 (randf 0 1 [q i]))) -0.084]
+      (rotate [0 0 (* pi (randf 0 1 [i q 5]))] (box :size [0.008 0.003 0.003])))))))
 (defn bag-race []
   (union
     (paint m-black (bag-race-core)) (bag-race-sparks)
@@ -8590,7 +8590,7 @@
 ; Burst PROFILE with n teeth, r wide, for a bang.
 (defn bag-comic-burst [n r]
   (polygon (for [i (range (* 2 n))]
-    (let [q (if (= (mod i 2) 0) (* r (- 1 (* 0.2 (randf [i n])))) (* 0.6 r)) a (* i (/ pi n))]
+    (let [q (if (= (mod i 2) 0) (* r (- 1 (* 0.2 (randf 0 1 [i n])))) (* 0.6 r)) a (* i (/ pi n))]
       [(* 1.3 q (cos a)) (* q (sin a))]))))
 (defn bag-comic-bolt [] (polygon [[-0.004 0.03] [0.012 0.03] [0.004 0.008] [0.014 0.008] [-0.008 -0.032]
   [-0.002 -0.004] [-0.012 -0.004]]))
@@ -8614,10 +8614,10 @@
   (stroke :width 0.0014 (polyline [[0.026 0.006] [0.032 0.005] [0.036 0.008]]))))
 ; Skyline with lit windows, along the lower edge of the pictures.
 (defn bag-comic-roofs [] (for [i (range 12)]
-  (let [h (+ 0.012 (* 0.022 (randf [i 3])))]
+  (let [h (+ 0.012 (* 0.022 (randf 0 1 [i 3])))]
   (translate [(* 0.024 (- i 5.5)) (/ h 2)] (rectangle :size [0.02 h])))))
 (defn bag-comic-windows [] (for [i (range 12) j (range 2)]
-  (translate [(+ (* 0.024 (- i 5.5)) (* 0.008 (- j 0.5))) (+ 0.006 (* 0.006 (randf [i j])))]
+  (translate [(+ (* 0.024 (- i 5.5)) (* 0.008 (- j 0.5))) (+ 0.006 (* 0.006 (randf 0 1 [i j])))]
   (rectangle :size [0.003 0.004]))))
 ; Front, from the tray up: the picture strip, a silver band with a seam, then the lid with a second row.
 (defn bag-comic-strip []
@@ -8995,8 +8995,8 @@
 ; Handwriting that cannot be read: k strokes up and down, w wide and h high.
 (defn line-hand [x y w h k seed]
   (stroke :width 0.8 (polyline (for [i (range (+ k 1))]
-    [(+ x (* w (/ i k))) (+ y (* h (if (= (mod i 2) 1) (+ 0.5 (* 0.5 (randf [seed i])))
-      (* 0.35 (randf [seed i 7])))))]))))
+    [(+ x (* w (/ i k))) (+ y (* h (if (= (mod i 2) 1) (+ 0.5 (* 0.5 (randf 0 1 [seed i])))
+      (* 0.35 (randf 0 1 [seed i 7])))))]))))
 ; What a child wrote after the first two lines.
 (defn line-write [m x w h k x2 w2 h2 k2 seed]
   (line-ink 2 m (union (line-hand x -9 w h k seed) (line-hand x2 -24 w2 h2 k2 (+ seed 30)))))
@@ -9103,8 +9103,8 @@
 (defn line-face-grass []
   (union
     (line-ph 4 m-green-leaf (rectangle :size [24 19]))
-    (line-ph 5 m-green-pale (for [i (range 9)] (translate [(- (* i 2.7) 10.8) (+ 5 (* 3 (randf i)))]
-      (rotate (- (randf [i 2]) 0.5) (line-egg 1.2 5)))))
+    (line-ph 5 m-green-pale (for [i (range 9)] (translate [(- (* i 2.7) 10.8) (+ 5 (* 3 (randf 0 1 i)))]
+      (rotate (- (randf 0 1 [i 2]) 0.5) (line-egg 1.2 5)))))
     (line-ph 6 m-green-pale (polygon [[-12 -9.5] [-12 0] [-8 3] [-3 1] [-1 -5] [3 -9.5]]))
     (line-ph 7 m-green (stroke :width 0.8 (polyline [[-10 -8] [-7 -1] [-4 0]])))
     (line-ph 7 m-skin-dark (translate [3 0.5] (rotate 0.5 (line-egg 11 8.6))))
@@ -9425,7 +9425,7 @@
       (stroke :width 0.9 (polyline [[-38 17] [-20 18] [0 17.4] [20 18.6] [40 17]]))
       (stroke :width 0.9 (polyline [[-38 11] [-20 10] [0 12] [20 12.6] [40 13]]))
       (for [i (range 9)] (translate [(+ -34 (* 8.6 i)) (+ 14.4 (* 0.12 i))]
-        (rectangle :size [(+ 3 (* 2.6 (randf [i 5]))) 1.1])))
+        (rectangle :size [(+ 3 (* 2.6 (randf 0 1 [i 5]))) 1.1])))
       (stroke :width 0.7 (polyline [[-37 17] [-38 11]]))))))
 ; 8: red tractor with a cab, a black exhaust and two grey wheels.
 (defn line-draw-tractor []
@@ -9734,7 +9734,7 @@
     (line-ink 5 m-white (line-dot 6 41.4 1.2))
     (line-ink 6 m-black (line-dot 6.4 41.4 0.55))
     (line-ink 5 m-black (stroke :width 0.6 (polyline [[12.6 39.8] [7 39.4]])))
-    (line-ink 5 m-green-deep (for [i (range 7)] (translate [(+ -28 (* 3.6 i)) (+ 17 (* 4 (randf [i 3])))]
+    (line-ink 5 m-green-deep (for [i (range 7)] (translate [(+ -28 (* 3.6 i)) (+ 17 (* 4 (randf 0 1 [i 3])))]
       (circle :radius 1))))
     (line-ink 2 line-m-green (line-rub 1.4 -44 14 2 6 15))
     (line-ink 2 m-green-deep (union
@@ -9818,8 +9818,8 @@
 ; PROFILE of the string, 3 mm thick.
 (def line-cord (for [i (range 6)] [(* 0.0015 (cos (* i (/ pi 3)))) (* 0.0015 (sin (* i (/ pi 3))))]))
 ; End e, -1 or 1, of the upper edge of a sheet in one of the rows.
-(defn line-end-u [row e] (+ (nth row 0) (* e 0.0975 (cos (nth row 2)))))
-(defn line-end-y [row e] (+ (nth row 1) (* e 0.0975 (sin (nth row 2)))))
+(defn line-end-u [row e] (+ (pick row 0) (* e 0.0975 (cos (pick row 2)))))
+(defn line-end-y [row e] (+ (pick row 1) (* e 0.0975 (sin (pick row 2)))))
 ; The string itself, from corner to corner of the sheets.
 (defn line-string-1 []
   (paint line-m-string (sweep (polyline (for [row line-row-1 e [-1 1]]
@@ -9859,15 +9859,15 @@
 ; sheets
 ; Sheet s in row 1 or 2 with its left and right pegs, seen from its front.
 (defn line-hang-1 [i left right [yaw :default -0.035] s]
-  (let [[u y roll swing] (nth line-row-1 i)]
+  (let [[u y roll swing] (pick line-row-1 i)]
     (translate (line-spot-1 u y) (rotate [0 yaw 0] (rotate [swing 0 roll] (union s
-      (line-peg-at (+ -0.09 (* 0.012 (randf i))) (* 0.3 (- (randf [i 3]) 0.5)) left)
-      (line-peg-at (- 0.09 (* 0.02 (randf [i 1]))) (* 0.3 (- (randf [i 4]) 0.5)) right)))))))
+      (line-peg-at (+ -0.09 (* 0.012 (randf 0 1 i))) (* 0.3 (- (randf 0 1 [i 3]) 0.5)) left)
+      (line-peg-at (- 0.09 (* 0.02 (randf 0 1 [i 1]))) (* 0.3 (- (randf 0 1 [i 4]) 0.5)) right)))))))
 (defn line-hang-2 [i left right [yaw :default 1.5359] s]
-  (let [[u y roll swing] (nth line-row-2 i)]
+  (let [[u y roll swing] (pick line-row-2 i)]
     (translate (line-spot-2 u y) (rotate [0 yaw 0] (rotate [swing 0 roll] (union s
-      (line-peg-at (+ -0.09 (* 0.012 (randf [i 7]))) (* 0.3 (- (randf [i 8]) 0.5)) left)
-      (line-peg-at (- 0.09 (* 0.02 (randf [i 9]))) (* 0.3 (- (randf [i 6]) 0.5)) right)))))))
+      (line-peg-at (+ -0.09 (* 0.012 (randf 0 1 [i 7]))) (* 0.3 (- (randf 0 1 [i 8]) 0.5)) left)
+      (line-peg-at (- 0.09 (* 0.02 (randf 0 1 [i 9]))) (* 0.3 (- (randf 0 1 [i 6]) 0.5)) right)))))))
 ; The row across the room, from the left lamp to the right.
 (defn line-first []
   (union
@@ -9970,13 +9970,13 @@
   (union
     (line-string-1)
     (line-string-2)
-    (line-lead [-3.4362 2.967 7.2094] (line-spot-1 (line-end-u (nth line-row-1 0) -1)
-      (line-end-y (nth line-row-1 0) -1)) 0.004)
-    (line-lead (line-spot-1 (line-end-u (nth line-row-1 11) 1) (line-end-y (nth line-row-1 11) 1))
+    (line-lead [-3.4362 2.967 7.2094] (line-spot-1 (line-end-u (pick line-row-1 0) -1)
+      (line-end-y (pick line-row-1 0) -1)) 0.004)
+    (line-lead (line-spot-1 (line-end-u (pick line-row-1 11) 1) (line-end-y (pick line-row-1 11) 1))
       [-0.8984 2.967 7.2984] 0.006)
-    (line-lead [-0.8984 2.967 7.2984] (line-spot-2 (line-end-u (nth line-row-2 0) -1)
-      (line-end-y (nth line-row-2 0) -1)) 0.002)
-    (line-lead (line-spot-2 (line-end-u (nth line-row-2 8) 1) (line-end-y (nth line-row-2 8) 1))
+    (line-lead [-0.8984 2.967 7.2984] (line-spot-2 (line-end-u (pick line-row-2 0) -1)
+      (line-end-y (pick line-row-2 0) -1)) 0.002)
+    (line-lead (line-spot-2 (line-end-u (pick line-row-2 8) 1) (line-end-y (pick line-row-2 8) 1))
       (line-spot-2 2.24 2.967) 0.004)
     (for [p [[-3.4362 3 7.2094] [-0.8984 3 7.2984] (line-spot-2 2.24 3)]]
       (translate p (scale 0.5 (line-tie))))))

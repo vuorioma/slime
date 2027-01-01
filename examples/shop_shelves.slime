@@ -1,5 +1,4 @@
-; A shop shelf. Every product is one function; the arrays that fill the shelves hold
-; hundreds of them for the price of a few.
+; A shop shelf. Nested arrays repeat a single product across, up and back.
 (def paint-white (material :color [0.9 0.9 0.88] :roughness 0.5))
 (def green (material :color [0.1 0.45 0.2] :roughness 0.4))
 (def tin (material :color [0.8 0.8 0.82] :roughness 0.2 :metallic 1))
@@ -12,10 +11,12 @@
     (paint (ink c) (cylinder :radius 0.072 :height 0.16))
     (paint card (translate [0 0.01 -0.04] (extrude 0.068 (circle :radius 0.04))))))
 
+; The label repeats, so limit it to one square on the front.
+(def label (material :color "textures/oat_milk.png" :scale 0.16 :roughness 0.4))
 (defn carton [c]
-  (union
-    (paint (ink c) (box :size [0.2 0.32 0.09]))
-    (paint card (translate [0 -0.02 -0.044] (extrude 0.006 (union (circle :radius 0.07) (translate [0 0.11] (rectangle :size [0.15 0.03]))))))))
+  (paint (ink c)
+    (paint label :region (translate [0 0 -0.045] (box :size [0.16 0.16 0.02]))
+      (offset 0.006 (box :size [0.188 0.308 0.078])))))
 
 (defn bottle [c]
   (union
@@ -40,7 +41,7 @@
       ; price tags
       (paint card (translate [-1.4 -0.03 -0.105] (array :count 10 :axis [0.31 0 0] (box :size [0.12 0.055 0.01])))))))
 
-(defn shelves []
+(defn shop-shelves []
   (translate [0 -1.15 0]
     (union
       (paint paint-white
@@ -49,11 +50,11 @@
           (mirror [1 0 0] (translate [1.53 1.1 0.2] (box :size [0.06 2.3 0.6])))))
       (paint green (translate [0 2.25 0.15] (box :size [3.12 0.26 0.72])))
       (for [y [0.1 0.65 1.2 1.7]] (board y))
-      (translate [-1.45 0.1 0] (block 9 1 [0.155 0.4 0.2] (bottle [0.1 0.35 0.12])))
-      (translate [0.03 0.1 0] (block 9 1 [0.155 0.4 0.2] (bottle [0.45 0.05 0.08])))
-      (translate [-1.45 0.65 0] (block 6 1 [0.24 0.35 0.2] (carton [0.9 0.55 0.05])))
-      (translate [0.02 0.65 0] (block 6 1 [0.24 0.35 0.2] (carton [0.1 0.25 0.65])))
+      (translate [-1.45 0.1 0] (block 9 1 [0.155 0.35 0.2] (translate [0 -0.015 0] (bottle [0.1 0.35 0.12]))))
+      (translate [0.03 0.1 0] (block 9 1 [0.155 0.35 0.2] (translate [0 -0.015 0] (bottle [0.45 0.05 0.08]))))
+      (translate [-1.45 0.65 0] (block 6 1 [0.24 0.32 0.2] (carton [0.9 0.55 0.05])))
+      (translate [0.02 0.65 0] (block 6 1 [0.24 0.32 0.2] (carton [0.1 0.25 0.65])))
       (translate [-1.45 1.2 0] (block 6 2 [0.16 0.213 0.2] (can [0.75 0.08 0.06])))
       (translate [-0.47 1.2 0] (block 6 2 [0.16 0.213 0.2] (can [0.9 0.7 0.1])))
       (translate [0.5 1.2 0] (block 6 2 [0.16 0.213 0.2] (can [0.1 0.4 0.55])))
-      (translate [-1.45 1.7 0] (block 12 1 [0.242 0.35 0.2] (carton [0.55 0.1 0.35]))))))
+      (translate [-1.45 1.7 0] (block 12 1 [0.242 0.32 0.2] (carton [0.55 0.1 0.35]))))))

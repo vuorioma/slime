@@ -1,0 +1,91 @@
+; Play t to press five buttons. Each target gives the contact point and the
+; direction the button faces. Both the arm and the switches use this table.
+(def targets
+  [[[0.35 0.3 -1.2] [0 1 0]]
+   [[-1.1 0.62 -0.75] [0.5 0.6 0.35]]
+   [[-1.05 0.25 0.6] [0 1 0]]
+   [[0.25 0.8 1.4] [0 0.35 -1]]
+   [[1.25 0.45 0.25] [0 1 0]]])
+
+(def orange (material :color [0.9 0.25 0.025] :roughness 0.32))
+(def steel (material :color [0.52 0.54 0.56] :roughness 0.24 :metallic 1))
+(def dark (material :color [0.035 0.04 0.05] :roughness 0.45))
+(def base (material :color [0.28 0.31 0.34]))
+(def interval 1.6)
+(def cycle (* (count targets) interval))
+
+; Height of the tip above a button during its press. Include the first approach
+; again at the end so that the last move leads back into the first.
+(def press [[0 0.25] [0.35 0] [0.55 0] [0.8 0.25]])
+(def plan
+  (for [i (range (+ 1 (count targets))) [time lift] press]
+    (let [[point facing] (pick targets (mod i (count targets)))
+          up (normalize facing)]
+      [(+ (* i interval) time) [(+ point (* lift up)) up]])))
+
+(defn hinge [at axis r width]
+  (let [end (* width axis)]
+    (union
+      (paint dark (cylinder :radius r :from (- at end) :to (+ at end)))
+      (paint steel (cylinder :radius (* 0.56 r)
+                     :from (- at (* 1.05 end)) :to (+ at (* 1.05 end)))))))
+
+; A bent pose in the vertical plane gives reach the lengths and the bend of
+; the links. The wrist follows the tip at a fixed distance along the tool.
+(def folded [[0 0] [0.393 0.518] [0.989 0.454] [1.2 0]])
+(defn arm [t]
+  (let [[tip direction] (interpolate plan (mod t cycle) :ease "smooth")
+        shoulder [0 0.6 0]
+        wrist (+ tip (* 0.32 (normalize direction)))
+        out (normalize (* (- wrist shoulder) [1 0 1]))
+        axis (cross [0 1 0] out)
+        pose (for [[x y] folded] (+ shoulder (* x out) [0 y 0]))
+        [a b c d] (reach wrist 3 pose)
+        neck (+ tip (* 0.12 (normalize direction)))]
+    (union
+      (paint dark (cylinder :radius 0.36 :from [0 0 0] :to [0 0.12 0]))
+      (paint orange
+        (union :smooth 0.04
+          (cylinder :radius 0.28 :from [0 0.12 0] :to [0 0.3 0])
+          (for [side [-1 1]]
+            (translate (* 0.17 side axis) (capsule :radius 0.07 :from [0 0.25 0] :to a)))))
+      (paint orange
+        (for [[start end r top] [[a b 0.105 0.08] [b c 0.085 0.065] [c d 0.07 0.05]]]
+          (cone :radius r :top top :from start :to end)))
+      (hinge a axis 0.13 0.26)
+      (hinge b axis 0.12 0.12)
+      (hinge c axis 0.1 0.1)
+      (hinge d axis 0.075 0.085)
+      (paint steel
+        (union
+          (cylinder :radius 0.04 :from d :to neck)
+          (cone :radius 0.04 :top 0.008 :from neck :to tip))))))
+
+; The cap travels only the last 0.035. A green indicator stays on after release.
+(defn button [i t]
+  (let [[point facing] (pick targets i)
+        up (normalize facing)
+        since (mod (- t (* interval i)) cycle)
+        lift (min 0.035 (interpolate press since :ease "smooth"))
+        cap (+ point (* lift up))
+        foot (- point (* 0.08 up))
+        [right _ _] (axes up :up [0 0 1])
+        lit (and (>= since 0.35) (< since 1.8))]
+    (union
+      (paint (if lit (material :color [0.03 0.8 0.15] :emission [0 0.4 0.04])
+                     (material :color [0.5 0.035 0.015]))
+        (cylinder :radius 0.075 :from (- cap (* 0.06 up)) :to cap))
+      (paint steel (cylinder :radius 0.12 :from foot :to (- point (* 0.03 up))))
+      ; The screws lie across the face of the switch, even when it tilts.
+      (paint dark
+        (union
+          (for [side [-1 1]]
+            (translate (* side 0.098 right)
+              (cylinder :radius 0.01 :from foot :to (- point (* 0.024 up)))))
+          (cylinder :radius 0.035 :from foot :to (* foot [1 0 1])))))))
+
+(defn robot-arm [[t :default 0.4 :range [0 8]]]
+  (union
+    (arm t)
+    (for [i (range (count targets))] (button i t))
+    (paint base (cylinder :radius 1.9 :from [0 -0.06 0] :to [0 0 0]))))

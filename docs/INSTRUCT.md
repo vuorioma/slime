@@ -106,7 +106,7 @@ A `rotate` by the angles (a, b, c) turns about x, then y, then z, so `q = qz(c) 
 
 ## 4. The instructions
 
-35 of the 64 numbers are used. 0 and 36 to 63 are invalid, so zeroed memory is never a valid program.
+38 of the 64 numbers are used. 0 and 39 to 63 are invalid, so zeroed memory is never a valid program.
 
 **Length** counts all records, the first included. **P** and **R** are 1 when the position and rotation bits are set, and 0 otherwise. **V** is the number of corner records: n with arcs, and n / 2 rounded up without. **Stack** is the change in the number of distances, before any combine. A dash is a word that is written as 0.
 
@@ -115,12 +115,12 @@ A `rotate` by the angles (a, b, c) turns about x, then y, then z, so `q = qz(c) 
 | | **Solids** | | | | | |
 | 1 | `BOX` | half x | half y | half z | 1+P+R | +1 |
 | 2 | `SPHERE` | radius | half length along y, 0 for a ball | - | 1+P+R | +1 |
-| 3 | `CYLINDER` | radius | half height, along y | - | 1+P+R | +1 |
+| 3 | `CYLINDER` | radius | half height, along y | how round its rims are | 1+P+R | +1 |
 | 4 | `CONE` | bottom radius | top radius | half height, along y | 1+P+R | +1 |
 | 5 | `TORUS` | ring radius, around y | tube radius | - | 1+P+R | +1 |
 | | **Profiles** | | | | | |
 | 6 | `CIRCLE` | radius | - | - | 1+P+R | +1 |
-| 7 | `RECTANGLE` | half x | half y | - | 1+P+R | +1 |
+| 7 | `RECTANGLE` | half x | half y | how round its corners are, below 0 how much is cut off | 1+P+R | +1 |
 | 8 | `POLYGON` | u32 n, vertices | u32 1 with arcs, else 0 | - | 1+P+R+V | +1 |
 | 9 | `STROKE` | u32 n, vertices | half width | u32 1 with arcs, else 0 | 1+P+R+V | +1 |
 | | **Profile to solid** | | | | | |
@@ -130,6 +130,7 @@ A `rotate` by the angles (a, b, c) turns about x, then y, then z, so `q = qz(c) 
 | 13 | `REVOLVED` | - | - | - | 1 | 0 |
 | 14 | `SWEEP` | u32 n, path records | u32 1 if closed, else 0 | - | 1+n | +1 |
 | 15 | `TAPERED` | u32 n, path records | width at the end of the path | extent of the profile | 1+n | +1 |
+| 38 | `TRIM` | for the next `EXTRUDE`: as w3 of `RECTANGLE` | safety factor | u32 3 for a path, else 0 | 1 or 4 | 0 |
 | | **Moving** | | | | | |
 | 16 | `MOVE` | x | y | z | 1+R | 0 |
 | 17 | `SCALE` | factor | - | - | 1 | 0 |
@@ -145,8 +146,10 @@ A `rotate` by the angles (a, b, c) turns about x, then y, then z, so `q = qz(c) 
 | 25 | `SCALE_DISTANCE` | factor | - | - | 1 | 0 |
 | 26 | `DISPLACE` | u32 height map; bit 31 set if raw | height of white | width of the image | 1 | 0 |
 | 27 | `CALM` | height the raw maps reach | their smallest scale | - | 1 | 0 |
+| 36 | `CHAMFER_BOX` | most of x + y | most of y + z | most of z + x | 1 | 0 |
+| 37 | `CHAMFER_CONE` | m | most of r + m y | most of m r - y | 1 | 0 |
 | | **The rest** | | | | | |
-| 28 | `SMOOTH` | width of the blend | 1, or -1 to turn the lower operand and the result inside out | 1, or -1 to turn the upper operand inside out | 1 | -1 |
+| 28 | `SMOOTH` | width of the blend, below 0 for a bevel | 1, or -1 to turn the lower operand and the result inside out | 1, or -1 to turn the upper operand inside out | 1 | -1 |
 | 29 | `SEED` | part to grow by | - | - | 1 | +1 |
 | 30 | `REGION` | u32 jump, section 5 | fade | - | 1 | +1 or 0 |
 | 31 | `SKIP_ADD` | margin | centre x | centre y | 2 | 0 |
@@ -155,7 +158,11 @@ A `rotate` by the angles (a, b, c) turns about x, then y, then z, so `q = qz(c) 
 | 34 | `MORPH` | how much the upper operand counts, 0 to 1 | - | - | 1 | -1 |
 | 35 | `WIRE` | u32 n, records of points and arcs | - | - | 1+n | +1 |
 
-`SMOOTH` is a smooth union with 1 and 1, an intersection with -1 and -1, and a difference with -1 and 1. A hard one is a combine instead.
+`SMOOTH` is a smooth union with 1 and 1, an intersection with -1 and -1, and a difference with -1 and 1. A hard one is a combine instead. With `w` the width and `h = max(w - abs(lower - upper), 0)`, a smooth one takes `h * h / (4 * w)` off the smaller distance, and a bevel `h / 2`.
+
+`CHAMFER_BOX` cuts the edges off the `BOX` before it: it takes the largest of its distance and those to 12 planes, which the signs of x, y and z turn into three. `CHAMFER_CONE` does the same to the rims of a `CYLINDER` or `CONE`, where `r` is the distance from the y axis. Both look at the sample, so the solid is moved with a `MOVE`. An edge that is round needs neither: a box and a cone are smaller then, with an `OFFSET`.
+
+`TRIM` comes before the `SLAB`, `SWEEP` or `TAPERED`. `EXTRUDE` joins the distance beyond the ends, `x`, and that to the wall, `y`, as the corner of a box. With a `TRIM` of width `w` it also takes the distance to the edge, if that is larger: `corner(x + w, y + w) - w` for a round one and `x + y + |w|` for a cut one, times the safety factor. Leaning walls and bends near an end make that grow too fast otherwise. For a path three records follow: the planes of its first and its last end, as what to multiply x, y, z and 1 with, and then up to which place along the path the first counts and from which the last. There `x` is how far the sample is beyond that plane. The `EXTRUDE` uses the `TRIM` up. Only a model with one of these three gets the shader that knows them.
 
 `MORPH` does `d = mix(lower, upper, w1)`. Both operands are measured in full, so neither has a `SKIP` around it. Only a model with a `MORPH` gets the shader that knows it.
 

@@ -11,10 +11,10 @@
 (defn power [x n] (if (> n 0) (* x (power x (- n 1))) 1))
 
 (defn bar [i]
-  (let [long (* 1.5 (power 0.97153 (nth scale-steps i)))]
+  (let [long (* 1.5 (power 0.97153 (pick scale-steps i)))]
     (translate [(* 0.36 (- i 3.5)) 0 0]
       (union
-        (paint (material :color (nth colours i) :roughness 0.25)
+        (paint (material :color (pick colours i) :roughness 0.25)
           (difference
             (offset 0.02 (box :size [0.26 0.04 long]))
             ; hollowed underneath, which is how a bar is tuned
@@ -32,7 +32,7 @@
       (for [i (range 8)] (bar i))
       (paint pine
         (union
-          (mirror [0 0 1] (box :size [0.09 0.12] :from [-1.5 -0.13 0.54] :to [1.5 -0.13 0.36]))
+          (mirror [0 0 1] (box :size [0.09 0.12] :from [-1.5 -0.1 0.54] :to [1.5 -0.1 0.36]))
           (for [x [-1.5 1.5]] (box :size [0.12 0.1] :from [x -0.13 -0.62] :to [x -0.13 0.62]))))
       (mallet [-0.95 0.14 -0.1] [0.35 0.3 -0.95] [0.8 0.1 0.08])
       (mallet [0.55 0.14 0.05] [1.6 0.35 -0.75] [0.1 0.25 0.7]))))

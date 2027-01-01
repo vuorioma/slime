@@ -43,10 +43,12 @@ fn named(op: &Instruction) -> String {
         BOX => ("BOX", 3),
         SPHERE if op[2] != 0 => ("SPHERE", 2),
         SPHERE => ("SPHERE", 1),
+        CYLINDER if op[3] != 0 => ("CYLINDER", 3),
         CYLINDER => ("CYLINDER", 2),
         CONE => ("CONE", 3),
         TORUS => ("TORUS", 2),
         CIRCLE => ("CIRCLE", 1),
+        RECTANGLE if op[3] != 0 => ("RECTANGLE", 3),
         RECTANGLE => ("RECTANGLE", 2),
         POLYGON => return format!("POLYGON {} corners", op[1]),
         STROKE => return format!("STROKE {} corners, half width {b}", op[1]),
@@ -88,7 +90,14 @@ fn named(op: &Instruction) -> String {
                 (true, true) => "intersection",
                 (true, false) => "difference",
             };
-            return format!("SMOOTH {what}, {a} wide");
+            let how = if a < 0.0 { " with a bevel" } else { "" };
+            return format!("SMOOTH {what}{how}, {} wide", a.abs());
+        }
+        CHAMFER_BOX => ("CHAMFER_BOX", 3),
+        CHAMFER_CONE => ("CHAMFER_CONE", 3),
+        TRIM => {
+            let how = if a < 0.0 { "cut off" } else { "round" };
+            return format!("TRIM {how} by {}", a.abs());
         }
         MORPH => ("MORPH", 1),
         WIRE => return format!("WIRE of {} arcs", op[1] / 2),
@@ -144,6 +153,11 @@ fn data(op: &Instruction, records: &[Instruction]) -> Vec<String> {
         ARRAY => numbers("step", record, 3),
         WIRE if (i - own).is_multiple_of(2) => numbers("point and radius", record, 4),
         WIRE => numbers("arc and how fast the radius grows", record, 4),
+        TRIM if i == 2 => {
+            let [below, above, ..] = record.map(f32::from_bits);
+            format!("  first end up to {below} along the path, last end from {above}")
+        }
+        TRIM => numbers(["plane of the first end", "plane of the last end"][i], record, 4),
         _ if i % 2 == 0 => numbers("point", record, 3),
         _ => numbers("side", record, 3),
     };

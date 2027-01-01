@@ -2,11 +2,11 @@
 (def grass (material :color [0.1 0.15 0.05] :roughness 0.95))
 (def snow (material :color [0.88 0.92 0.97] :roughness 0.6))
 ; The image is brown, so take only its red, as a grey.
-(def rock (material :color (* [0.9 0.88 0.85] (nth (image "textures/rock.png" :scale 0.8 :mapping "triplanar") 0)) :roughness 0.95))
+(def rock (material :color (* [0.9 0.88 0.85] (x (image "textures/rock.png" :scale 0.8 :mapping "triplanar"))) :roughness 0.95))
 
 (defn mountain [[height :default 1.7 :range [0.5 4]] [blend :default 0.03 :range [0 0.15]]]
   (let [foot 0.2 ; the top of the box, which the image pushes up by the height at most
-        up (/ (- (nth position 1) foot) height) ; 0 at the foot, 1 at the peak
+        up (/ (- (y position) foot) height) ; 0 at the foot, 1 at the peak
         a (/ 1 3)
         b (/ 2 3)
         ground (interpolate [[(- a blend) grass] [(+ a blend) rock]

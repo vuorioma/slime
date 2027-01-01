@@ -1,5 +1,4 @@
-; Lathe work: the outline of a pin is a path of Bezier curves. The bands are thin
-; slices of the same pin, a hair larger.
+; Turn the outline of one pin, paint its two bands and set it in triangular rows.
 (def white (material :color [0.93 0.92 0.85] :roughness 0.24))
 (def red (material :color [0.68 0.02 0.03] :roughness 0.26))
 (def purple (material :color [0.12 0.05 0.3] :roughness 0.12))
@@ -13,12 +12,9 @@
         (bezier [0.17 1.7] [0.17 1.84] [0.08 1.92] [-0.01 1.92])))))
 
 (defn pin []
-  (union
-    (paint white (body))
-    (paint red
-      (intersection
-        (offset 0.004 (body))
-        (union (for [y [1.2 1.42]] (translate [0 y 0] (box :size [1 0.09 1]))))))))
+  (paint white
+    (paint red :region (for [y [1.2 1.42]] (translate [0 y 0] (box :size [1 0.09 1])))
+      (body))))
 
 (defn ball []
   (paint purple
@@ -27,10 +23,10 @@
       (for [[x z] [[-0.1 0.08] [0.1 0.08] [0 -0.18]]]
         (cylinder :radius 0.06 :from [x 0.25 z] :to [(* 1.6 x) 1 (* 1.6 z)])))))
 
-(defn bowling [[rows :default 4]]
+(defn bowling [[rows :default 4 :range [1 4]]]
   (translate [0 -0.8 0.6]
     (union
-      (paint lane (translate [0 -0.05 -0.6] (box :size [3.4 0.1 5])))
+      (paint lane (translate [0 -0.05 -0.25] (box :size [3.4 0.1 6.4])))
       ; a triangle of pins, one more in every row
       (for [row (range rows) i (range (+ row 1))]
         (translate [(* 0.8 (- i (/ row 2))) 0 (* 0.7 row)] (pin)))

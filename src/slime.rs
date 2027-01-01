@@ -16,6 +16,7 @@ pub mod measure;
 #[cfg(not(test))]
 mod measure;
 mod memory;
+mod painted;
 mod params;
 mod reach;
 mod syntax;
@@ -103,7 +104,8 @@ pub enum Color {
     Texture(String),
 }
 
-/// The material of what nothing painted: slot 0.
+/// The material of slot 0: of what a cutter without paint has cut, if nothing around
+/// it is painted either.
 impl Default for Material {
     fn default() -> Self {
         Self {
@@ -177,7 +179,7 @@ pub struct Program {
     /// world's axes. Meshing samples this box.
     pub span: [[f32; 3]; 2],
     /// Every material that the model uses. PAINT names one by its place
-    /// here. The first is the default material, for what nothing painted.
+    /// here. The first is the default material.
     pub materials: Vec<Material>,
     /// The image of each material that has a texture for its colour.
     pub images: Vec<Option<Arc<Image>>>,
@@ -196,6 +198,8 @@ pub struct Program {
     pub entry: String,
     /// Tells the programs apart that this run has built.
     number: u64,
+    /// Whether what nothing has painted is drawn too. Only tests ask for that.
+    bare: bool,
     source: String,
     /// Where the paths of textures start: the folder of the source file.
     folder: PathBuf,
@@ -208,14 +212,15 @@ impl Program {
         crate::texture::layers(&[&self.images[..], &self.maps].concat())
     }
 
-    /// Whether it has a TAPERED, a MORPH, and a WIRE.
-    pub fn rare(&self) -> [bool; 3] {
-        let mut found = [false; 3];
+    /// Whether it has a TAPERED, a MORPH, a WIRE, and something that cuts edges.
+    pub fn rare(&self) -> [bool; 4] {
+        let mut found = [false; 4];
         for (_, op) in instructions(&self.ops) {
             let number = Word(op[0]).number();
             found[0] |= number == TAPERED;
             found[1] |= number == MORPH;
             found[2] |= number == WIRE;
+            found[3] |= matches!(number, CHAMFER_BOX | CHAMFER_CONE | TRIM);
         }
         found
     }
@@ -303,7 +308,8 @@ impl Program {
     /// function calls that a changed value reaches are worked out again. On an
     /// error the program is left as it was.
     pub fn refresh(&mut self) -> Result<()> {
-        *self = encode_with(&self.source, &self.entry, &self.params, &self.folder)?;
+        let (source, entry) = (&self.source, &self.entry);
+        *self = encode_as(source, entry, &self.params, &self.folder, self.bare)?;
         Ok(())
     }
 
@@ -432,6 +438,8 @@ struct Node {
     carded: bool,
     /// Whether there is nothing but cards in it.
     only_cards: bool,
+    /// How much of it would be drawn by itself.
+    painted: painted::Painted,
     /// The call that made it, and whether it or a shape in it has one. Only
     /// --boxes asks for tags.
     tag: Option<Rc<boxes::Tag>>,
@@ -513,6 +521,7 @@ impl Node {
             tagged,
             carded: cards::within(&kind)?,
             only_cards: cards::only(&kind),
+            painted: painted::within(&kind),
             displaced,
             dim,
             bound: bounds::of(dim, radius, &kind, true),
@@ -562,10 +571,15 @@ thread_local! {
     static MEMORY: RefCell<Option<Memory>> = const { RefCell::new(None) };
 }
 
-/// Tests call their entry function `myshape`.
+/// Tests call their entry function `myshape`. Most are about forms, and see them
+/// without painting them.
 #[cfg(test)]
 pub fn encode(source: &str) -> Result<Program> {
-    encode_with(source, "myshape", &[], Path::new(""))
+    encode_bare(source, "myshape", Path::new(""))
+}
+#[cfg(test)]
+pub fn encode_bare(source: &str, entry: &str, folder: &Path) -> Result<Program> {
+    encode_as(source, entry, &[], folder, true)
 }
 
 /// Forgets what building the last program has left, so that the next one is
@@ -585,11 +599,21 @@ pub fn encode_with(
     chosen: &[Parameter],
     folder: &Path,
 ) -> Result<Program> {
+    encode_as(source, entry, chosen, folder, false)
+}
+
+fn encode_as(
+    source: &str,
+    entry: &str,
+    chosen: &[Parameter],
+    folder: &Path,
+    bare: bool,
+) -> Result<Program> {
     let mut old = MEMORY.take().filter(|m| m.folder == folder);
     if let Some(memory) = &mut old {
         match memory.edit(source) {
             Ok(true) if memory.next() => {
-                if let Ok(program) = build(memory, entry, chosen) {
+                if let Ok(program) = build(memory, entry, chosen, bare) {
                     MEMORY.set(old);
                     return Ok(program);
                 }
@@ -605,7 +629,7 @@ pub fn encode_with(
     // What is out of use can be in the way, so an error only counts if it
     // comes without a memory too.
     let built = Memory::new(source, folder).and_then(|mut memory| {
-        let program = build(&mut memory, entry, chosen)?;
+        let program = build(&mut memory, entry, chosen, bare)?;
         Ok((program, memory))
     });
     match built {
@@ -620,7 +644,7 @@ pub fn encode_with(
     }
 }
 
-fn build(memory: &mut Memory, entry: &str, chosen: &[Parameter]) -> Result<Program> {
+fn build(memory: &mut Memory, entry: &str, chosen: &[Parameter], bare: bool) -> Result<Program> {
     static BUILT: AtomicU64 = AtomicU64::new(0);
     let (whole, params) = eval::construct(memory, entry, chosen, None)?;
     if whole.dim != 3 {
@@ -628,6 +652,13 @@ fn build(memory: &mut Memory, entry: &str, chosen: &[Parameter]) -> Result<Progr
             "{entry} returns a profile. Use extrude or revolve to make a solid"
         ));
     }
+    let whole = if bare { Some(whole) } else { painted::only(&whole)? };
+    let whole = whole.ok_or_else(|| {
+        format!(
+            "nothing in {entry} is painted, so there is nothing to see. \
+             Paint it, as in (paint (material :color [1 0 0]) shape)"
+        )
+    })?;
     let [solid, volume] = match cards::solids(&whole)? {
         Some(solid) => volumes::part(&solid, &memory.materials)?,
         None => [None, None],
@@ -790,6 +821,7 @@ fn build(memory: &mut Memory, entry: &str, chosen: &[Parameter]) -> Result<Progr
         missing,
         entry: entry.to_owned(),
         number,
+        bare,
         source: memory.source.clone(),
         folder: memory.folder.clone(),
     })

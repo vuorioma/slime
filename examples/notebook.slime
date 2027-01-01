@@ -1,19 +1,18 @@
-; A wire coil is one long sweep. A pencil is a hexagon, cut to a point by a cone.
+; A wire coil follows a helix. A pencil is a hexagon, cut to a point by a cone.
 (def red (material :color [0.7 0.1 0.1] :roughness 0.6))
 (def paper (material :color [0.93 0.93 0.88] :roughness 0.85))
 (def ink (material :color [0.35 0.5 0.75] :roughness 0.8))
-(def wire (material :color [0.8 0.8 0.82] :roughness 0.15 :metallic 1))
+(def steel (material :color [0.8 0.8 0.82] :roughness 0.15 :metallic 1))
 (def yellow (material :color [0.95 0.65 0.05] :roughness 0.35))
 (def wood (material :color [0.85 0.65 0.42] :roughness 0.8))
 (def lead (material :color [0.06 0.06 0.07] :roughness 0.4))
 (def pink (material :color [0.9 0.45 0.5] :roughness 0.8))
 
 (defn coil [turns length r]
-  (sweep
-    (polyline (for [i (range (+ 1 (* 10 turns)))]
-      (let [a (* i (/ tau 10))]
-        [(* length (- (/ i (* 10 turns)) 0.5)) (* r (cos a)) (* r (sin a))])))
-    (circle :radius 0.014)))
+  (wire :radius 0.014
+    (path :tolerance 0.0025 (for [i (range (+ 1 (* 8 turns)))]
+      (let [a (+ (/ pi 2) (* i (/ tau 8)))]
+        [(* length (- (/ i (* 8 turns)) 0.5)) (* r (cos a)) (* r (sin a))])))))
 
 ; Along x, with the point at the right.
 (defn pencil [length]
@@ -24,21 +23,22 @@
       (paint yellow (intersection rod (union sharp (box :size 1 :from [(- half) 0 0] :to [(- half 0.3) 0 0]))))
       (paint wood (intersection rod (offset 0.002 sharp) (box :size 1 :from [(- half 0.24) 0 0] :to [half 0 0])))
       (paint lead (cone :radius 0.033 :top 0.004 :from [(- half 0.09) 0 0] :to [(+ half 0.01) 0 0]))
-      (paint wire (cylinder :radius 0.08 :from [(- -0.12 half) 0 0] :to [(- half) 0 0]))
+      (paint steel (cylinder :radius 0.08 :from [(- -0.12 half) 0 0] :to [(- half) 0 0]))
       (paint pink (capsule :radius 0.07 :from [(- -0.18 half) 0 0] :to [(- half) 0 0])))))
 
-(defn notebook [[turns :default 26]]
-  (rotate [-0.6 0.25 0]
-    (union
-      (difference
-        (union
-          (paint red (for [y [-0.09 0.09]] (translate [0 y 0] (extrude 0.03 :axis [0 1 0] (offset 0.06 (rectangle :size [2.5 1.9]))))))
-          (paint paper (translate [0 0 -0.02] (box :size [2.54 0.15 1.9]))))
-        ; one hole in every turn of the wire
-        (array :count turns :axis [(/ 2.4 turns) 0 0]
-          (translate [(+ -1.2 (/ 1.2 turns)) 0 0.92] (box :size [0.045 1 0.05]))))
-      (paint wire (translate [0 0 0.99] (coil turns 2.4 0.14)))
-      ; the cover has a label, with lines to write on
-      (paint paper (translate [0 0.107 -0.2] (box :size [1.3 0.008 0.7])))
-      (paint ink (for [i (range 4)] (translate [0 0.112 (- (* 0.14 i) 0.4)] (box :size [1.1 0.006 0.01]))))
-      (translate [0.1 0.18 -0.62] (rotate [0.1 0.35 0] (pencil 1.7))))))
+(defn notebook [[turns :default 26 :range [10 32]]]
+  (let [turns (floor turns)]
+    (rotate [-0.6 0.25 0]
+      (union
+        (difference
+          (union
+            (paint red (for [y [-0.09 0.09]] (translate [0 y 0] (extrude 0.03 :axis [0 1 0] (offset 0.06 (rectangle :size [2.5 1.9]))))))
+            (paint paper (translate [0 0 -0.02] (box :size [2.54 0.15 1.9]))))
+          ; one hole in every turn of the wire
+          (array :count turns :axis [(/ 2.4 turns) 0 0]
+            (translate [(+ -1.2 (/ 1.2 turns)) 0 0.88] (box :size [0.07 1 0.12]))))
+        (paint steel (translate [0 0 0.99] (coil turns 2.4 0.14)))
+        ; the cover has a label, with lines to write on
+        (paint paper (translate [0 0.107 -0.2] (box :size [1.3 0.008 0.7])))
+        (paint ink (for [i (range 4)] (translate [0 0.112 (- (* 0.14 i) 0.4)] (box :size [1.1 0.006 0.01]))))
+        (translate [0.1 0.18 -0.62] (rotate [0.1 0.35 0] (pencil 1.7)))))))

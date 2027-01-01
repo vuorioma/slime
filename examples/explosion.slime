@@ -1,4 +1,4 @@
-; A blast in the desert, made of volumes. One slider, age, takes it from a flash to a cold cloud.
+; Play t to see the spark, expanding fireball and cooling smoke.
 (def rock (material :color [0.12 0.1 0.09] :roughness 0.95))
 (def spark (material :color [0 0 0] :emission [30 12 3]))
 
@@ -29,10 +29,10 @@
     (union :smooth 0.25
       (cone :radius (* 0.75 grown) :top (* 0.45 grown) :from [0 0 0] :to [0 high 0])
       (for [i (range 24)]
-        (let [turn (* tau (randf [i 1]))
-              far (* grown (sqrt (randf [i 2])))]
-          (translate [(* far (cos turn)) (+ high (* 0.9 grown (randf [i 3]))) (* far (sin turn))]
-            (sphere :radius (* grown (+ 0.3 (* 0.3 (randf [i 4])))))))))))
+        (let [turn (randf 0 tau [i 1])
+              far (* grown (sqrt (randf 0 1 [i 2])))]
+          (translate [(* far (cos turn)) (+ high (* grown (randf 0 0.9 [i 3]))) (* far (sin turn))]
+            (sphere :radius (* grown (randf 0.3 0.6 [i 4])))))))))
 
 ; Dust that the blast drives over the ground.
 (defn dust [age]
@@ -44,24 +44,16 @@
 ; Thrown out from the middle, and pulled back down.
 (defn thrown [n age seed piece]
   (for [i (range n)]
-    (let [turn (* tau (randf [seed i 1]))
-          out (* age (+ 1.5 (* 4 (randf [seed i 2]))))
-          up (- (* age (+ 3 (* 6 (randf [seed i 3])))) (* 4 age age))]
+    (let [turn (randf 0 tau [seed i 1])
+          out (* age (randf 1.5 5.5 [seed i 2]))
+          up (- (* age (randf 3 9 [seed i 3])) (* 4 age age))]
       (translate [(* out (cos turn)) (max 0.03 up) (* out (sin turn))]
-        (rotate [(* tau (randf [seed i 5])) turn 0]
-          (scale (+ 0.4 (randf [seed i 4])) piece))))))
+        (rotate [(randf 0 tau [seed i 5]) turn 0]
+          (scale (randf 0.4 1.4 [seed i 4]) piece))))))
 
-(defn ground []
-  (let [[x _ z] position
-        scorched (+ (length [x z]) (* 1.5 (noise 0.7 :detail 5)))]
-    (paint (material :roughness 0.95 :bump (* 0.03 (noise 0.15 :detail 4))
-             :color (interpolate [[1.6 [0.03 0.025 0.02]] [3.2 [0.42 0.32 0.21]]] scorched))
-      (translate [0 -0.2 0] (box :size [30 0.4 30])))))
-
-(defn explosion [[age :default 0.35 :range [0.02 1]]]
+(defn explosion [[t :default 0.35 :range [0.02 1]]]
   (union
-    (ground)
-    (paint (blast age) (cloud age))
-    (dust age)
-    (paint rock (thrown 40 age 1 (box :size [0.12 0.08 0.1])))
-    (paint spark (thrown 70 age 2 (sphere :radius 0.014)))))
+    (paint (blast t) (cloud t))
+    (dust t)
+    (paint rock (thrown 40 t 1 (box :size [0.12 0.08 0.1])))
+    (paint spark (thrown 70 t 2 (sphere :radius 0.014)))))

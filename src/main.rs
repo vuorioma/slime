@@ -119,7 +119,7 @@ struct App {
 /// directory. It is build output, so git ignores it.
 const SESSION_FILE: &str = "target/session/scratchpad.slime";
 /// What that file holds each time the viewer starts without a file.
-const SESSION: &str = "(defn scratchpad []\n  (rotate [0.5 0.6 0] (box)))\n";
+const SESSION: &str = "(def grey (material :color [0.8 0.8 0.8]))\n\n(defn scratchpad []\n  (paint grey (rotate [0.5 0.6 0] (box))))\n";
 
 /// The panel's only font. Its glyphs are 13 pixels tall when the em size,
 /// which is what egui takes, is 16. At other sizes it blurs.
@@ -1758,7 +1758,7 @@ mod tests {
 
     #[test]
     fn a_click_turns_a_boolean_over() {
-        let source = "(defn myshape [[open :default true]] (if open (sphere) (box)))";
+        let source = "(defn myshape [[open :default true]] (paint (material) (if open (sphere) (box))))";
         let mut program = slime::encode_with(source, "myshape", &[], "".as_ref()).unwrap();
         let ctx = egui::Context::default();
         let frame = |events: Vec<egui::Event>, p: &mut slime::Parameter| {

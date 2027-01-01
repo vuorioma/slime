@@ -410,6 +410,8 @@ pub(super) fn find(
             "{entry} returns a profile. Use extrude or revolve to make a solid"
         ));
     }
+    // What is not drawn is no part. Without any paint, all of it is meant.
+    let whole = painted::only(&whole)?.unwrap_or(whole);
     let mut found = Parts {
         solid,
         ..Parts::default()
@@ -427,7 +429,8 @@ pub(super) fn find(
     for path in &wanted.0 {
         if !(0..found.parts.len()).any(|i| found.fits(i, path)) {
             return Err(format!(
-                "--boxes: {entry} has no part {}. Nothing in it calls that, or it makes no solid",
+                "--boxes: {entry} has no part {}. Nothing in it calls that, it makes no solid, \
+                 or that is not painted",
                 path.join("/")
             ));
         }

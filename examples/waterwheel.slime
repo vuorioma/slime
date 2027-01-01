@@ -35,7 +35,9 @@
     (box :size [0.5 0.24] :from [-1.7 1.42 0] :to [-0.15 1.32 0])
     (box :size [0.42 0.2] :from [-1.8 1.48 0] :to [0 1.36 0])))
 
-(defn waterwheel [[buckets :default 20] [spokes :default 8] [turn :default 0.1]]
+(defn waterwheel [[buckets :default 20 :range [10 24]]
+                  [spokes :default 8 :range [4 12]]
+                  [turn :default 0.1 :range [0 6.2832]]]
   (translate [0 -0.1 0]
     (union
       (rotate [0 0 turn] (wheel buckets spokes))

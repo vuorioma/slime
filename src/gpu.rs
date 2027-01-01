@@ -38,6 +38,8 @@ pub struct Extras {
     morphed: bool,
     /// It has a WIRE.
     wired: bool,
+    /// It has a CHAMFER_BOX, a CHAMFER_CONE or a TRIM.
+    cut: bool,
     /// It has a material with fields.
     graded: bool,
     /// It has volumes.
@@ -48,15 +50,16 @@ pub struct Extras {
 
 impl Extras {
     /// How many there are of them.
-    const KINDS: usize = 128;
+    const KINDS: usize = 256;
 
     fn of(program: &Program) -> Self {
-        let [tapered, morphed, wired] = program.rare();
+        let [tapered, morphed, wired, cut] = program.rare();
         Self {
             displaced: !program.heights.is_empty(),
             tapered,
             morphed,
             wired,
+            cut,
             graded: program.materials.iter().any(|m| m.fields.is_some()),
             filled: program.volumes.is_some(),
             probed: program.materials.iter().any(|m| m.fields.as_ref().is_some_and(|f| f.probes())),
@@ -68,6 +71,7 @@ impl Extras {
             self.tapered,
             self.morphed,
             self.wired,
+            self.cut,
             self.graded,
             self.filled,
             self.probed,
@@ -230,7 +234,12 @@ fn assembled(trace: &str, extras: Extras, carded: bool, triplanar: bool, orm: bo
     let (interpreter, taper) = if extras.tapered {
         (INTERPRETER.to_owned(), TAPER)
     } else {
-        (without(INTERPRETER, &["// taper", "// taper uv"]), "")
+        (without(INTERPRETER, &["// taper", "// taper uv", "// cut taper", "// sharp taper"]), "")
+    };
+    let interpreter = if extras.cut {
+        without(&interpreter, &["// sharp", "// sharp taper"])
+    } else {
+        without(&interpreter, &["// cut", "// cut taper"])
     };
     let interpreter = if extras.morphed {
         interpreter

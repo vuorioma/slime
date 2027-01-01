@@ -679,6 +679,61 @@ pub fn widths(points: &[Point], end: f32) -> Vec<f32> {
     walked.iter().map(at).collect()
 }
 
+/// How far the mitre between two pieces leans, as a tangent.
+fn lean(a: Point, b: Point) -> f32 {
+    let cosine = dot(a, b) / (length(a) * length(b));
+    ((1.0 - cosine).max(0.0) / (1.0 + cosine).max(1e-4)).sqrt()
+}
+
+/// The planes at the two ends of a path: what to multiply x, y, z and 1 with for how
+/// far a point is beyond it. Then up to which place along the path the first
+/// counts, and from which the last. Farther in, a profile with this reach is all
+/// more than `deep` behind the plane, and the path can even come back to it.
+/// Also returns how much the path turns until there, as a sine.
+pub fn ends(
+    points: &[Point],
+    widths: &[f32],
+    extent: f32,
+    deep: f32,
+) -> ([[f32; 4]; 3], f32) {
+    let reach = extent * widths.iter().fold(0.0, |a: f32, b| a.max(*b));
+    let one = |points: &mut dyn Iterator<Item = &Point>| {
+        let mut from = *points.next().unwrap();
+        let (start, mut first) = (from, None);
+        let (mut walked, mut most) = (0.0f32, 0.0f32);
+        for to in points {
+            let way = sub(*to, from);
+            let size = length(way);
+            let way = way.map(|x| x / size);
+            let first = *first.get_or_insert(way);
+            let cosine = dot(way, first).min(1.0);
+            if cosine < 1e-3 {
+                return [walked, 1.0];
+            }
+            let sine = (1.0 - cosine * cosine).sqrt();
+            most = most.max(sine);
+            let left = (deep + reach * sine - dot(sub(from, start), first)) / cosine;
+            if left <= size {
+                return [walked + left.max(0.0), most];
+            }
+            walked += size;
+            from = *to;
+        }
+        [walked, most]
+    };
+    let (a, b) = (one(&mut points.iter()), one(&mut points.iter().rev()));
+    let plane = |end: Point, before: Point| {
+        let way = sub(end, before);
+        let way = way.map(|x| x / length(way));
+        [way[0], way[1], way[2], -dot(way, end)]
+    };
+    let last = points.len() - 1;
+    let long: f32 = points.windows(2).map(|p| length(sub(p[1], p[0]))).sum();
+    let places = [a[0], long - b[0], 0.0, 0.0];
+    let planes = [plane(points[0], points[1]), plane(points[last], points[last - 1])];
+    ([planes[0], planes[1], places], a[1].max(b[1]))
+}
+
 /// How fast the distance to a tapered sweep grows at most, where 1 is right:
 /// as it is, and once each piece is corrected for its own slope.
 /// `widths` says how wide the profile is at each point and `extent` is its
@@ -686,11 +741,6 @@ pub fn widths(points: &[Point], end: f32) -> Vec<f32> {
 /// width changes faster there.
 pub fn slant(points: &[Point], widths: &[f32], extent: f32) -> [f32; 2] {
     let ways: Vec<Point> = points.windows(2).map(|p| sub(p[1], p[0])).collect();
-    // How far the mitre between two pieces leans, as a tangent.
-    let lean = |a: Point, b: Point| {
-        let cosine = dot(a, b) / (length(a) * length(b));
-        ((1.0 - cosine).max(0.0) / (1.0 + cosine).max(1e-4)).sqrt()
-    };
     let mut most = [1.0f32; 2];
     for (i, way) in ways.iter().enumerate() {
         let size = length(*way);

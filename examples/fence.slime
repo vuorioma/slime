@@ -14,7 +14,7 @@
     (box :size 0.11 :from [0 0 0.06] :to [0 (+ tall 0.1) 0.06])
     (extrude :from [0 (+ tall 0.1) 0.06] :to [0 (+ tall 0.2) 0.06] :taper 0 (rectangle :size 0.15))))
 
-(defn fence [[gap :default 0.16] [tall :default 0.7]]
+(defn fence [[gap :default 0.16 :range [0.12 0.3]] [tall :default 0.7 :range [0.6 1.1]]]
   (translate [0 -0.4 0]
     (union
       (paint white

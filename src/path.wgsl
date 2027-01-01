@@ -605,7 +605,8 @@ fn quick_march(start: vec3f, way: vec3f, far: f32, nearest: f32) -> Met {
         within = 2.002 * raw + 0.00001 * t + 2.0 * grain(p) + 2.0 * near;
         within = max(within, max(grain(p), 0.0003 * (far + t))); // displace
     }
-    return Met(t, 0.0, -1);
+    // Out of steps, maybe in the open. Something is this near, so that its normal and its paint are found.
+    return Met(t, within, -1);
 }
 // How near to a surface a quick ray has to come, in cells.
 const ROUGHLY = 0.08;
@@ -891,11 +892,23 @@ fn followed(eye: vec3f, ray: vec3f, sample: u32, first_seed: u32) -> vec3f {
         var p = start + way * met.t;
         if on_card { // flat
             // No rays go on from a card. It is lit as in the Fast view, and so half the light on // flat
-            // its back comes through. // flat
+            // its back comes through. One quick ray finds whether a solid keeps the sun away, // flat
+            // and the grid of the solids how much of the sky they hide. Cards do neither. // flat
             seen_colour = min(left * leaf_colour, vec3f(1.0)); // flat
             seen_normal = leaf_normal; // flat
             let facing = dot(leaf_normal, frame.light.xyz); // flat
-            return light + left * leaf_colour * daylight(leaf_normal, max(facing, -0.5 * facing)); // flat
+            let around = daylight(leaf_normal, 0.0); // flat
+            var direct = daylight(leaf_normal, max(facing, -0.5 * facing)) - around; // flat
+            let gap = 4.0 * max(grain(p), 0.0003 * (far + met.t)); // flat
+            let side = select(-leaf_normal, leaf_normal, facing > 0.0); // flat
+            records = vec2u(0u, glass.first); // flat glass
+            if quick_march(p + gap * side, frame.light.xyz, far + met.t, FAR).found != 0 { direct = vec3f(0.0); } // flat
+            var open = 1.0; // flat
+            if cell_size() > 0.0 { // flat
+                let high = 3.0 * cell_size(); // flat
+                open = clamp(between(p + vec3f(0.0, high, 0.0), OF_SOLIDS).x / high, 0.0, 1.0); // flat
+            } // flat
+            return light + left * leaf_colour * (around * mix(0.35, 1.0, open) + direct); // flat
         } // flat
         far += met.t;
         var spread = max(grain(p), 0.0003 * far);
@@ -903,6 +916,8 @@ fn followed(eye: vec3f, ray: vec3f, sample: u32, first_seed: u32) -> vec3f {
         // The grid is too coarse for the normal of what is near for its size.
         let exactly = first || cell_size() <= 0.0 || cell_size() > 0.02 * far;
         if exactly { normal = normal_near(p, met.d, spread); } else { normal = quick_normal(p, way); }
+        // In the middle between surfaces there may be none.
+        if !(dot(normal, normal) < 2.0) { normal = -way; }
         if !first { spread = max(spread, min(0.05 * cell_size(), 0.002 * far)); }
         material = material_at(surface_within(p, max(met.d, 0.0) + spread), p, normal, 3.0 * spread);
         if flipped { normal = -normal; } // glass
@@ -950,7 +965,9 @@ fn followed(eye: vec3f, ray: vec3f, sample: u32, first_seed: u32) -> vec3f {
         if in_glass { matte *= 1.0 - material.emission.w; } // glass
         let shiny = dot(shine, vec3f(1.0 / 3.0));
         let dull = dot(matte, vec3f(1.0 / 3.0));
-        let chance = select(clamp(shiny / max(shiny + dull, 0.000001), 0.1, 0.9), 1.0, dull <= 0.0);
+        // What a smooth surface mirrors is seen sharply, and so is its noise.
+        let least = select(0.1, 0.5, first && roughness < SHARP);
+        let chance = select(clamp(shiny / max(shiny + dull, 0.000001), least, 0.9), 1.0, dull <= 0.0);
         finish = Finish(front, matte, alpha * alpha, chance, from_here);
         beginning = p + 2.0 * spread * normal;
         met_at = p;
