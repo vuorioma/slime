@@ -8,8 +8,9 @@ use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 
 #[cfg(windows)]
 const FILE: &str = "OpenImageDenoise.dll";
+/// It looks for the libraries that it needs in `../lib`, so the folder has to have that name.
 #[cfg(not(windows))]
-const FILE: &str = "libOpenImageDenoise.so";
+const FILE: &str = "lib/libOpenImageDenoise.so";
 
 /// Where the library is, if it is there: in a folder `oidn` beside the program,
 /// or up to two folders above, which is the project's when cargo built it.

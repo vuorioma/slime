@@ -20,11 +20,12 @@ fi
 # Without its symbolic links, so that the folder can also be made on Windows.
 tar xzf "$work/oidn.tar.gz" -C "$work" --wildcards "$name/lib/libOpenImageDenoise*.so.$version" \
     "$name/lib/libtbb.so.12.*" "$name/doc/LICENSE.txt" "$name/doc/third-party-programs*.txt"
-mkdir -p "$folder"
+# The libraries find each other only in a folder with the name lib.
+mkdir -p "$folder/lib"
 lib=$work/$name/lib
-cp "$lib/libOpenImageDenoise.so.$version" "$folder/libOpenImageDenoise.so"
+cp "$lib/libOpenImageDenoise.so.$version" "$folder/lib/libOpenImageDenoise.so"
 cp "$lib/libOpenImageDenoise_core.so.$version" "$lib/libOpenImageDenoise_device_cpu.so.$version" \
-    "$lib/libOpenImageDenoise_device_cuda.so.$version" "$folder"
-cp "$lib"/libtbb.so.12.* "$folder/libtbb.so.12"
+    "$lib/libOpenImageDenoise_device_cuda.so.$version" "$folder/lib"
+cp "$lib"/libtbb.so.12.* "$folder/lib/libtbb.so.12"
 cp "$work/$name"/doc/*.txt "$folder"
 echo "It is in $folder"
