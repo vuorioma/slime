@@ -69,17 +69,29 @@ fn reference(page: &str) -> String {
         let (title, section) = between(section, ">", "</h2>").unwrap();
         text += &format!("\n## {title}\n");
         let (intro, _) = section.split_once("<table").unwrap();
+        let intro = intro.split("<h3>").next().unwrap();
         if !intro.trim().is_empty() {
             text += &format!("\n{}\n", markdown(intro, " "));
         }
         let mut listing = false;
-        for row in section.split("<tr").skip(1) {
-            let cells = cells(row);
-            if row.contains("class=\"group\"") {
-                text += &format!("\n### {}\n\n", cells[0]);
+        // A heading comes before the table of its group, so after the last
+        // row of the one before.
+        let groups = section.split("<h3>").enumerate();
+        let rows = groups.flat_map(|(i, group)| {
+            let (title, rows) = match group.split_once("</h3>") {
+                Some((title, rows)) if i > 0 => (Some(title), rows),
+                _ => (None, group),
+            };
+            let rows = rows.split("<tr").skip(1).map(|row| (None, row));
+            title.map(|title| (Some(title), "")).into_iter().chain(rows)
+        });
+        for (title, row) in rows {
+            if let Some(title) = title {
+                text += &format!("\n### {title}\n\n");
                 listing = true;
                 continue;
             }
+            let cells = cells(row);
             // The heads of the columns.
             if cells.len() == 1 {
                 continue;
