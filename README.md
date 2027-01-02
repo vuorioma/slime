@@ -14,16 +14,17 @@
 
 Slime is a Clojure-like language for procedural 3D modeling and rendering. The program is encoded in Rust and interpreted on the GPU. 
 
-- **Shapes read like sentences.** A box over there, combined with a cylinder over there.
 - **Fits in a single prompt.** The whole language is [one page](https://vuorioma.github.io/slime/).
-- **Rapid feedback loop.** A structural code change re-draws in about 50-500ms.
+- **Rapid feedback loop.** A structural code change re-draws in less than a second.
 - **Animate anything.** Any literal used to construct the shape can be animated per frame.
 - **Massive scale.** The interpreter handles large scenes gracefully by skipping over large distances.
 - **Looks real.** The language supports procedural materials and volumes.
 
 ## Get started
 
-You need Windows, a graphics card with Vulkan or DirectX 12, [Rust](https://rustup.rs/) and the Visual Studio C++ Build Tools with a Windows SDK.
+### Windows
+
+You need a graphics card with Vulkan or DirectX 12, [Rust](https://rustup.rs/) and the Visual Studio C++ Build Tools with a Windows SDK.
 
 ```powershell
 git clone https://github.com/vuorioma/slime
@@ -177,7 +178,7 @@ The settings under [Display](#display) go with it as well.
 | Command | Does |
 | --- | --- |
 | `--export cog.glb cog.slime` | Write the model as binary glTF, with the settings under [Mesh](#mesh) |
-| `--dump cog.slime` | Print the size of the model and its instructions, which [docs/INSTRUCT.md](docs/INSTRUCT.md) explains |
+| `--dump cog.slime` | Print the size of the model and its instructions, which [docs/RECORD.md](docs/RECORD.md) explains |
 | `--no-cull` | Encode without the boxes that let rays skip, to compare |
 | `--benchmark` | Measure the scenes in `benchmark` and compare them with the baseline |
 | `--save-baseline` | The same, and make the numbers the new baseline |

@@ -10,7 +10,7 @@
 // CHAMFER_BOX, CHAMFER_CONE or TRIM, and those marked sharp for one without. With taper
 // behind it, such a line also needs a TAPERED.
 // src/slime/measure.rs is distance_within in Rust: change both together.
-// INSTRUCT.md explains the records.
+// RECORD.md explains the records.
 //
 // Beside each distance, surface_within keeps a place of three numbers:
 //   solid    u and v, the texture coordinates, in units of length.

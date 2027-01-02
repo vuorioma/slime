@@ -940,7 +940,7 @@ fn sample_matches_gpu_layout() {
     let ops = encode("(defn myshape [[rotation :default 1]] (rotate [0 rotation 0] (box)))")
         .unwrap()
         .ops;
-    // The first example of INSTRUCT.md is this one, turned otherwise.
+    // The first example of RECORD.md is this one, turned otherwise.
     let half = 0.65f32.to_bits();
     let (sin, cos) = 0.5f32.sin_cos();
     assert_eq!(ops[0], [0x00840001, half, half, half]);
